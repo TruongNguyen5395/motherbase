@@ -554,13 +554,6 @@ internal fun SettingsView(
                     }
                     Divider()
                     SwitchRow(
-                        title = stringResource(Res.string.settings_projects_as_list),
-                        detail = stringResource(Res.string.settings_projects_as_list_detail),
-                        checked = settings.projectsAsDropdown,
-                        onCheckedChange = { on -> onUpdate { it.copy(projectsAsDropdown = on) } },
-                    )
-                    Divider()
-                    SwitchRow(
                         title = stringResource(Res.string.settings_sidebar_active_overview),
                         detail = stringResource(Res.string.settings_sidebar_active_overview_detail),
                         checked = settings.showActiveOverview,

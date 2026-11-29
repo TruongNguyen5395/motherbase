@@ -229,6 +229,7 @@ import dev.hermeskotlin.core.projects.Project
 import dev.hermeskotlin.core.projects.ProjectIndex
 import dev.hermeskotlin.core.sessions.SessionListFilter
 import dev.hermeskotlin.core.sessions.SessionSummary
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import dev.hermeskotlin.designsystem.accent
@@ -412,10 +413,6 @@ fun SessionsSidebar(
     val calendarJump by viewModel.calendarJump.collectAsStateWithLifecycle()
     val settingsStore = koinInject<SettingsStore>()
     val settings = settingsStore.settings.collectAsStateWithLifecycle().value
-    val pinnedCollapsed = settings?.pinnedCollapsed ?: false
-    val threadsCollapsed = settings?.threadsCollapsed ?: false
-    val dispatchCollapsed = settings?.dispatchCollapsed ?: false
-    val projectsAsDropdown = settings?.projectsAsDropdown ?: false
     val showActiveOverview = settings?.showActiveOverview ?: true
     val multiExpandAgents = settings?.multiExpandAgents ?: false
     val navPages = remember(settings?.sidebarNav, settings?.sidebarNavHidden) { shownNavPages(settings, isDesktop) }
@@ -567,17 +564,9 @@ fun SessionsSidebar(
         else SwipeAction(archiveWord, Lucide.Archive, SwipeKind.Archive) { viewModel.toggleArchived(s) }
     }
     val deleteSwipe = { s: SessionSummary -> SwipeAction(deleteWord, Lucide.Trash2, SwipeKind.Delete) { deleteTarget = s } }
-    var projectActions by remember { mutableStateOf<Project?>(null) }
-    // The button a desktop menu was opened from, for it to hang from; null for a right-click, which opens it at the pointer.
-    var projectAnchor by remember { mutableStateOf<Rect?>(null) }
     var accountAnchor by remember { mutableStateOf<Rect?>(null) }
     // Where the desktop's account row is; a plain holder, read only when it's clicked.
     val accountRow = remember { arrayOfNulls<Rect>(1) }
-    var renameProject by remember { mutableStateOf<Project?>(null) }
-    var deleteProject by remember { mutableStateOf<Project?>(null) }
-    var newProject by remember { mutableStateOf<ProjectDraft?>(null) }
-    var creatingProject by remember { mutableStateOf(false) }
-    var createProjectError by remember { mutableStateOf<Said?>(null) }
     var accountOpen by remember { mutableStateOf(false) }
     var newRoomOpen by remember { mutableStateOf(false) }
     val threads by viewModel.threads.collectAsStateWithLifecycle()
@@ -1131,6 +1120,7 @@ fun SessionsSidebar(
                             coordinatorProfile = coordinatorProfile,
                             launchProfile = launchProfile,
                             expandedAgents = expandedAgents,
+                            multiExpand = multiExpandAgents,
                             boundAgentName = boundAgentName,
                             boundUiState = state,
                             boundThreads = threads,
@@ -1147,10 +1137,6 @@ fun SessionsSidebar(
                             selectedRunning = selectedRunning,
                             nowSeconds = bots.nowSeconds(),
                             showActiveOverview = showActiveOverview,
-                            projectsAsDropdown = projectsAsDropdown,
-                            threadsCollapsed = threadsCollapsed,
-                            dispatchCollapsed = dispatchCollapsed,
-                            pinnedCollapsed = pinnedCollapsed,
                             reorderingThreads = reorderingThreads && attentionFilter == AttentionFilter.All,
                             troubles = troubles,
                             failingRoutines = failingRoutines,
@@ -1188,15 +1174,6 @@ fun SessionsSidebar(
                             onReorderedThreads = { ids ->
                                 reorderingThreads = false
                                 if (ids != shownThreads.map { it.thread.id }) viewModel.reorderThreads(ids)
-                            },
-                            onToggleThreads = { settingsStore.update { it.copy(threadsCollapsed = !it.threadsCollapsed) } },
-                            onToggleDispatch = { settingsStore.update { it.copy(dispatchCollapsed = !it.dispatchCollapsed) } },
-                            onTogglePinned = { settingsStore.update { it.copy(pinnedCollapsed = !it.pinnedCollapsed) } },
-                            onSelectProject = viewModel::selectProject,
-                            onNewProject = if (state.canMakeProjects) ({ newProject = ProjectDraft() }) else null,
-                            onProjectOptions = { project, button ->
-                                projectAnchor = button
-                                projectActions = project
                             },
                             onSelectAttentionFilter = viewModel::setAttentionFilter,
                             onLoadMore = viewModel::loadMore,
@@ -1325,36 +1302,6 @@ fun SessionsSidebar(
             if (isDesktop) chatHost.retitled(session.id, title.trim().ifBlank { null })
         }
     })
-    ProjectActionsSheet(
-        project = projectActions,
-        anchor = projectAnchor,
-        onDismiss = { projectActions = null },
-        onRename = { renameProject = it },
-        onDelete = { deleteProject = it },
-        onSave = { newProject = ProjectDraft(name = it.label, folder = it.path.orEmpty()) },
-    )
-    RenameProjectDialog(renameProject, onDismiss = { renameProject = null }, onRename = viewModel::renameProject)
-    DeleteProjectDialog(deleteProject, onDismiss = { deleteProject = null }, onDelete = viewModel::deleteProject)
-    NewProjectDialog(
-        draft = newProject,
-        busy = creatingProject,
-        error = createProjectError,
-        onDismiss = {
-            newProject = null
-            createProjectError = null
-        },
-        onCreate = { name, folder ->
-            creatingProject = true
-            createProjectError = null
-            viewModel.createProject(name, folder.ifEmpty { null }) { error ->
-                creatingProject = false
-                createProjectError = error
-                if (error == null) newProject = null
-            }
-        },
-        listFolders = viewModel::projectFolders,
-        makeFolder = viewModel::makeProjectFolder,
-    )
     DeleteDialog(
         deleteTarget,
         onDismiss = { deleteTarget = null },
@@ -1525,6 +1472,7 @@ internal fun BotsSidebarSample(
                     coordinatorProfile = Bot.DEFAULT,
                     launchProfile = Bot.DEFAULT,
                     expandedAgents = setOfNotNull(state.bots.firstOrNull()?.name),
+                    multiExpand = false,
                     boundAgentName = state.bots.firstOrNull()?.name ?: Bot.DEFAULT,
                     boundUiState = SessionsUiState(loading = false),
                     boundThreads = emptyList(),
@@ -1541,10 +1489,6 @@ internal fun BotsSidebarSample(
                     selectedRunning = false,
                     nowSeconds = nowSeconds,
                     showActiveOverview = true,
-                    projectsAsDropdown = false,
-                    threadsCollapsed = false,
-                    dispatchCollapsed = false,
-                    pinnedCollapsed = false,
                     reorderingThreads = false,
                     troubles = emptyMap(),
                     failingRoutines = emptyMap(),
@@ -1567,12 +1511,6 @@ internal fun BotsSidebarSample(
                     onOpenThread = { _, _ -> },
                     onThreadActions = { _, _ -> },
                     onReorderedThreads = {},
-                    onToggleThreads = {},
-                    onToggleDispatch = {},
-                    onTogglePinned = {},
-                    onSelectProject = {},
-                    onNewProject = null,
-                    onProjectOptions = { _, _ -> },
                     onSelectAttentionFilter = {},
                     onLoadMore = {},
                     onRefreshBound = {},
@@ -2926,6 +2864,7 @@ internal fun SessionListSwipeRow(
     menu: ((SessionSummary) -> List<RowMenuItem>)?,
     markIcon: ImageVector? = null,
     markDescription: String? = null,
+    compact: Boolean = false,
 ) {
     val focus = remember(actionSession.id) { FocusRequester() }
     DisposableEffect(actionSession.id) {
@@ -2935,7 +2874,7 @@ internal fun SessionListSwipeRow(
     SwipeRow(
         start = swipeRight(actionSession),
         end = swipeLeft(actionSession),
-        shape = RoundedCornerShape(Theme[radii][radiusMedium]),
+        shape = RoundedCornerShape(Theme[radii][if (compact && isDesktop) radiusSmall else radiusMedium]),
     ) { swipeActions ->
         SessionRow(
             displaySession,
@@ -2947,6 +2886,7 @@ internal fun SessionListSwipeRow(
             projectLabel = if (sectioned && showProjectLabel) projectIndex.labelFor(actionSession, shownProject) else null,
             markIcon = markIcon,
             markDescription = markDescription,
+            compact = compact,
             onClick = { onOpen(actionSession) },
             onActions = { onActions(actionSession) },
             menu = menu?.let { items -> { items(actionSession) } },
@@ -2974,6 +2914,7 @@ internal fun SessionRow(
     /** Optional custom icon mark for dedicated sections such as Calendar Agent. */
     markIcon: ImageVector? = null,
     markDescription: String? = null,
+    compact: Boolean = false,
     onClick: () -> Unit,
     onActions: () -> Unit,
     /** The row's right-click menu, on the desktop; null, a right-click does nothing. */
@@ -2984,13 +2925,13 @@ internal fun SessionRow(
     if (menu == null) {
         return SessionRowContent(
             session, selected, showSnippet, status, draft, projectLabel, thread,
-            markIcon, markDescription, onClick, onActions, modifier,
+            markIcon, markDescription, compact, onClick, onActions, modifier,
         )
     }
     var menuOpen by remember { mutableStateOf(false) }
     SessionRowContent(
         session, selected, showSnippet, status, draft, projectLabel, thread,
-        markIcon, markDescription, onClick, onActions,
+        markIcon, markDescription, compact, onClick, onActions,
         modifier.onSecondaryPress { menuOpen = true }.menuKeys(menu),
         menuOpen = menuOpen,
     )
@@ -3063,6 +3004,7 @@ private fun SessionRowContent(
     thread: Boolean,
     markIcon: ImageVector?,
     markDescription: String?,
+    compact: Boolean,
     onClick: () -> Unit,
     onActions: () -> Unit,
     modifier: Modifier,
@@ -3084,7 +3026,7 @@ private fun SessionRowContent(
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = MinTouchTarget)
+            .heightIn(min = if (compact && isDesktop) 30.dp else MinTouchTarget)
             .clip(shape)
             .then(
                 when {
@@ -3101,60 +3043,103 @@ private fun SessionRowContent(
                 interactionSource = null,
                 indication = rememberHoverIndication(Theme[colors][text]),
             )
-            .padding(horizontal = 10.dp, vertical = if (isDesktop) 5.dp else 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (isDesktop) 10.dp else 12.dp),
+            .then(if (compact && line != null) Modifier.semantics { stateDescription = line } else Modifier)
+            .padding(
+                horizontal = if (compact) 8.dp else 10.dp,
+                vertical = when {
+                    compact && isDesktop -> 3.dp
+                    compact -> 6.dp
+                    isDesktop -> 5.dp
+                    else -> 8.dp
+                },
+            ),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else if (isDesktop) 10.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val marked = markIcon != null || thread || session.pinned
         val mark = markIcon ?: if (thread) Lucide.Hash else Lucide.Pin
         val markLabel = markDescription ?: stringResource(if (thread) Res.string.sessions_thread else Res.string.sessions_section_pinned)
-        val pinOnly = marked && tone == RowTone.Idle
-        if (pinOnly) {
-            Box(Modifier.size(if (isDesktop) DESKTOP_DISC else 28.dp), contentAlignment = Alignment.Center) {
-                UnstyledIcon(mark, contentDescription = markLabel, tint = Theme[colors][textMuted], modifier = Modifier.size(14.dp))
+        if (compact) {
+            val typeIcon = markIcon ?: when {
+                thread -> Lucide.Hash
+                session.pinned -> Lucide.Pin
+                draft -> Lucide.PencilLine
+                else -> Lucide.MessageSquare
             }
-        } else {
-            StatusDisc(tone, toneColor)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                TitleAndProject(projectLabel, Modifier.weight(1f, fill = false)) {
-                    Text(
-                        session.displayTitle,
-                        style = Theme[typography][body].copy(
-                            fontSize = if (isDesktop) 14.sp else 14.5.sp,
-                            lineHeight = 19.sp,
-                            fontWeight = if (selected || tone != RowTone.Idle && tone != RowTone.Draft) FontWeight.Medium else FontWeight.Normal,
-                        ),
-                        color = Theme[colors][text],
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (marked && !pinOnly) {
-                    UnstyledIcon(mark, contentDescription = markLabel, tint = Theme[colors][textMuted], modifier = Modifier.size(12.dp))
-                }
-            }
-            // Said in words as well as by the disc.
-            line?.let {
-                Text(it, style = Theme[typography][caption].copy(fontSize = 12.sp), color = toneColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (showSnippet) {
-                val detail = session.snippet?.replace('\n', ' ')?.takeIf { it.isNotBlank() } ?: shortAge(session.activityAt)
-                if (detail.isNotEmpty()) {
-                    Text(detail, style = Theme[typography][bodySmall], color = Theme[colors][textSecondary], maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-        if (!showSnippet) {
+            CompactRowMark(
+                icon = typeIcon,
+                tone = tone,
+                toneColor = toneColor,
+                contentDescription = if (marked) markLabel else null,
+            )
+            Text(
+                session.displayTitle,
+                style = Theme[typography][body].copy(
+                    fontSize = if (isDesktop) 13.sp else 14.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = if (selected || (tone != RowTone.Idle && tone != RowTone.Draft)) FontWeight.SemiBold else FontWeight.Normal,
+                    fontStyle = if (tone == RowTone.Draft && !selected) FontStyle.Italic else FontStyle.Normal,
+                ),
+                color = if (tone == RowTone.Draft && !selected) Theme[colors][textTertiary] else Theme[colors][text],
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             Text(
                 shortAge(session.activityAt),
-                style = Theme[typography][code].copy(fontSize = 11.5.sp),
+                style = Theme[typography][code].copy(fontSize = 11.sp),
                 color = Theme[colors][textMuted],
                 maxLines = 1,
-                // Level with the title when a status line follows it.
-                modifier = if (line != null) Modifier.align(Alignment.Top).padding(top = 2.dp) else Modifier,
             )
+        } else {
+            val pinOnly = marked && tone == RowTone.Idle
+            if (pinOnly) {
+                Box(Modifier.size(if (isDesktop) DESKTOP_DISC else 28.dp), contentAlignment = Alignment.Center) {
+                    UnstyledIcon(mark, contentDescription = markLabel, tint = Theme[colors][textMuted], modifier = Modifier.size(14.dp))
+                }
+            } else {
+                StatusDisc(tone, toneColor)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TitleAndProject(projectLabel, Modifier.weight(1f, fill = false)) {
+                        Text(
+                            session.displayTitle,
+                            style = Theme[typography][body].copy(
+                                fontSize = if (isDesktop) 14.sp else 14.5.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = if (selected || tone != RowTone.Idle && tone != RowTone.Draft) FontWeight.Medium else FontWeight.Normal,
+                            ),
+                            color = Theme[colors][text],
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (marked && !pinOnly) {
+                        UnstyledIcon(mark, contentDescription = markLabel, tint = Theme[colors][textMuted], modifier = Modifier.size(12.dp))
+                    }
+                }
+                // Said in words as well as by the disc.
+                line?.let {
+                    Text(it, style = Theme[typography][caption].copy(fontSize = 12.sp), color = toneColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (showSnippet) {
+                    val detail = session.snippet?.replace('\n', ' ')?.takeIf { it.isNotBlank() } ?: shortAge(session.activityAt)
+                    if (detail.isNotEmpty()) {
+                        Text(detail, style = Theme[typography][bodySmall], color = Theme[colors][textSecondary], maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            if (!showSnippet) {
+                Text(
+                    shortAge(session.activityAt),
+                    style = Theme[typography][code].copy(fontSize = 11.5.sp),
+                    color = Theme[colors][textMuted],
+                    maxLines = 1,
+                    // Level with the title when a status line follows it.
+                    modifier = if (line != null) Modifier.align(Alignment.Top).padding(top = 2.dp) else Modifier,
+                )
+            }
         }
     }
 }
@@ -3238,6 +3223,58 @@ internal fun StatusDisc(tone: RowTone, color: Color) {
 
 /** A chat row's status disc on the desktop, where rows are packed to a mouse's scale. */
 internal val DESKTOP_DISC = 22.dp
+
+/** Compact single-line left indicator icon with an optional corner status dot or spinner. */
+@Composable
+internal fun CompactRowMark(
+    icon: ImageVector,
+    tone: RowTone,
+    toneColor: Color,
+    spinning: Boolean = tone == RowTone.Running,
+    contentDescription: String? = null,
+) {
+    val boxSize = if (isDesktop) 18.dp else 22.dp
+    Box(
+        Modifier
+            .size(boxSize)
+            .clearAndSetSemantics {
+                if (!contentDescription.isNullOrBlank()) this.contentDescription = contentDescription
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (spinning) {
+            Spinner(Modifier.size(if (isDesktop) 11.dp else 13.dp), color = toneColor)
+        } else {
+            val iconTint = when (tone) {
+                RowTone.Approval, RowTone.Question -> Theme[colors][warning]
+                RowTone.Reply -> Theme[colors][accentText]
+                RowTone.Draft, RowTone.Idle -> Theme[colors][textTertiary]
+                RowTone.Running -> toneColor
+            }
+            UnstyledIcon(
+                icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(if (isDesktop) 14.dp else 15.dp),
+            )
+            val dotColor = when (tone) {
+                RowTone.Approval, RowTone.Question -> Theme[colors][warning]
+                RowTone.Reply -> Theme[colors][accent]
+                else -> null
+            }
+            if (dotColor != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(7.dp)
+                        .background(Theme[colors][sidebarColor], CircleShape)
+                        .padding(1.dp)
+                        .background(dotColor, CircleShape),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 internal fun ListSpinner() {

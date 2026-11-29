@@ -35,11 +35,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -50,16 +48,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.Archive
 import com.composables.icons.lucide.Blocks
-import com.composables.icons.lucide.Calendar
+import com.composables.icons.lucide.Bot as BotGlyph
 import com.composables.icons.lucide.ChartColumn
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Ellipsis
+import com.composables.icons.lucide.ListFilter
 import com.composables.icons.lucide.Pin
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Puzzle
 import com.composables.icons.lucide.SlidersHorizontal
 import com.composables.icons.lucide.TriangleAlert
+import com.composables.icons.lucide.Zap
 import com.composables.icons.lucide.Lucide
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledIcon
@@ -67,13 +67,10 @@ import com.composeunstyled.theme.Theme
 import dev.hermeskotlin.core.bots.Bot
 import dev.hermeskotlin.core.bots.BotTrouble
 import dev.hermeskotlin.core.bots.forRoster
-import dev.hermeskotlin.core.bots.previewLine
 import dev.hermeskotlin.core.calendar.CalendarAgentConfig
-import dev.hermeskotlin.core.calendar.CalendarAgentStore
 import dev.hermeskotlin.core.chat.Waiting
 import dev.hermeskotlin.core.cron.CronJob
 import dev.hermeskotlin.core.display.ProfileScreenState
-import dev.hermeskotlin.core.projects.Project
 import dev.hermeskotlin.core.projects.ProjectIndex
 import dev.hermeskotlin.core.rooms.DesktopRoom
 import dev.hermeskotlin.core.rooms.Room
@@ -90,10 +87,13 @@ import dev.hermeskotlin.designsystem.colors
 import dev.hermeskotlin.designsystem.components.DropdownMenu
 import dev.hermeskotlin.designsystem.components.IconButton
 import dev.hermeskotlin.designsystem.components.MenuAction
+import dev.hermeskotlin.designsystem.components.MenuChoice
+import dev.hermeskotlin.designsystem.components.MenuSeparator
 import dev.hermeskotlin.designsystem.components.MinTouchTarget
 import dev.hermeskotlin.designsystem.components.Spinner
 import dev.hermeskotlin.designsystem.components.VerticalScrollbar
 import dev.hermeskotlin.designsystem.components.handCursor
+import dev.hermeskotlin.designsystem.eyebrow
 import dev.hermeskotlin.designsystem.radii
 import dev.hermeskotlin.designsystem.radiusMedium
 import dev.hermeskotlin.designsystem.radiusSmall
@@ -133,7 +133,9 @@ import dev.hermeskotlin.ui.rooms.roomMembers
 import org.jetbrains.compose.resources.stringResource
 
 /** Default number of Recent sessions shown inside an expanded agent before expanding all. */
-internal const val DEFAULT_AGENT_RECENT_CAP = 5
+internal const val DEFAULT_AGENT_RECENT_CAP = 4
+
+private val EmptyProjectIndex = ProjectIndex(emptyList())
 
 /**
  * Orders visible agents for the unified sidebar: the Dispatch Coordinator (or launch/default profile)
@@ -290,8 +292,6 @@ internal fun buildActiveAttentionItems(
 internal data class AgentSessionsSlice(
     val sections: ThreadSections,
     val shownThreads: List<ThreadRow>,
-    val shownDispatch: List<DispatchRow>,
-    val shownCalendar: SessionSummary?,
     val pinned: List<SessionSummary>,
     val shownRecent: List<SessionSummary>,
     val totalRecentCount: Int,
@@ -299,41 +299,39 @@ internal data class AgentSessionsSlice(
 )
 
 /**
- * Slices an expanded agent's sessions around its permanent canonical chat, threads, dispatch tasks,
- * calendar agent, pinned chats, and capped recent chats.
+ * Slices an expanded agent's sessions around its permanent anchors (Threads & Pinned) and capped
+ * recent chats, while keeping Dispatch and Calendar background sessions separated in Workspace pages.
  */
 internal fun sliceAgentSessions(
     bot: Bot,
     threads: List<ChatThread>,
-    listed: List<SessionSummary>,
     allRows: List<SessionSummary>,
-    project: Project?,
-    projectIndex: ProjectIndex,
     dispatchSessions: Map<String, DispatchSessionEntry>,
     calendarAgent: CalendarAgentConfig?,
     statuses: Map<String, RowStatus>,
     drafts: Set<String>,
     selectedId: String?,
     attentionFilter: AttentionFilter,
-    threadsCollapsed: Boolean,
-    dispatchCollapsed: Boolean,
-    pinnedCollapsed: Boolean,
     recentExpanded: Boolean,
 ): AgentSessionsSlice {
     val canonicalIds = setOfNotNull(bot.canonicalSession?.id, bot.canonicalSession?.openId)
-    val rawSections = threadSections(threads, listed, allRows, project, projectIndex, dispatchSessions, calendarAgent)
+    val rawSections = threadSections(
+        threads = threads,
+        listed = allRows,
+        rows = allRows,
+        project = null,
+        index = EmptyProjectIndex,
+        dispatchSessions = dispatchSessions,
+        calendarAgent = calendarAgent,
+    )
     val filteredOthers = rawSections.others.filterNot { it.id in canonicalIds }
     val sections = rawSections.copy(others = filteredOthers)
 
     val shownThreads = sections.threads.filter { attentionFilter.keeps(statuses[it.session.id]) }
-    val shownDispatch = sections.dispatch.filter { attentionFilter.keeps(statuses[it.session.id]) }
-    val shownCalendar = sections.calendar?.takeIf { attentionFilter.keeps(statuses[it.id]) }
-
     val visibleOthers = filteredOthers.filter { attentionFilter.keeps(statuses[it.id]) }
     val (pinnedAll, restAll) = visibleOthers.partition { it.pinned }
-    val visiblePinned = visiblePinned(pinnedAll, pinnedCollapsed, selectedId, statuses, drafts)
 
-    val canCap = !recentExpanded && attentionFilter == AttentionFilter.All && project == null && restAll.size > DEFAULT_AGENT_RECENT_CAP
+    val canCap = !recentExpanded && attentionFilter == AttentionFilter.All && restAll.size > DEFAULT_AGENT_RECENT_CAP
     val shownRecent = if (!canCap) {
         restAll
     } else {
@@ -346,10 +344,8 @@ internal fun sliceAgentSessions(
 
     return AgentSessionsSlice(
         sections = sections,
-        shownThreads = visibleThreads(shownThreads, threadsCollapsed, selectedId, statuses, drafts),
-        shownDispatch = visibleDispatch(shownDispatch, dispatchCollapsed, selectedId, statuses, drafts),
-        shownCalendar = shownCalendar,
-        pinned = visiblePinned,
+        shownThreads = shownThreads,
+        pinned = pinnedAll,
         shownRecent = shownRecent,
         totalRecentCount = restAll.size,
         recentCapped = canCap && shownRecent.size < restAll.size,
@@ -369,7 +365,7 @@ internal class AgentPageCallbacks(
  * Unified Agent-centric left sidebar:
  * 1. Gateway-level workspace buttons ([top])
  * 2. Optional cross-agent Active & Needs You strip
- * 3. Expandable Agents list (with Direct chat, Dispatch, Threads, Pinned, Recent inside each expanded agent)
+ * 3. Expandable Agents list (compact single-line anchors + hairline + capped Recent, Filter inside `⋯`)
  * 4. Multi-bot Rooms & Desktop rooms below
  */
 @Composable
@@ -379,6 +375,7 @@ internal fun UnifiedAgentSidebar(
     coordinatorProfile: String?,
     launchProfile: String?,
     expandedAgents: Set<String>,
+    multiExpand: Boolean = false,
     boundAgentName: String,
     boundUiState: SessionsUiState,
     boundThreads: List<ChatThread>,
@@ -395,10 +392,6 @@ internal fun UnifiedAgentSidebar(
     selectedRunning: Boolean,
     nowSeconds: Double,
     showActiveOverview: Boolean,
-    projectsAsDropdown: Boolean,
-    threadsCollapsed: Boolean,
-    dispatchCollapsed: Boolean,
-    pinnedCollapsed: Boolean,
     reorderingThreads: Boolean,
     troubles: Map<String, BotTrouble>,
     failingRoutines: Map<String, CronJob>,
@@ -421,12 +414,6 @@ internal fun UnifiedAgentSidebar(
     onOpenThread: (Bot, ThreadRow) -> Unit,
     onThreadActions: (Bot, ThreadRow) -> Unit,
     onReorderedThreads: (List<String>) -> Unit,
-    onToggleThreads: () -> Unit,
-    onToggleDispatch: () -> Unit,
-    onTogglePinned: () -> Unit,
-    onSelectProject: (Project?) -> Unit,
-    onNewProject: (() -> Unit)?,
-    onProjectOptions: (Project, Rect?) -> Unit,
     onSelectAttentionFilter: (AttentionFilter) -> Unit,
     onLoadMore: () -> Unit,
     onRefreshBound: () -> Unit,
@@ -488,6 +475,14 @@ internal fun UnifiedAgentSidebar(
 
     var hiddenOpen by remember { mutableStateOf(false) }
     var recentExpandedAgents by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var agentFilters by remember { mutableStateOf<Map<String, AttentionFilter>>(emptyMap()) }
+    var prevBoundAgent by remember { mutableStateOf(boundAgentName) }
+    androidx.compose.runtime.LaunchedEffect(boundAgentName) {
+        if (prevBoundAgent != boundAgentName) {
+            prevBoundAgent = boundAgentName
+            onSelectAttentionFilter(agentFilters[boundAgentName] ?: AttentionFilter.All)
+        }
+    }
     var startOverTarget by remember { mutableStateOf<Bot?>(null) }
     var deleteTarget by remember { mutableStateOf<Bot?>(null) }
     var roomAsk by remember { mutableStateOf<RoomAsk?>(null) }
@@ -495,8 +490,6 @@ internal fun UnifiedAgentSidebar(
 
     val listState = rememberLazyListState()
     val requesters = remember { HashMap<String, FocusRequester>() }
-    val boundProjectIndex = remember(boundUiState.projects) { ProjectIndex(boundUiState.projects) }
-    val emptyProjectIndex = remember { ProjectIndex(emptyList()) }
 
     val heldUpByBot = remember(needsYou) {
         needsYou.filterIsInstance<NeedsYou.Answer>().associate { it.bot.name to it.waiting }
@@ -512,8 +505,6 @@ internal fun UnifiedAgentSidebar(
         val slice: AgentSessionsSlice
         val rowStatuses: Map<String, RowStatus>
         val rowDrafts: Set<String>
-        val activeProjectIndex: ProjectIndex
-        val activeShownProject: Project?
         val activeAttentionFilter: AttentionFilter
 
         if (isBound) {
@@ -521,25 +512,17 @@ internal fun UnifiedAgentSidebar(
             branchError = boundUiState.error
             rowStatuses = boundStatuses
             rowDrafts = drafts
-            activeProjectIndex = boundProjectIndex
-            activeShownProject = boundUiState.project
-            activeAttentionFilter = attentionFilter
+            activeAttentionFilter = agentFilters[bot.name] ?: attentionFilter
             slice = sliceAgentSessions(
                 bot = bot,
                 threads = boundThreads,
-                listed = boundUiState.listed,
                 allRows = boundUiState.sessions,
-                project = boundUiState.project,
-                projectIndex = boundProjectIndex,
                 dispatchSessions = dispatchSessions,
                 calendarAgent = calendarAgent,
                 statuses = boundStatuses,
                 drafts = drafts,
                 selectedId = selectedId,
-                attentionFilter = attentionFilter,
-                threadsCollapsed = threadsCollapsed,
-                dispatchCollapsed = dispatchCollapsed,
-                pinnedCollapsed = pinnedCollapsed,
+                attentionFilter = activeAttentionFilter,
                 recentExpanded = bot.name in recentExpandedAgents,
             )
         } else {
@@ -551,25 +534,17 @@ internal fun UnifiedAgentSidebar(
                     .takeIf { it.needsAttention || it.running }?.let { s.id to it }
             }.toMap()
             rowDrafts = emptySet()
-            activeProjectIndex = emptyProjectIndex
-            activeShownProject = null
-            activeAttentionFilter = AttentionFilter.All
+            activeAttentionFilter = agentFilters[bot.name] ?: AttentionFilter.All
             slice = sliceAgentSessions(
                 bot = bot,
                 threads = branch.threads,
-                listed = branch.sessions,
                 allRows = branch.sessions,
-                project = null,
-                projectIndex = emptyProjectIndex,
                 dispatchSessions = dispatchSessions,
                 calendarAgent = calendarAgent,
                 statuses = rowStatuses,
                 drafts = emptySet(),
                 selectedId = selectedId,
-                attentionFilter = AttentionFilter.All,
-                threadsCollapsed = threadsCollapsed,
-                dispatchCollapsed = dispatchCollapsed,
-                pinnedCollapsed = pinnedCollapsed,
+                attentionFilter = activeAttentionFilter,
                 recentExpanded = bot.name in recentExpandedAgents,
             )
         }
@@ -577,14 +552,26 @@ internal fun UnifiedAgentSidebar(
         val chat = bot.canonicalSession
         val canonicalSelected = selectedId != null && chat != null && (selectedId == chat.id || selectedId == chat.openId)
         val canonicalIds = listOfNotNull(chat?.openId, chat?.id)
-        val botLiveWaiting = heldUpByBot[bot.name] ?: canonicalIds.firstNotNullOfOrNull { liveWaiting[it] }
-        val botLiveRunning = (canonicalSelected && selectedRunning) ||
+        val botUnread = bot.name in botsState.unread
+        val directWaiting = heldUpByBot[bot.name] ?: canonicalIds.firstNotNullOfOrNull { liveWaiting[it] }
+        val directRunning = (canonicalSelected && selectedRunning) ||
             bot.isWorking(nowSeconds) ||
-            canonicalIds.any { liveRunning[it] == true } ||
+            canonicalIds.any { liveRunning[it] == true }
+        val directAttention = botUnread || directWaiting != null
+        val botLiveRunning = directRunning ||
             dispatchSessions.values.any { (it.profile ?: launchProfile ?: Bot.DEFAULT) == bot.name && liveRunning[it.sessionId] == true }
 
         val branchWaitCount = dispatchSessions.values.count {
             (it.profile ?: launchProfile ?: Bot.DEFAULT) == bot.name && liveWaiting[it.sessionId] != null
+        }
+        val agentChatIds = slice.sections.threads.map { it.session.id } + slice.sections.others.map { it.id }
+        val runningCount = (if (directRunning) 1 else 0) + agentChatIds.count { rowStatuses[it]?.running == true }
+        val attentionCount = (if (directAttention) 1 else 0) + agentChatIds.count { rowStatuses[it]?.needsAttention == true }
+
+        val applyFilter: (AttentionFilter) -> Unit = { picked ->
+            agentFilters = if (picked == AttentionFilter.All) agentFilters - bot.name else agentFilters + (bot.name to picked)
+            if (isBound || !multiExpand) onSelectAttentionFilter(picked)
+            if (picked != AttentionFilter.All && !isExpanded) onToggleAgent(bot)
         }
 
         item(key = "agent:${bot.name}") {
@@ -599,7 +586,7 @@ internal fun UnifiedAgentSidebar(
                         sec.calendar?.id == selectedId ||
                         sec.others.any { it.id == selectedId }
                 }),
-                unread = bot.name in botsState.unread,
+                unread = botUnread,
                 thinking = canonicalSelected && selectedRunning,
                 working = botLiveRunning,
                 opening = botsState.opening == bot.name,
@@ -607,12 +594,16 @@ internal fun UnifiedAgentSidebar(
                 showHandle = bot.label.lowercase() in sameName,
                 trouble = troubles[bot.name],
                 failingRoutine = failingRoutines[bot.name],
-                waiting = botLiveWaiting,
+                waiting = directWaiting,
                 extraWaitCount = branchWaitCount,
                 screenState = screenStates[bot.name],
                 showScreenAction = showScreenAction,
+                attentionFilter = activeAttentionFilter,
+                runningCount = runningCount,
+                attentionCount = attentionCount,
                 botActions = botActions,
                 pageCallbacks = pageCallbacks,
+                onSelectFilter = applyFilter,
                 onToggle = { onToggleAgent(bot) },
                 onNewChat = { onNewChatInAgent(bot) },
                 onStartOver = { startOverTarget = bot },
@@ -622,24 +613,41 @@ internal fun UnifiedAgentSidebar(
 
         if (!isExpanded) return@agentBlock
 
-        // Direct / permanent Bot Chat row
-        item(key = "agent:${bot.name}:direct", contentType = SessionRowType) {
-            AgentIndentBox {
-                DirectBotChatRow(
-                    bot = bot,
-                    selected = canonicalSelected,
-                    unread = bot.name in botsState.unread,
-                    thinking = canonicalSelected && selectedRunning,
-                    working = bot.isWorking(nowSeconds) || canonicalIds.any { liveRunning[it] == true },
-                    opening = botsState.opening == bot.name,
-                    waiting = botLiveWaiting,
-                    onClick = { botActions.open(bot) },
-                )
+        if (activeAttentionFilter != AttentionFilter.All) {
+            item(key = "agent:${bot.name}:active-filter") {
+                AgentIndentBox {
+                    ActiveFilterBanner(
+                        filter = activeAttentionFilter,
+                        onClear = { applyFilter(AttentionFilter.All) },
+                    )
+                }
+            }
+        }
+
+        val showDirectChat = when (activeAttentionFilter) {
+            AttentionFilter.All -> true
+            AttentionFilter.Running -> directRunning
+            AttentionFilter.NeedsAttention -> directAttention
+        }
+        if (showDirectChat) {
+            item(key = "agent:${bot.name}:direct", contentType = SessionRowType) {
+                AgentIndentBox {
+                    DirectBotChatRow(
+                        bot = bot,
+                        selected = canonicalSelected,
+                        unread = botUnread,
+                        thinking = canonicalSelected && selectedRunning,
+                        working = bot.isWorking(nowSeconds) || canonicalIds.any { liveRunning[it] == true },
+                        opening = botsState.opening == bot.name,
+                        waiting = directWaiting,
+                        onClick = { botActions.open(bot) },
+                    )
+                }
             }
         }
 
         if (isBound) {
-            boundUiState.savedCopyAt?.takeIf { boundUiState.project == null }?.let { savedAt ->
+            boundUiState.savedCopyAt?.let { savedAt ->
                 item(key = "agent:${bot.name}:saved-copy") {
                     AgentIndentBox {
                         ListNotice(
@@ -653,7 +661,7 @@ internal fun UnifiedAgentSidebar(
         }
 
         when {
-            branchLoading && slice.totalRecentCount == 0 && slice.shownDispatch.isEmpty() && slice.shownThreads.isEmpty() && slice.pinned.isEmpty() -> {
+            branchLoading && slice.totalRecentCount == 0 && slice.shownThreads.isEmpty() && slice.pinned.isEmpty() -> {
                 item(key = "agent:${bot.name}:loading") { AgentIndentBox { ListSpinner() } }
             }
             branchError != null && slice.totalRecentCount == 0 -> {
@@ -669,102 +677,15 @@ internal fun UnifiedAgentSidebar(
             }
         }
 
-        // Dispatch section inside this agent
-        if (slice.sections.dispatch.isNotEmpty()) {
-            item(key = "agent:${bot.name}:label-dispatch", contentType = SectionLabelType) {
-                AgentIndentBox {
-                    SectionToggle(
-                        stringResource(Res.string.sessions_section_dispatch),
-                        slice.sections.dispatch.size,
-                        dispatchCollapsed,
-                        stringResource(Res.string.sessions_show_dispatch),
-                        stringResource(Res.string.sessions_hide_dispatch),
-                        onToggleDispatch,
-                    )
-                }
-            }
-            items(
-                slice.shownDispatch,
-                key = { "agent:${bot.name}:dispatch:${it.session.id}" },
-                contentType = { SessionRowType },
-            ) { d ->
-                AgentIndentBox {
-                    SessionListSwipeRow(
-                        displaySession = d.displaySession,
-                        actionSession = d.session,
-                        showProjectLabel = true,
-                        selectedId = selectedId,
-                        showSnippets = false,
-                        sectioned = true,
-                        statuses = rowStatuses,
-                        drafts = rowDrafts,
-                        projectIndex = activeProjectIndex,
-                        shownProject = activeShownProject,
-                        requesters = requesters,
-                        swipeRight = swipeRight,
-                        swipeLeft = swipeLeft,
-                        onOpen = { onOpenSession(bot, it) },
-                        onActions = { onSessionActions(bot, it) },
-                        menu = sessionMenu?.let { mk -> { s -> mk(bot, s) } },
-                    )
-                }
-            }
-        }
-
-        // Dedicated Calendar Agent session (if hosted by this agent)
-        slice.shownCalendar?.let { cal ->
-            item(key = "agent:${bot.name}:label-calendar", contentType = SectionLabelType) {
-                AgentIndentBox { ListLabel(stringResource(Res.string.sessions_section_calendar)) }
-            }
-            item(key = "agent:${bot.name}:calendar:${cal.id}", contentType = SessionRowType) {
-                val calLabel = stringResource(Res.string.sessions_section_calendar)
-                val display = if (cal.title.isNullOrBlank()) cal.copy(title = CalendarAgentStore.AGENT_SESSION_TITLE) else cal
-                AgentIndentBox {
-                    SessionListSwipeRow(
-                        displaySession = display,
-                        actionSession = cal,
-                        showProjectLabel = false,
-                        selectedId = selectedId,
-                        showSnippets = false,
-                        sectioned = true,
-                        statuses = rowStatuses,
-                        drafts = rowDrafts,
-                        projectIndex = activeProjectIndex,
-                        shownProject = activeShownProject,
-                        requesters = requesters,
-                        swipeRight = swipeRight,
-                        swipeLeft = swipeLeft,
-                        onOpen = { onOpenSession(bot, it) },
-                        onActions = { onSessionActions(bot, it) },
-                        menu = sessionMenu?.let { mk -> { s -> mk(bot, s) } },
-                        markIcon = Lucide.Calendar,
-                        markDescription = calLabel,
-                    )
-                }
-            }
-        }
-
-        // Threads section inside this agent
-        if (slice.sections.threads.isNotEmpty()) {
+        // Anchored Threads (single-line, `#` indicator on the left)
+        if (slice.shownThreads.isNotEmpty()) {
             if (isBound && reorderingThreads) {
                 item(key = "agent:${bot.name}:threads-reorder") {
                     AgentIndentBox {
-                        ThreadReorder(slice.shownThreads, { activeProjectIndex.labelFor(it.session, activeShownProject) }, onDone = onReorderedThreads)
+                        ThreadReorder(slice.shownThreads, { null }, onDone = onReorderedThreads)
                     }
                 }
             } else {
-                item(key = "agent:${bot.name}:label-threads", contentType = SectionLabelType) {
-                    AgentIndentBox {
-                        SectionToggle(
-                            stringResource(Res.string.sessions_section_threads),
-                            slice.sections.threads.size,
-                            threadsCollapsed,
-                            stringResource(Res.string.sessions_show_threads),
-                            stringResource(Res.string.sessions_hide_threads),
-                            onToggleThreads,
-                        )
-                    }
-                }
                 items(
                     slice.shownThreads,
                     key = { "agent:${bot.name}:thread:${it.thread.id}" },
@@ -777,8 +698,8 @@ internal fun UnifiedAgentSidebar(
                             showSnippet = false,
                             status = rowStatuses[row.session.id],
                             draft = row.session.id in rowDrafts,
-                            projectLabel = activeProjectIndex.labelFor(row.session, activeShownProject),
                             thread = true,
+                            compact = true,
                             onClick = { onOpenThread(bot, row) },
                             onActions = { onThreadActions(bot, row) },
                             modifier = if (isDesktop) Modifier.onSecondaryPress { onThreadActions(bot, row) } else Modifier,
@@ -788,22 +709,8 @@ internal fun UnifiedAgentSidebar(
             }
         }
 
-        // Pinned chats inside this agent
-        val hasPinned = slice.sections.others.any { it.pinned }
-        if (hasPinned) {
-            val pinnedCount = slice.sections.others.count { it.pinned }
-            item(key = "agent:${bot.name}:label-pinned", contentType = SectionLabelType) {
-                AgentIndentBox {
-                    SectionToggle(
-                        stringResource(Res.string.sessions_section_pinned),
-                        pinnedCount,
-                        pinnedCollapsed,
-                        stringResource(Res.string.sessions_show_pinned),
-                        stringResource(Res.string.sessions_hide_pinned),
-                        onTogglePinned,
-                    )
-                }
-            }
+        // Anchored Pinned chats (single-line, Pin indicator on the left)
+        if (slice.pinned.isNotEmpty()) {
             items(
                 slice.pinned,
                 key = { "agent:${bot.name}:pinned:${it.id}" },
@@ -813,17 +720,18 @@ internal fun UnifiedAgentSidebar(
                     SessionListSwipeRow(
                         displaySession = s,
                         actionSession = s,
-                        showProjectLabel = true,
+                        showProjectLabel = false,
                         selectedId = selectedId,
                         showSnippets = false,
                         sectioned = true,
+                        projectIndex = EmptyProjectIndex,
+                        shownProject = null,
                         statuses = rowStatuses,
                         drafts = rowDrafts,
-                        projectIndex = activeProjectIndex,
-                        shownProject = activeShownProject,
                         requesters = requesters,
                         swipeRight = swipeRight,
                         swipeLeft = swipeLeft,
+                        compact = true,
                         onOpen = { onOpenSession(bot, it) },
                         onActions = { onSessionActions(bot, it) },
                         menu = sessionMenu?.let { mk -> { item -> mk(bot, item) } },
@@ -832,43 +740,23 @@ internal fun UnifiedAgentSidebar(
             }
         }
 
-        // Compact project / attention filters only when relevant on the bound agent
-        if (isBound && !boundUiState.loading && boundUiState.error == null) {
-            if (boundUiState.projects.isNotEmpty() || boundUiState.canMakeProjects) {
-                item(key = "agent:${bot.name}:projects") {
-                    AgentIndentBox {
-                        ProjectFilters(
-                            boundUiState.projects,
-                            boundUiState.project,
-                            asDropdown = projectsAsDropdown,
-                            onSelect = onSelectProject,
-                            onNew = onNewProject,
-                            onOptions = onProjectOptions,
-                        )
-                    }
-                }
-            }
-            val runningCount = boundUiState.listed.count { boundStatuses[it.id]?.running == true }
-            val attentionCount = boundUiState.listed.count { boundStatuses[it.id]?.needsAttention == true }
-            if (runningCount > 0 || attentionCount > 0 || activeAttentionFilter != AttentionFilter.All) {
-                item(key = "agent:${bot.name}:filters") {
-                    AgentIndentBox {
-                        AttentionFilters(
-                            selected = activeAttentionFilter,
-                            running = runningCount,
-                            needsAttention = attentionCount,
-                            onSelect = onSelectAttentionFilter,
-                        )
-                    }
+        val hasAnchors = showDirectChat || slice.shownThreads.isNotEmpty() || slice.pinned.isNotEmpty()
+        if (hasAnchors && slice.shownRecent.isNotEmpty()) {
+            item(key = "agent:${bot.name}:divider") {
+                AgentIndentBox {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .height(1.dp)
+                            .background(Theme[colors][stroke]),
+                    )
                 }
             }
         }
 
-        // Recent chats inside this agent (capped unless expanded)
+        // Recent chats inside this agent (single-line, capped unless expanded)
         if (slice.shownRecent.isNotEmpty()) {
-            item(key = "agent:${bot.name}:label-recent", contentType = SectionLabelType) {
-                AgentIndentBox { ListLabel(stringResource(Res.string.sessions_section_recent)) }
-            }
             items(
                 slice.shownRecent,
                 key = { "agent:${bot.name}:recent:${it.id}" },
@@ -882,13 +770,14 @@ internal fun UnifiedAgentSidebar(
                         selectedId = selectedId,
                         showSnippets = false,
                         sectioned = true,
+                        projectIndex = EmptyProjectIndex,
+                        shownProject = null,
                         statuses = rowStatuses,
                         drafts = rowDrafts,
-                        projectIndex = activeProjectIndex,
-                        shownProject = activeShownProject,
                         requesters = requesters,
                         swipeRight = swipeRight,
                         swipeLeft = swipeLeft,
+                        compact = true,
                         onOpen = { onOpenSession(bot, it) },
                         onActions = { onSessionActions(bot, it) },
                         menu = sessionMenu?.let { mk -> { item -> mk(bot, item) } },
@@ -908,7 +797,7 @@ internal fun UnifiedAgentSidebar(
                     }
                 }
             }
-            if (isBound && bot.name in recentExpandedAgents && boundUiState.canLoadMore && activeAttentionFilter == AttentionFilter.All && activeShownProject == null) {
+            if (isBound && bot.name in recentExpandedAgents && boundUiState.canLoadMore && activeAttentionFilter == AttentionFilter.All) {
                 item(key = "agent:${bot.name}:load-more") {
                     AgentIndentBox {
                         if (boundUiState.loadingMore) {
@@ -917,6 +806,17 @@ internal fun UnifiedAgentSidebar(
                             RecentCapToggle(label = stringResource(Res.string.sessions_show_all_count, boundUiState.sessions.size + 1), onClick = onLoadMore)
                         }
                     }
+                }
+            }
+        } else if (activeAttentionFilter != AttentionFilter.All && !showDirectChat && slice.shownThreads.isEmpty() && slice.pinned.isEmpty() && !branchLoading) {
+            item(key = "agent:${bot.name}:filter-empty") {
+                AgentIndentBox {
+                    Text(
+                        stringResource(Res.string.sessions_filtered_empty),
+                        style = Theme[typography][caption],
+                        color = Theme[colors][textTertiary],
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
                 }
             }
         }
@@ -1105,6 +1005,41 @@ private fun RecentCapToggle(label: String, onClick: () -> Unit) {
     }
 }
 
+@Composable
+private fun ActiveFilterBanner(filter: AttentionFilter, onClear: () -> Unit) {
+    val shape = RoundedCornerShape(Theme[radii][radiusSmall])
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(shape)
+            .background(Theme[colors][warningSoft])
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        UnstyledIcon(Lucide.ListFilter, contentDescription = null, tint = Theme[colors][warning], modifier = Modifier.size(12.dp))
+        Text(
+            stringResource(Res.string.sessions_filtered_label, stringResource(filter.label)),
+            style = Theme[typography][caption].copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+            color = Theme[colors][warning],
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            stringResource(Res.string.app_clear),
+            style = Theme[typography][caption].copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+            color = Theme[colors][text],
+            modifier = Modifier
+                .clip(shape)
+                .handCursor()
+                .clickable(onClick = onClear)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AgentHeaderRow(
@@ -1125,8 +1060,12 @@ private fun AgentHeaderRow(
     extraWaitCount: Int,
     screenState: ProfileScreenState?,
     showScreenAction: Boolean,
+    attentionFilter: AttentionFilter,
+    runningCount: Int,
+    attentionCount: Int,
     botActions: BotActions,
     pageCallbacks: AgentPageCallbacks,
+    onSelectFilter: (AttentionFilter) -> Unit,
     onToggle: () -> Unit,
     onNewChat: () -> Unit,
     onStartOver: () -> Unit,
@@ -1139,6 +1078,15 @@ private fun AgentHeaderRow(
 
     val status = resolveBotStatusLine(bot, thinking, working, trouble, failingRoutine, waiting)
     val effectiveTone = if (extraWaitCount > 0 && status.tone != BotTone.Attention) BotTone.Attention else status.tone
+    // When expanded and idle, omit the redundant preview line (Direct chat already sits below).
+    val showStatusLine = !expanded ||
+        trouble != null ||
+        failingRoutine != null ||
+        waiting != null ||
+        extraWaitCount > 0 ||
+        thinking ||
+        working ||
+        unread
 
     val archivedWord = stringResource(Res.string.sessions_nav_archived)
     val configWord = stringResource(Res.string.sessions_nav_config)
@@ -1177,7 +1125,7 @@ private fun AgentHeaderRow(
             Modifier
                 .fillMaxWidth()
                 .testTag("agent_row_${bot.name}")
-                .heightIn(min = if (isDesktop) 42.dp else MinTouchTarget)
+                .heightIn(min = if (isDesktop) 36.dp else MinTouchTarget)
                 .clip(shape)
                 .background(if (expanded || selected) Theme[colors][surface2] else Theme[colors][surface].copy(alpha = 0f))
                 .handCursor()
@@ -1205,7 +1153,7 @@ private fun AgentHeaderRow(
                 tint = Theme[colors][textTertiary],
                 modifier = Modifier.size(14.dp).rotate(if (expanded) 0f else -90f),
             )
-            BotAvatar(bot, picture, size = if (isDesktop) 26.dp else 30.dp)
+            BotAvatar(bot, picture, size = if (isDesktop) 24.dp else 28.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (bot.meta.pinned) {
@@ -1246,22 +1194,24 @@ private fun AgentHeaderRow(
                         UnstyledIcon(Lucide.TriangleAlert, contentDescription = null, tint = Theme[colors][warning], modifier = Modifier.size(12.dp))
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (opening) Spinner(Modifier.size(10.dp)) else StatusDot(effectiveTone, unread)
-                    Text(
-                        status.text,
-                        style = Theme[typography][caption].copy(
-                            fontSize = 11.5.sp,
-                            fontStyle = if (status.italic) FontStyle.Italic else FontStyle.Normal,
-                        ),
-                        color = when (effectiveTone) {
-                            BotTone.Attention -> Theme[colors][warning]
-                            BotTone.Active -> Theme[colors][accentText]
-                            BotTone.Idle -> Theme[colors][textTertiary]
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (showStatusLine) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (opening) Spinner(Modifier.size(10.dp)) else StatusDot(effectiveTone, unread)
+                        Text(
+                            status.text,
+                            style = Theme[typography][caption].copy(
+                                fontSize = 11.5.sp,
+                                fontStyle = if (status.italic) FontStyle.Italic else FontStyle.Normal,
+                            ),
+                            color = when (effectiveTone) {
+                                BotTone.Attention -> Theme[colors][warning]
+                                BotTone.Active -> Theme[colors][accentText]
+                                BotTone.Idle -> Theme[colors][textTertiary]
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1274,7 +1224,36 @@ private fun AgentHeaderRow(
                 DropdownMenu(
                     expanded = menuOpen,
                     onExpandedChange = { menuOpen = it },
-                    items = { menuItems().forEach { item -> MenuAction(item.label, item.icon, { menuOpen = false; item.run() }) } },
+                    items = {
+                        Text(
+                            stringResource(Res.string.sessions_folder_filter).uppercase(),
+                            style = Theme[typography][eyebrow].copy(fontSize = 10.sp),
+                            color = Theme[colors][textTertiary],
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                        MenuChoice(
+                            text = stringResource(Res.string.sessions_filter_all),
+                            icon = Lucide.ListFilter,
+                            selected = attentionFilter == AttentionFilter.All,
+                            onClick = { menuOpen = false; onSelectFilter(AttentionFilter.All) },
+                        )
+                        MenuChoice(
+                            text = stringResource(Res.string.sessions_status_running),
+                            icon = Lucide.Zap,
+                            selected = attentionFilter == AttentionFilter.Running,
+                            count = runningCount.takeIf { it > 0 },
+                            onClick = { menuOpen = false; onSelectFilter(AttentionFilter.Running) },
+                        )
+                        MenuChoice(
+                            text = stringResource(Res.string.sessions_filter_needs_you),
+                            icon = Lucide.TriangleAlert,
+                            selected = attentionFilter == AttentionFilter.NeedsAttention,
+                            count = attentionCount.takeIf { it > 0 },
+                            onClick = { menuOpen = false; onSelectFilter(AttentionFilter.NeedsAttention) },
+                        )
+                        MenuSeparator()
+                        menuItems().forEach { item -> MenuAction(item.label, item.icon, { menuOpen = false; item.run() }) }
+                    },
                 ) {
                     IconButton(
                         Lucide.Ellipsis,
@@ -1314,58 +1293,51 @@ private fun DirectBotChatRow(
             RowTone.Idle -> textMuted
         },
     ]
-    val subtitle = when {
+    val statusLabel = when {
         waiting != null -> waiting.label
         thinking -> stringResource(Res.string.bots_thinking)
         working -> stringResource(Res.string.bots_working)
         unread -> stringResource(Res.string.sessions_status_new_reply)
-        else -> bot.previewLine()
+        else -> null
     }
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = if (isDesktop) 36.dp else MinTouchTarget)
+            .heightIn(min = if (isDesktop) 30.dp else MinTouchTarget)
             .clip(shape)
             .then(if (selected) Modifier.background(Theme[colors][surface2], shape) else Modifier)
             .handCursor()
             .clickable(onClick = onClick)
-            .semantics { this.selected = selected }
-            .padding(horizontal = 10.dp, vertical = if (isDesktop) 5.dp else 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (isDesktop) 10.dp else 12.dp),
+            .semantics {
+                this.selected = selected
+                if (statusLabel != null) stateDescription = statusLabel
+            }
+            .padding(horizontal = 8.dp, vertical = if (isDesktop) 3.dp else 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (opening) {
-            Box(Modifier.size(if (isDesktop) DESKTOP_DISC else 28.dp), contentAlignment = Alignment.Center) {
-                Spinner(Modifier.size(12.dp))
-            }
-        } else {
-            StatusDisc(tone, toneColor)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-                stringResource(Res.string.sessions_agent_direct_chat),
-                style = Theme[typography][body].copy(
-                    fontSize = if (isDesktop) 13.5.sp else 14.sp,
-                    fontWeight = if (selected || tone != RowTone.Idle) FontWeight.Medium else FontWeight.Normal,
-                ),
-                color = Theme[colors][text],
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    subtitle,
-                    style = Theme[typography][caption].copy(fontSize = 12.sp),
-                    color = if (tone != RowTone.Idle) toneColor else Theme[colors][textTertiary],
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        CompactRowMark(
+            icon = BotGlyph,
+            tone = tone,
+            toneColor = toneColor,
+            spinning = opening || tone == RowTone.Running,
+        )
+        Text(
+            stringResource(Res.string.sessions_agent_direct_chat),
+            style = Theme[typography][body].copy(
+                fontSize = if (isDesktop) 13.sp else 14.sp,
+                lineHeight = 18.sp,
+                fontWeight = if (selected || tone != RowTone.Idle) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = Theme[colors][text],
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         bot.canonicalSession?.activityAt?.let { at ->
             Text(
                 shortAge(at),
-                style = Theme[typography][code].copy(fontSize = 11.5.sp),
+                style = Theme[typography][code].copy(fontSize = 11.sp),
                 color = Theme[colors][textMuted],
                 maxLines = 1,
             )

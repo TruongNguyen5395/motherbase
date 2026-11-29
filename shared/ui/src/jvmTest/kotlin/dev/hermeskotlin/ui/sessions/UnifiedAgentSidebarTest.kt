@@ -13,8 +13,8 @@ import com.composeunstyled.theme.ColorScheme
 import dev.hermeskotlin.core.bots.Bot
 import dev.hermeskotlin.core.bots.BotMeta
 import dev.hermeskotlin.core.bots.BotSession
+import dev.hermeskotlin.core.calendar.CalendarAgentConfig
 import dev.hermeskotlin.core.chat.Waiting
-import dev.hermeskotlin.core.projects.ProjectIndex
 import dev.hermeskotlin.core.rooms.Room
 import dev.hermeskotlin.core.rooms.RoomMember
 import dev.hermeskotlin.core.sessions.SessionSummary
@@ -119,7 +119,7 @@ class UnifiedAgentSidebarTest {
     }
 
     @Test
-    fun sliceAgentSessionsExcludesCanonicalAndCapsRecentWhileKeepingSelected() {
+    fun sliceAgentSessionsExcludesSystemBackgroundSessionsAndCapsRecentAtFour() {
         val bot = Bot(
             name = "coder",
             canonicalSession = BotSession(id = "canon-1", resolvedId = "canon-live"),
@@ -127,30 +127,26 @@ class UnifiedAgentSidebarTest {
         val sessions = listOf(
             SessionSummary(id = "canon-live", title = "Bot Chat", lastActive = 1000.0),
             SessionSummary(id = "disp-1", title = "Task 1", lastActive = 990.0),
+            SessionSummary(id = "cal-1", title = "Schedule Dispatch tasks", lastActive = 985.0),
+            SessionSummary(id = "pin-1", title = "Architecture Spec", pinned = true, lastActive = 980.0),
         ) + (1..8).map { i ->
             SessionSummary(id = "rec-$i", title = "Recent $i", lastActive = 900.0 - i)
         }
         val slice = sliceAgentSessions(
             bot = bot,
             threads = emptyList(),
-            listed = sessions,
             allRows = sessions,
-            project = null,
-            projectIndex = ProjectIndex(emptyList()),
             dispatchSessions = mapOf("disp-1" to DispatchSessionEntry("disp-1", "t-1", "Implement feature", profile = "coder")),
-            calendarAgent = null,
+            calendarAgent = CalendarAgentConfig(profile = "coder", sessionId = "cal-1"),
             statuses = emptyMap(),
             drafts = emptySet(),
             selectedId = "rec-8",
             attentionFilter = AttentionFilter.All,
-            threadsCollapsed = false,
-            dispatchCollapsed = false,
-            pinnedCollapsed = false,
             recentExpanded = false,
         )
 
-        assertEquals(listOf("disp-1"), slice.shownDispatch.map { it.session.id })
-        assertFalse(slice.shownRecent.any { it.id == "canon-live" })
+        assertFalse(slice.shownRecent.any { it.id == "canon-live" || it.id == "disp-1" || it.id == "cal-1" })
+        assertEquals(listOf("pin-1"), slice.pinned.map { it.id })
         assertEquals(8, slice.totalRecentCount)
         assertTrue(slice.recentCapped)
         assertEquals(DEFAULT_AGENT_RECENT_CAP, slice.shownRecent.size)
@@ -158,7 +154,7 @@ class UnifiedAgentSidebarTest {
     }
 
     @Test
-    fun unifiedSidebarRendersActiveOverviewExpandedAgentSectionsAndRoomsAt304dp() = runDesktopComposeUiTest(width = 304, height = 720) {
+    fun unifiedSidebarRendersMinimalAgentTreeAndFilterMenuAt304dp() = runDesktopComposeUiTest(width = 304, height = 720) {
         val coord = Bot(name = "default", isDefault = true, displayName = "Hermes", canonicalSession = BotSession(id = "canon-def", preview = "Ready"))
         val coder = Bot(name = "coder", displayName = "Coder", canonicalSession = BotSession(id = "canon-coder", preview = "Working on UI"))
         val dispatch = mapOf(
@@ -167,6 +163,7 @@ class UnifiedAgentSidebarTest {
         val coderSessions = listOf(
             SessionSummary(id = "d-1", title = "Deploy sidebar", lastActive = 100.0),
             SessionSummary(id = "th-s1", title = "CI Pipeline", pinned = true, lastActive = 95.0),
+            SessionSummary(id = "pin-1", title = "Pinned note", pinned = true, lastActive = 92.0),
         ) + (1..6).map { idx ->
             SessionSummary(id = "r-$idx", title = "Recent chat $idx", lastActive = 80.0 - idx)
         }
@@ -186,6 +183,7 @@ class UnifiedAgentSidebarTest {
         var newChatBot: String? = null
         var openedDispatchTask: String? = null
         var openedConfigFor: String? = null
+        var pickedFilter: AttentionFilter? = null
 
         setContent {
             HermesTheme(ColorScheme.Dark) {
@@ -197,14 +195,18 @@ class UnifiedAgentSidebarTest {
                             coordinatorProfile = "default",
                             launchProfile = "default",
                             expandedAgents = setOf("coder"),
+                            multiExpand = false,
                             boundAgentName = "coder",
                             boundUiState = SessionsUiState(sessions = coderSessions, loading = false),
                             boundThreads = threads,
-                            boundStatuses = mapOf("d-1" to RowStatus(running = true)),
+                            boundStatuses = mapOf(
+                                "d-1" to RowStatus(running = true),
+                                "th-s1" to RowStatus(unread = true),
+                            ),
                             agentBranches = emptyMap(),
                             liveWaiting = emptyMap(),
                             liveRunning = mapOf("d-1" to true),
-                            drafts = emptySet(),
+                            drafts = setOf("r-2"),
                             dispatchSessions = dispatch,
                             dispatchRooms = mapOf("room-1" to DispatchRoomEntry("room-1", "task-1", "Deploy sidebar")),
                             calendarAgent = null,
@@ -213,10 +215,6 @@ class UnifiedAgentSidebarTest {
                             selectedRunning = true,
                             nowSeconds = 100.0,
                             showActiveOverview = true,
-                            projectsAsDropdown = false,
-                            threadsCollapsed = false,
-                            dispatchCollapsed = false,
-                            pinnedCollapsed = false,
                             reorderingThreads = false,
                             troubles = emptyMap(),
                             failingRoutines = emptyMap(),
@@ -245,13 +243,7 @@ class UnifiedAgentSidebarTest {
                             onOpenThread = { _, _ -> },
                             onThreadActions = { _, _ -> },
                             onReorderedThreads = {},
-                            onToggleThreads = {},
-                            onToggleDispatch = {},
-                            onTogglePinned = {},
-                            onSelectProject = {},
-                            onNewProject = null,
-                            onProjectOptions = { _, _ -> },
-                            onSelectAttentionFilter = {},
+                            onSelectAttentionFilter = { pickedFilter = it },
                             onLoadMore = {},
                             onRefreshBound = {},
                             onOpenActiveDispatch = { openedDispatchTask = it.taskId },
@@ -272,17 +264,20 @@ class UnifiedAgentSidebarTest {
         }
         waitForIdle()
 
-        // Cross-agent overview + Coordinator badge + expanded Coder sections
+        // Cross-agent overview + Coordinator badge + single-line anchors + capped recent (no verbose section headers)
         onNodeWithText("ACTIVE & NEEDS YOU").assertIsDisplayed()
         onNodeWithText("Coordinator").assertIsDisplayed()
         onNodeWithText("Direct chat").assertIsDisplayed()
-        onNodeWithText("DISPATCH · 1").assertIsDisplayed()
-        onNodeWithText("THREADS · 1").assertIsDisplayed()
-        onNodeWithText("RECENT").assertIsDisplayed()
+        onNodeWithText("Working on UI").assertDoesNotExist()
+        onNodeWithText("CI Pipeline").assertIsDisplayed()
+        onNodeWithText("Pinned note").assertIsDisplayed()
+        onNodeWithText("DISPATCH · 1").assertDoesNotExist()
+        onNodeWithText("THREADS · 1").assertDoesNotExist()
+        onNodeWithText("RECENT").assertDoesNotExist()
         onNodeWithText("Show all (6)").assertIsDisplayed()
         onNodeWithText("Recent chat 6").assertDoesNotExist()
 
-        // Clicking Show all reveals capped recent row; Rooms sits below
+        // Clicking Show all reveals capped recent rows; Rooms sits below
         val list = onNodeWithTag("unified_agent_sidebar_list")
         onNodeWithText("Show all (6)").performClick()
         waitForIdle()
@@ -291,7 +286,7 @@ class UnifiedAgentSidebarTest {
         list.performScrollToKey("room:room-1")
         onNodeWithText("Architecture Room").assertIsDisplayed()
 
-        // New chat button on Hermes header + expand toggle + agent menu -> Config
+        // New chat button on Hermes header + expand toggle + agent menu -> Filter & Config
         list.performScrollToKey("agent:default")
         onNodeWithContentDescription("New chat with Hermes").performClick()
         assertEquals("default", newChatBot)
@@ -300,6 +295,19 @@ class UnifiedAgentSidebarTest {
         assertEquals("default", toggledBot)
 
         list.performScrollToKey("agent:coder")
+        onNodeWithContentDescription("Coder actions").performClick()
+        waitForIdle()
+        onNodeWithText("Needs you").performClick()
+        waitForIdle()
+        assertEquals(AttentionFilter.NeedsAttention, pickedFilter)
+        onNodeWithText("Filtered: Needs you").assertIsDisplayed()
+        onNodeWithText("CI Pipeline").assertIsDisplayed()
+        onNodeWithText("Recent chat 1").assertDoesNotExist()
+
+        onNodeWithText("Clear").performClick()
+        waitForIdle()
+        assertEquals(AttentionFilter.All, pickedFilter)
+
         onNodeWithContentDescription("Coder actions").performClick()
         waitForIdle()
         onNodeWithText("Config").performClick()
