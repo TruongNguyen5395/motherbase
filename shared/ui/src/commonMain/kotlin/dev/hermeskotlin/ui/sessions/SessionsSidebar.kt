@@ -263,6 +263,7 @@ import dev.hermeskotlin.designsystem.onAccent
 import dev.hermeskotlin.designsystem.radii
 import dev.hermeskotlin.designsystem.radiusMedium
 import dev.hermeskotlin.designsystem.stroke
+import dev.hermeskotlin.designsystem.strokeStrong
 import dev.hermeskotlin.designsystem.success
 import dev.hermeskotlin.designsystem.surface
 import dev.hermeskotlin.designsystem.text
@@ -1203,7 +1204,7 @@ fun SessionsSidebar(
                                 viewModel.refresh()
                             },
                             onDismissBotsNotice = bots::dismissNotice,
-                            top = { navGrid(2.dp) },
+                            top = { navGrid(6.dp) },
                         )
                         CreateRoomDialog(
                             visible = newRoomOpen,
@@ -1532,7 +1533,7 @@ internal fun BotsSidebarSample(
                                 NavLink(Lucide.Calendar, stringResource(Res.string.app_page_calendar)) {},
                                 NavLink(Lucide.CalendarClock, stringResource(Res.string.sessions_nav_scheduled)) {},
                             ),
-                            inset = 2.dp,
+                            inset = 6.dp,
                         )
                     },
                 )
@@ -1916,10 +1917,13 @@ internal fun navLabel(page: SidebarPage): StringResource = when (page) {
 /** The gateway-level workspace pages laid out as a compact two-column grid to keep vertical space free for agents. */
 @Composable
 internal fun NavGrid(links: List<NavLink>, inset: Dp = 6.dp) {
-    Column(Modifier.padding(start = inset, end = inset, bottom = 6.dp)) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = inset, end = inset, bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         links.chunked(2).forEach { pair ->
             // A tile whose label wraps keeps its neighbour the same height.
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 pair.forEach { NavTile(it, Modifier.weight(1f).fillMaxHeight()) }
                 if (pair.size == 1) Box(Modifier.weight(1f))
             }
@@ -1928,12 +1932,12 @@ internal fun NavGrid(links: List<NavLink>, inset: Dp = 6.dp) {
 }
 
 /**
- * A gateway workspace tile: an accent icon and its label inside a full-height touch target.
+ * A gateway workspace tile: an accent icon and its label inside a uniform bordered tile.
  */
 @Composable
 private fun NavTile(link: NavLink, modifier: Modifier = Modifier) {
     val interaction = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(Theme[radii][if (isDesktop) radiusSmall else radiusMedium])
+    val shape = RoundedCornerShape(if (isDesktop) 8.dp else Theme[radii][radiusMedium])
     Box(
         modifier
             .heightIn(min = if (isDesktop) DESKTOP_NAV_ROW else MinTouchTarget)
@@ -1945,10 +1949,9 @@ private fun NavTile(link: NavLink, modifier: Modifier = Modifier) {
         Row(
             Modifier
                 .fillMaxSize()
-                .padding(vertical = if (isDesktop) 2.dp else 2.dp)
                 .clip(shape)
-                .background(if (link.selected) Theme[colors][surface2] else Theme[colors][surface].copy(alpha = if (isDesktop) 0f else 1f), shape)
-                .then(if (!isDesktop && !link.selected) Modifier.background(Theme[colors][surface2], shape) else Modifier)
+                .background(if (link.selected) Theme[colors][surface2] else Theme[colors][surface], shape)
+                .border(1.dp, if (link.selected) Theme[colors][strokeStrong] else Theme[colors][stroke], shape)
                 .indication(interaction, rememberHoverIndication(Theme[colors][text]))
                 .padding(horizontal = 10.dp, vertical = if (isDesktop) 5.dp else 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1961,7 +1964,7 @@ private fun NavTile(link: NavLink, modifier: Modifier = Modifier) {
                 color = Theme[colors][text],
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = link.keys != null || link.badge > 0),
+                modifier = Modifier.weight(1f),
             )
             if (isDesktop && link.keys != null) {
                 Text(keysLabel(link.keys), style = Theme[typography][caption], color = Theme[colors][textTertiary], maxLines = 1)

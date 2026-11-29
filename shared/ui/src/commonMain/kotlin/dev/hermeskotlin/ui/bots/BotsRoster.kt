@@ -385,7 +385,7 @@ fun BotsRoster(
 @Composable
 internal fun SectionHeader(title: String, top: Dp, action: @Composable () -> Unit = {}) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = MinTouchTarget).padding(start = 6.dp, top = top),
+        Modifier.fillMaxWidth().heightIn(min = if (isDesktop) 30.dp else MinTouchTarget).padding(start = 6.dp, top = top),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

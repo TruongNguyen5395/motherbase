@@ -857,7 +857,7 @@ internal fun UnifiedAgentSidebar(
             }
 
             item(key = "agents-label", contentType = SectionLabelType) {
-                SectionHeader(stringResource(Res.string.sessions_agents_section), top = if (activeItems.isEmpty()) 2.dp else 8.dp) {
+                SectionHeader(stringResource(Res.string.sessions_agents_section), top = if (activeItems.isEmpty()) 0.dp else 6.dp) {
                     IconButton(
                         Lucide.Plus,
                         contentDescription = stringResource(Res.string.bots_new_bot),

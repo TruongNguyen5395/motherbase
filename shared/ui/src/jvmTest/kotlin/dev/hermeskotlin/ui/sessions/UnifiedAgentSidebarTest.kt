@@ -3,12 +3,22 @@ package dev.hermeskotlin.ui.sessions
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.Calendar
+import com.composables.icons.lucide.CalendarClock
+import com.composables.icons.lucide.Inbox
+import com.composables.icons.lucide.ListTodo
+import com.composables.icons.lucide.Lucide
 import com.composeunstyled.theme.ColorScheme
 import dev.hermeskotlin.core.bots.Bot
 import dev.hermeskotlin.core.bots.BotMeta
@@ -317,5 +327,38 @@ class UnifiedAgentSidebarTest {
         list.performScrollToKey("active:dispatch:d-1")
         onNodeWithTag("active_item_dispatch:d-1").performClick()
         assertEquals("task-1", openedDispatchTask)
+    }
+
+    @Test
+    fun navGridAlignsAllFourTilesEvenlyAt304dp() = runDesktopComposeUiTest(width = 304, height = 400) {
+        setContent {
+            HermesTheme(ColorScheme.Light) {
+                CompositionLocalProvider(LocalDesktopLayout provides true) {
+                    ProvideAppWords {
+                        NavGrid(
+                            listOf(
+                                NavLink(Lucide.Inbox, "Inbox", badge = 6, selected = true) {},
+                                NavLink(Lucide.ListTodo, "Dispatch") {},
+                                NavLink(Lucide.Calendar, "Calendar") {},
+                                NavLink(Lucide.CalendarClock, "Scheduled") {},
+                            ),
+                            inset = 6.dp,
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        val inboxTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Inbox"))).getUnclippedBoundsInRoot()
+        val dispatchTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Dispatch"))).getUnclippedBoundsInRoot()
+        val calendarTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Calendar"))).getUnclippedBoundsInRoot()
+        val scheduledTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Scheduled"))).getUnclippedBoundsInRoot()
+
+        assertTrue(kotlin.math.abs(inboxTile.width.value - dispatchTile.width.value) < 1f, "inbox=${inboxTile.width}, dispatch=${dispatchTile.width}")
+        assertTrue(kotlin.math.abs(inboxTile.left.value - calendarTile.left.value) < 1f, "inboxLeft=${inboxTile.left}, calLeft=${calendarTile.left}")
+        assertTrue(kotlin.math.abs(dispatchTile.left.value - scheduledTile.left.value) < 1f, "dispLeft=${dispatchTile.left}, schedLeft=${scheduledTile.left}")
+        assertTrue(kotlin.math.abs(inboxTile.top.value - dispatchTile.top.value) < 1f, "row1 mismatch")
+        assertTrue(kotlin.math.abs(calendarTile.top.value - scheduledTile.top.value) < 1f, "row2 mismatch")
     }
 }
