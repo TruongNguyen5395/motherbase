@@ -350,10 +350,10 @@ class UnifiedAgentSidebarTest {
         }
         waitForIdle()
 
-        val inboxTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Inbox"))).getUnclippedBoundsInRoot()
-        val dispatchTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Dispatch"))).getUnclippedBoundsInRoot()
-        val calendarTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Calendar"))).getUnclippedBoundsInRoot()
-        val scheduledTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Scheduled"))).getUnclippedBoundsInRoot()
+        val inboxTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Inbox")), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val dispatchTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Dispatch")), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val calendarTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Calendar")), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val scheduledTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Scheduled")), useUnmergedTree = true).getUnclippedBoundsInRoot()
 
         val inboxWidth = (inboxTile.right - inboxTile.left).value
         val dispatchWidth = (dispatchTile.right - dispatchTile.left).value
