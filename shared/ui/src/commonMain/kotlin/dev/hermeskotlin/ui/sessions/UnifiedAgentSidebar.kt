@@ -574,18 +574,20 @@ internal fun UnifiedAgentSidebar(
             if (picked != AttentionFilter.All && !isExpanded) onToggleAgent(bot)
         }
 
+        val hasSelectedChild = canonicalSelected || (selectedId != null && slice.sections.let { sec ->
+            sec.threads.any { it.session.id == selectedId || it.thread.sessionId == selectedId } ||
+                sec.dispatch.any { it.session.id == selectedId } ||
+                sec.calendar?.id == selectedId ||
+                sec.others.any { it.id == selectedId }
+        })
+
         item(key = "agent:${bot.name}") {
             AgentHeaderRow(
                 bot = bot,
                 picture = avatars[bot.name]?.takeIf { dev.hermeskotlin.core.bots.showsPicture(bot, it) },
                 expanded = isExpanded,
                 coordinator = isCoordinator,
-                selected = canonicalSelected || (isExpanded && selectedId != null && slice.sections.let { sec ->
-                    sec.threads.any { it.session.id == selectedId || it.thread.sessionId == selectedId } ||
-                        sec.dispatch.any { it.session.id == selectedId } ||
-                        sec.calendar?.id == selectedId ||
-                        sec.others.any { it.id == selectedId }
-                }),
+                selected = !isExpanded && hasSelectedChild,
                 unread = botUnread,
                 thinking = canonicalSelected && selectedRunning,
                 working = botLiveRunning,
@@ -747,7 +749,7 @@ internal fun UnifiedAgentSidebar(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
                             .height(1.dp)
                             .background(Theme[colors][stroke]),
                     )
@@ -971,15 +973,15 @@ internal fun UnifiedAgentSidebar(
 
 @Composable
 private fun AgentIndentBox(content: @Composable () -> Unit) {
+    val rowGap = if (isDesktop) 1.dp else 2.dp
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 12.dp)) {
         Box(
             Modifier
                 .width(1.dp)
                 .fillMaxHeight()
-                .padding(vertical = 2.dp)
                 .background(Theme[colors][stroke]),
         )
-        Box(Modifier.weight(1f).padding(start = 6.dp)) {
+        Box(Modifier.weight(1f).padding(start = 6.dp, top = rowGap, bottom = rowGap)) {
             content()
         }
     }
@@ -1119,7 +1121,7 @@ private fun AgentHeaderRow(
     )
     val stateLabel = stringResource(if (expanded) Res.string.sessions_expanded else Res.string.sessions_collapsed)
 
-    Box(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+    Box(Modifier.fillMaxWidth().padding(top = 3.dp, bottom = if (expanded) 4.dp else 1.dp)) {
         RowContextMenu(contextMenuOpen, onDismiss = { contextMenuOpen = false }, items = menuItems)
         Row(
             Modifier
@@ -1127,7 +1129,13 @@ private fun AgentHeaderRow(
                 .testTag("agent_row_${bot.name}")
                 .heightIn(min = if (isDesktop) 36.dp else MinTouchTarget)
                 .clip(shape)
-                .background(if (expanded || selected) Theme[colors][surface2] else Theme[colors][surface].copy(alpha = 0f))
+                .background(
+                    when {
+                        !expanded && selected -> Theme[colors][surface2]
+                        menuOpen || contextMenuOpen -> Theme[colors][text].copy(alpha = 0.08f)
+                        else -> Theme[colors][surface].copy(alpha = 0f)
+                    },
+                )
                 .handCursor()
                 .combinedClickable(
                     onClick = onToggle,
@@ -1303,6 +1311,7 @@ private fun DirectBotChatRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .testTag("agent_direct_${bot.name}")
             .heightIn(min = if (isDesktop) 30.dp else MinTouchTarget)
             .clip(shape)
             .then(if (selected) Modifier.background(Theme[colors][surface2], shape) else Modifier)

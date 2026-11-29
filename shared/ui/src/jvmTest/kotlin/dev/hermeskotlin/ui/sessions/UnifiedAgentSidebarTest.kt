@@ -363,4 +363,96 @@ class UnifiedAgentSidebarTest {
         assertTrue(kotlin.math.abs(inboxTile.top.value - dispatchTile.top.value) < 1f, "row1 mismatch")
         assertTrue(kotlin.math.abs(calendarTile.top.value - scheduledTile.top.value) < 1f, "row2 mismatch")
     }
+
+    @Test
+    fun expandedAgentHeaderSeparatesFromSelectedChildRow() = runDesktopComposeUiTest(width = 304, height = 500) {
+        val coder = Bot(
+            name = "coder",
+            displayName = "Coder",
+            canonicalSession = BotSession(id = "canon-coder", preview = "Working"),
+        )
+        val sessions = listOf(
+            SessionSummary(id = "pin-1", title = "Pinned note", pinned = true, lastActive = 90.0),
+            SessionSummary(id = "rec-1", title = "Recent chat 1", lastActive = 80.0),
+        )
+
+        setContent {
+            HermesTheme(ColorScheme.Light) {
+                CompositionLocalProvider(LocalDesktopLayout provides true) {
+                    ProvideAppWords {
+                        UnifiedAgentSidebar(
+                            botsState = BotsUiState(bots = listOf(coder), loading = false),
+                            avatars = emptyMap(),
+                            coordinatorProfile = null,
+                            launchProfile = "coder",
+                            expandedAgents = setOf("coder"),
+                            multiExpand = false,
+                            boundAgentName = "coder",
+                            boundUiState = SessionsUiState(sessions = sessions, loading = false),
+                            boundThreads = emptyList(),
+                            boundStatuses = emptyMap(),
+                            agentBranches = emptyMap(),
+                            liveWaiting = emptyMap(),
+                            liveRunning = emptyMap(),
+                            drafts = emptySet(),
+                            dispatchSessions = emptyMap(),
+                            dispatchRooms = emptyMap(),
+                            calendarAgent = null,
+                            attentionFilter = AttentionFilter.All,
+                            selectedId = "canon-coder",
+                            selectedRunning = false,
+                            nowSeconds = 100.0,
+                            showActiveOverview = false,
+                            reorderingThreads = false,
+                            troubles = emptyMap(),
+                            failingRoutines = emptyMap(),
+                            needsYou = emptyList(),
+                            rooms = emptyList(),
+                            roomsAvailable = false,
+                            unreadRooms = emptySet(),
+                            roomsNotice = null,
+                            screenStates = emptyMap(),
+                            showScreenAction = false,
+                            botActions = PreviewBotActions,
+                            pageCallbacks = AgentPageCallbacks({}, {}, {}, {}, {}),
+                            onToggleAgent = {},
+                            onNewChatInAgent = {},
+                            onOpenSession = { _, _ -> },
+                            onSessionActions = { _, _ -> },
+                            sessionMenu = null,
+                            swipeRight = { null },
+                            swipeLeft = { null },
+                            onOpenThread = { _, _ -> },
+                            onThreadActions = { _, _ -> },
+                            onReorderedThreads = {},
+                            onSelectAttentionFilter = {},
+                            onLoadMore = {},
+                            onRefreshBound = {},
+                            onOpenActiveDispatch = {},
+                            onOpenActiveBranchSession = { _, _ -> },
+                            onOpenRoom = {},
+                            onOpenDesktopRoom = {},
+                            onNewRoom = {},
+                            onRenameRoom = { _, _ -> },
+                            onDeleteRoom = {},
+                            onDismissRoomsNotice = {},
+                            onRetryBots = {},
+                            onDismissBotsNotice = {},
+                            top = {},
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        val agentBounds = onNodeWithTag("agent_row_coder").getUnclippedBoundsInRoot()
+        val directBounds = onNodeWithTag("agent_direct_coder").getUnclippedBoundsInRoot()
+        val pinnedBounds = onNode(hasClickAction() and hasAnyDescendant(hasText("Pinned note")), useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+        val headerToDirectGap = (directBounds.top - agentBounds.bottom).value
+        val directToPinnedGap = (pinnedBounds.top - directBounds.bottom).value
+        assertTrue(headerToDirectGap >= 4.5f, "expected >= 5dp gap below agent header, got $headerToDirectGap")
+        assertTrue(directToPinnedGap >= 1.5f, "expected >= 2dp gap between child rows, got $directToPinnedGap")
+    }
 }
