@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.Archive
 import com.composables.icons.lucide.Blocks
-import com.composables.icons.lucide.Bot as BotGlyph
+import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.ChartColumn
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronRight
@@ -1317,7 +1317,7 @@ private fun DirectBotChatRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CompactRowMark(
-            icon = BotGlyph,
+            icon = Lucide.Bot,
             tone = tone,
             toneColor = toneColor,
             spinning = opening || tone == RowTone.Running,
