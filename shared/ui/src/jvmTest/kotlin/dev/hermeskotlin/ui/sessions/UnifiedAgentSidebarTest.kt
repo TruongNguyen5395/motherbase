@@ -355,7 +355,9 @@ class UnifiedAgentSidebarTest {
         val calendarTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Calendar"))).getUnclippedBoundsInRoot()
         val scheduledTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Scheduled"))).getUnclippedBoundsInRoot()
 
-        assertTrue(kotlin.math.abs(inboxTile.width.value - dispatchTile.width.value) < 1f, "inbox=${inboxTile.width}, dispatch=${dispatchTile.width}")
+        val inboxWidth = (inboxTile.right - inboxTile.left).value
+        val dispatchWidth = (dispatchTile.right - dispatchTile.left).value
+        assertTrue(kotlin.math.abs(inboxWidth - dispatchWidth) < 1f, "inbox=$inboxWidth, dispatch=$dispatchWidth")
         assertTrue(kotlin.math.abs(inboxTile.left.value - calendarTile.left.value) < 1f, "inboxLeft=${inboxTile.left}, calLeft=${calendarTile.left}")
         assertTrue(kotlin.math.abs(dispatchTile.left.value - scheduledTile.left.value) < 1f, "dispLeft=${dispatchTile.left}, schedLeft=${scheduledTile.left}")
         assertTrue(kotlin.math.abs(inboxTile.top.value - dispatchTile.top.value) < 1f, "row1 mismatch")
