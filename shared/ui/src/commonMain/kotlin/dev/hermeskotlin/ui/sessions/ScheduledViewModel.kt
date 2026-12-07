@@ -98,7 +98,7 @@ data class ScheduledUiState(
             val id = openJobId ?: return null
             val prof = openJobProfile
             if (prof != null) {
-                jobs.firstOrNull { it.id == id && (it.profile ?: Routines.DEFAULT_PROFILE) == prof }?.let { return it }
+                jobs.firstOrNull { it.id == id && (it.profile ?: ProfilesApi.DEFAULT) == prof }?.let { return it }
             }
             return jobs.firstOrNull { it.id == id }
         }
@@ -340,7 +340,7 @@ class ScheduledViewModel(
                             loading = false,
                             error = null,
                             openJobId = resolvedTarget?.id ?: state.openJobId,
-                            openJobProfile = resolvedTarget?.let { it.profile ?: Routines.DEFAULT_PROFILE } ?: state.openJobProfile,
+                            openJobProfile = resolvedTarget?.let { it.profile ?: ProfilesApi.DEFAULT } ?: state.openJobProfile,
                         )
                     }
                     else -> state.copy(
@@ -859,7 +859,7 @@ class ScheduledViewModel(
                                 editor = null,
                                 jobs = jobs,
                                 openJobId = saved.id,
-                                openJobProfile = saved.profile ?: Routines.DEFAULT_PROFILE,
+                                openJobProfile = saved.profile ?: ProfilesApi.DEFAULT,
                                 runs = if (sameOpen) state.runs else emptyList(),
                                 following = nextFollowing,
                                 message = message,
@@ -976,13 +976,13 @@ class ScheduledViewModel(
     private fun loadRuns(jobId: String, profileHint: String? = null) {
         val url = gateway?.gatewayUrl ?: return
         val profile = profileHint ?: findJob(_state.value.jobs, jobId, _state.value.openJobProfile)?.profile
-        val targetKey = "${profile ?: Routines.DEFAULT_PROFILE}/$jobId"
+        val targetKey = "${profile ?: ProfilesApi.DEFAULT}/$jobId"
         runsJob?.cancel()
         _state.update { it.copy(runsLoading = it.runs.isEmpty()) }
         runsJob = viewModelScope.launch {
             val result = api.runs(url, jobId, profile = profile)
             _state.update { state ->
-                val openKey = state.openJob?.key ?: state.openJobId?.let { "${state.openJobProfile ?: Routines.DEFAULT_PROFILE}/$it" }
+                val openKey = state.openJob?.key ?: state.openJobId?.let { "${state.openJobProfile ?: ProfilesApi.DEFAULT}/$it" }
                 if (openKey != targetKey && state.openJobId != jobId) return@update state
                 when (result) {
                     is ApiResult.Success -> state.copy(
@@ -1023,7 +1023,7 @@ class ScheduledViewModel(
 private fun findJob(jobs: List<CronJob>, id: String, profile: String?): CronJob? {
     val clean = profile?.takeIf { it.isNotBlank() }
     if (clean != null) {
-        jobs.firstOrNull { it.id == id && (it.profile ?: Routines.DEFAULT_PROFILE) == clean }?.let { return it }
+        jobs.firstOrNull { it.id == id && (it.profile ?: ProfilesApi.DEFAULT) == clean }?.let { return it }
     }
     return jobs.firstOrNull { it.id == id }
 }

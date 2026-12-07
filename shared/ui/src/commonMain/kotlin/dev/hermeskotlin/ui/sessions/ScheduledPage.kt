@@ -1033,8 +1033,9 @@ private fun JobSummary(
             job.model?.takeIf { it.isNotBlank() }?.let { add(it) }
             if (job.skills.isNotEmpty()) add(job.skills.joinToString(", "))
             job.repeat?.let { rep ->
+                val times = rep.times
                 when {
-                    rep.times != null -> add(stringResource(Res.string.sessions_job_repeat_progress, rep.completed, rep.times))
+                    times != null -> add(stringResource(Res.string.sessions_job_repeat_progress, rep.completed, times))
                     rep.completed > 0 -> add(stringResource(Res.string.sessions_job_runs_completed, rep.completed))
                 }
             }
