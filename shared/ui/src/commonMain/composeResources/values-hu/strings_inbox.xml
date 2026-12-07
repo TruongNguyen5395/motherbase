@@ -198,4 +198,22 @@
     <string name="assistant_your_screen">A képernyőd</string>
     <string name="assistant_circle_hint">Karikázd be vagy koppints arra, amiről kérdeznél</string>
     <string name="assistant_stop_circling">Bekarikázás leállítása</string>
+
+    <string name="inbox_tab_channels">Csatornák</string>
+    <string name="inbox_tab_reports">Jelentések</string>
+    <string name="inbox_filter_unread">Olvasatlan</string>
+    <string name="inbox_manage_job">Feladat kezelése</string>
+    <string name="inbox_open_automation">Automatizálás megnyitása</string>
+    <string name="inbox_channels_empty_title">Minden rendben</string>
+    <string name="inbox_channels_empty_detail">Nincs függőben lévő elem a csatlakoztatott csatornákból.</string>
+    <string name="inbox_reports_empty_title">Még nincsenek jelentések</string>
+    <string name="inbox_reports_empty_detail">Kapcsold be a bejövő jelentéseket bármely feladatnál az Automatizálás alatt, hogy itt gyűljenek a lefutások.</string>
+    <string name="inbox_reports_no_unread_title">Nincs olvasatlan jelentés</string>
+    <string name="inbox_reports_no_unread_detail">Ebben a nézetben minden jelentést elolvastál.</string>
+    <string name="inbox_reports_pick">Válassz egy jelentést</string>
+    <string name="inbox_reports_pick_detail">Válassz egy futtatást bal oldalon a teljes kimenet megtekintéséhez.</string>
+    <string name="inbox_channels_settings_title">Csatornaforrások</string>
+    <string name="inbox_channels_settings_subtitle">Csatlakoztasd és kezeld a bejövő csatornákat. Az ütemezett feladatok jelentéseit az Automatizálás alatt állíthatod be.</string>
+    <string name="inbox_refresh">Frissítés</string>
+    <string name="inbox_truncated_notice">A kimenet a megjelenítéshez rövidítve lett.</string>
 </resources>

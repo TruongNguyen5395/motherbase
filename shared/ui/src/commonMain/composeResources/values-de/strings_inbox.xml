@@ -198,4 +198,22 @@
     <string name="assistant_your_screen">Dein Bildschirm</string>
     <string name="assistant_circle_hint">Kreise ein oder tippe an, wonach du fragen willst</string>
     <string name="assistant_stop_circling">Einkreisen beenden</string>
+
+    <string name="inbox_tab_channels">Kanäle</string>
+    <string name="inbox_tab_reports">Berichte</string>
+    <string name="inbox_filter_unread">Ungelesen</string>
+    <string name="inbox_manage_job">Job verwalten</string>
+    <string name="inbox_open_automation">Automatisierung öffnen</string>
+    <string name="inbox_channels_empty_title">Alles erledigt</string>
+    <string name="inbox_channels_empty_detail">Keine offenen Einträge aus deinen verbundenen Kanälen.</string>
+    <string name="inbox_reports_empty_title">Noch keine Berichte</string>
+    <string name="inbox_reports_empty_detail">Aktiviere Posteingangsberichte für einen Job unter Automatisierung, um abgeschlossene Läufe hier zu sammeln.</string>
+    <string name="inbox_reports_no_unread_title">Keine ungelesenen Berichte</string>
+    <string name="inbox_reports_no_unread_detail">Alle Berichte in dieser Ansicht wurden gelesen.</string>
+    <string name="inbox_reports_pick">Bericht auswählen</string>
+    <string name="inbox_reports_pick_detail">Wähle links einen Lauf aus, um die vollständige Ausgabe zu lesen.</string>
+    <string name="inbox_channels_settings_title">Kanalquellen</string>
+    <string name="inbox_channels_settings_subtitle">Verbinde und verwalte Aktionsposteingang-Kanäle. Konfiguriere Job-Berichte direkt unter Automatisierung.</string>
+    <string name="inbox_refresh">Aktualisieren</string>
+    <string name="inbox_truncated_notice">Ausgabe zur Anzeige gekürzt.</string>
 </resources>

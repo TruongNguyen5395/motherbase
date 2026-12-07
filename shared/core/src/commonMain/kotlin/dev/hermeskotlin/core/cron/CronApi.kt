@@ -26,6 +26,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
+/** How many times a job repeats (`times == null` means unlimited) and how many runs have finished. */
+@Serializable
+data class CronRepeat(
+    val times: Int? = null,
+    val completed: Int = 0,
+)
+
 /**
  * A scheduled job as `GET /api/cron/jobs` returns it (cron/jobs.py, read-normalized). Times are
  * ISO-8601 strings with an offset. Each run is an ordinary session with `source = cron`.
@@ -56,23 +63,53 @@ data class CronJob(
     /** The profile whose cron store holds the job, as the cross-profile list tags it. */
     val profile: String? = null,
     val model: String? = null,
+    val provider: String? = null,
     /** Where a run's reply goes: `local` (kept on the gateway) or a messaging platform such as `telegram`. */
     val deliver: String? = null,
+    /** Optional delivery override used only when a run fails; null falls back to [deliver]. */
+    @SerialName("failure_deliver") val failureDeliver: String? = null,
     /**
      * The raw schedule, kept loose: an object (`kind` with `expr`, `minutes` or `run_at`) normally,
      * but a hand-edited or legacy job may store a plain string.
      */
     val schedule: JsonElement? = null,
+    /** Relative or workspace script path for script-backed / `no_agent` jobs. */
+    val script: String? = null,
+    /** True when the job executes [script] directly without launching an agent session. */
+    @SerialName("no_agent") val noAgent: Boolean = false,
+    val skills: List<String> = emptyList(),
+    val repeat: CronRepeat? = null,
+    val timezone: String? = null,
+    @SerialName("grace_minutes") val graceMinutes: Int? = null,
+    @SerialName("catch_up") val catchUp: Boolean? = null,
+    @SerialName("failure_streak") val failureStreak: Int = 0,
+    /** Non-null object while the scheduler currently holds a live in-flight execution for this job. */
+    @SerialName("live_execution") val liveExecution: JsonElement? = null,
+    @SerialName("latest_execution") val latestExecution: JsonElement? = null,
 ) {
-    /** The job's name without a Bot Mode routine's `[bot:<profile>]` tag, else the start of its prompt. */
-    val displayName: String get() = routineTitle.ifBlank { prompt.lineSequence().firstOrNull()?.take(50).orEmpty() }.ifBlank { id }
+    /** Stable cross-profile key (`<profile>/<id>`), since [id] is only unique inside one profile's store. */
+    val key: String get() = "${profile ?: Routines.DEFAULT_PROFILE}/$id"
+
+    /** The job's name without a Bot Mode routine's `[bot:<profile>]` tag, else the start of its prompt or script name. */
+    val displayName: String
+        get() = routineTitle
+            .ifBlank { prompt.lineSequence().firstOrNull()?.take(50).orEmpty() }
+            .ifBlank { script?.substringAfterLast('/')?.trim().orEmpty() }
+            .ifBlank { id }
 
     val paused: Boolean get() = state == "paused"
 
-    /** Whether this cron job is an Inbox Channel collector/dispatcher on Miller. */
+    val completed: Boolean get() = state == "completed"
+
+    /** True when this job runs a script without requiring an agent prompt. */
+    val isScriptOnly: Boolean get() = noAgent || (!script.isNullOrBlank() && prompt.isBlank())
+
+    /** True when the gateway reports an active in-flight execution for this job. */
+    val isRunningNow: Boolean get() = liveExecution is JsonObject
+
+    /** Legacy fallback heuristic for Action Inbox collectors when the channel registry isn't loaded. */
     val isInboxChannel: Boolean
         get() = prompt.contains("tg_inbox_send.py") ||
-            name.contains("Inbox", ignoreCase = true) ||
             prompt.contains("ibx_store.json")
 
     /** Whether a fire is stamped as never reaching the runner, even one stamped without a reason. */
@@ -99,14 +136,14 @@ data class CronJob(
 
     /**
      * The schedule as text the gateway parses back to the same schedule, for the editor. One-shot
-     * jobs have no such form ("once at …" doesn't parse), so they start blank.
+     * jobs expose their ISO `run_at` when present so the user can inspect or adjust it.
      */
     val editableSchedule: String get() {
         val raw = schedule as? JsonObject
         return when (raw.string("kind")) {
             "cron" -> raw.string("expr").orEmpty()
             "interval" -> raw.double("minutes")?.let { "every ${it.toLong()}m" }.orEmpty()
-            "once" -> ""
+            "once" -> raw.string("run_at").orEmpty()
             else -> scheduleDisplay.takeUnless { it.startsWith("once") || it == "?" }.orEmpty()
         }
     }
@@ -116,9 +153,17 @@ data class CronJob(
 @Serializable
 data class CronJobDraft(
     val name: String = "",
-    val prompt: String,
+    val prompt: String = "",
     val schedule: String,
     val deliver: String = "local",
+    val script: String? = null,
+    @SerialName("no_agent") val noAgent: Boolean? = null,
+    val model: String? = null,
+    val skills: List<String>? = null,
+    val repeat: Int? = null,
+    val timezone: String? = null,
+    @SerialName("grace_minutes") val graceMinutes: Int? = null,
+    @SerialName("catch_up") val catchUp: Boolean? = null,
 )
 
 /** A place a job's replies can go, from `GET /api/cron/delivery-targets`. */
@@ -134,7 +179,10 @@ data class DeliveryTarget(
 private data class DeliveryTargetsResponse(val targets: List<DeliveryTarget> = emptyList())
 
 @Serializable
-private data class JobUpdate(val updates: Map<String, String>)
+private data class JobUpdate(val updates: Map<String, JsonElement>)
+
+@Serializable
+private data class CancelResponse(val cancelled: Boolean = false)
 
 @Serializable
 private data class RunsResponse(val runs: List<SessionSummary> = emptyList())
@@ -165,6 +213,11 @@ class CronApi(private val client: HttpClient) {
     /** Runs the job now, outside its schedule. A 409 means a run is already in progress. */
     suspend fun trigger(url: GatewayUrl, jobId: String, profile: String? = null): ApiResult<CronJob> = action(url, jobId, "trigger", profile)
 
+    /** Stops the job's live in-flight run without modifying its schedule. Returns whether a live run was cancelled. */
+    suspend fun cancel(url: GatewayUrl, jobId: String, profile: String? = null): ApiResult<Boolean> = apiCall {
+        client.post(url.resolve("api/cron/jobs/${jobId.encodeURLPathPart()}/cancel")) { parameter("profile", profile) }
+    }.map { it.body<CancelResponse>().cancelled }
+
     /** Adds a job to [profile]'s cron store (null: the launch profile's), where it then runs as that profile. */
     suspend fun create(url: GatewayUrl, draft: CronJobDraft, profile: String? = null): ApiResult<CronJob> = apiCall {
         client.post(url.resolve("api/cron/jobs")) {
@@ -174,11 +227,16 @@ class CronApi(private val client: HttpClient) {
         }
     }.map { it.body<CronJob>() }
 
+    /** Changes string fields in [changes]; delegates to [updateFields]. */
+    suspend fun update(url: GatewayUrl, jobId: String, changes: Map<String, String>, profile: String? = null): ApiResult<CronJob> =
+        updateFields(url, jobId, changes.mapValues { JsonPrimitive(it.value) }, profile)
+
     /**
-     * Changes only the fields in [changes] (`name`, `prompt`, `schedule`, `deliver`); the gateway
-     * re-parses a new schedule and works out the next run. A bad schedule is a 400 with the reason.
+     * Changes only the fields in [changes] (`name`, `prompt`, `schedule`, `deliver`, `script`, `no_agent`,
+     * `model`, `skills`, `repeat`, `timezone`, `grace_minutes`, `catch_up`, `failure_deliver`). A bad
+     * schedule or option is a 400 with the reason.
      */
-    suspend fun update(url: GatewayUrl, jobId: String, changes: Map<String, String>, profile: String? = null): ApiResult<CronJob> = apiCall {
+    suspend fun updateFields(url: GatewayUrl, jobId: String, changes: Map<String, JsonElement>, profile: String? = null): ApiResult<CronJob> = apiCall {
         client.put(url.resolve("api/cron/jobs/${jobId.encodeURLPathPart()}")) {
             parameter("profile", profile)
             contentType(ContentType.Application.Json)

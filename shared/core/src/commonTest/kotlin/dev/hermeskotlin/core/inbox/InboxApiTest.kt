@@ -218,4 +218,68 @@ class InboxApiTest {
         assertEquals(listOf(PushApi.MOTHERBASE_INBOX_COMMAND, PushApi.PLUGIN_COMMAND), dispatched.map { it.first })
         assertEquals("mb_inbox channels", dispatched.last().second)
     }
+
+    @Test
+    fun gatewayCronReportsAndAsyncTriggerWorkThroughMotherbaseInbox() = runTest {
+        val dispatched = mutableListOf<String>()
+        var triggerConflict = false
+        val fake = FakeGateway(backgroundScope)
+        fake.answer = { call ->
+            if (call.method == "command.dispatch") {
+                val arg = call.param("arg").orEmpty()
+                dispatched += arg
+                val out = when {
+                    arg.startsWith("cron_following ") ->
+                        """{"ok":true,"jobs":{"work/j1":"quiet","default/j2":"notify"},"failures":true,"default":"off","since":100}"""
+                    arg.startsWith("cron_follow ") ->
+                        """{"ok":true,"jobs":{"work/j1":"notify","default/j2":"notify"},"failures":true,"default":"off","since":100}"""
+                    arg.startsWith("cron_runs ") ->
+                        """{"ok":true,"runs":[{"bot":"work","job":"j1","run":"2026-12-07_09-00-00","label":"Daily","status":"ok","at":200,"text":"Summary","session":"local-abc"}],"read":[],"dismissed":["work/j1/2026-12-06_09-00-00"],"since":100,"unread":1,"has_more":false}"""
+                    arg.startsWith("cron_read ") ->
+                        if ("missing" in arg) """{"ok":false,"error":"no such run"}"""
+                        else """{"ok":true,"run":{"bot":"work","job":"j1","run":"2026-12-07_09-00-00","label":"Daily","status":"ok","at":200,"text":"Full output","truncated":true}}"""
+                    arg.startsWith("cron_state ") ->
+                        """{"ok":true,"since":100,"unread":0}"""
+                    arg.startsWith("cron_trigger ") ->
+                        if (triggerConflict) """{"ok":false,"conflict":true,"error":"Job j1 is already running."}"""
+                        else """{"ok":true,"started":true,"job_id":"j1","profile":"work","execution_id":"exec-42"}"""
+                    else -> """{"ok":false,"error":"usage: /motherbase-inbox ..."}"""
+                }
+                """{"type":"plugin","output":${JsonPrimitive(out)}}"""
+            } else {
+                "{}"
+            }
+        }
+        val api = InboxApi(PushApi(fake.start()), Keys)
+
+        val following = api.gatewayCronFollowing()!!
+        assertEquals(Follow.Quiet, following.of("work", "j1"))
+        assertEquals(Follow.Notify, following.of("default", "j2"))
+        assertTrue(following.failures)
+
+        val patched = api.setGatewayJobFollow("work", "j1", Follow.Notify)!!
+        assertEquals(Follow.Notify, patched.of("work", "j1"))
+
+        val page = api.gatewayCronRuns(limit = 20)!!
+        assertEquals(1, page.runs.size)
+        assertEquals(1, page.unread)
+        assertEquals(100L, page.since)
+        assertTrue(page.runs.single().sessionReadOnly)
+        assertEquals(setOf("work/j1/2026-12-06_09-00-00"), page.dismissed)
+
+        val found = api.gatewayCronRead("work", "j1", "2026-12-07_09-00-00", allowSilent = true)
+        assertTrue(found is GatewayCronReadResult.Found)
+        assertTrue(found.run.truncated)
+        assertEquals(GatewayCronReadResult.Missing, api.gatewayCronRead("work", "j1", "missing"))
+
+        val state = api.syncGatewayCronState("read", listOf("work/j1/2026-12-07_09-00-00"))!!
+        assertEquals(0, state.unread)
+
+        val ack = api.triggerCronAsync("j1", "work")!!
+        assertTrue(ack.started)
+        assertEquals("exec-42", ack.executionId)
+
+        triggerConflict = true
+        assertFailsWith<CronTriggerConflictException> { api.triggerCronAsync("j1", "work") }
+    }
 }

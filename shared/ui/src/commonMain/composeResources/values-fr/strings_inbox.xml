@@ -198,4 +198,22 @@
     <string name="assistant_your_screen">Votre écran</string>
     <string name="assistant_circle_hint">Entourez ou touchez ce sur quoi porte la question</string>
     <string name="assistant_stop_circling">Arrêter d’entourer</string>
+
+    <string name="inbox_tab_channels">Canaux</string>
+    <string name="inbox_tab_reports">Rapports</string>
+    <string name="inbox_filter_unread">Non lus</string>
+    <string name="inbox_manage_job">Gérer la tâche</string>
+    <string name="inbox_open_automation">Ouvrir Automatisation</string>
+    <string name="inbox_channels_empty_title">Tout est à jour</string>
+    <string name="inbox_channels_empty_detail">Rien en attente depuis vos canaux connectés.</string>
+    <string name="inbox_reports_empty_title">Aucun rapport pour l’instant</string>
+    <string name="inbox_reports_empty_detail">Activez les rapports de boîte de réception sur une tâche dans Automatisation pour regrouper les exécutions ici.</string>
+    <string name="inbox_reports_no_unread_title">Aucun rapport non lu</string>
+    <string name="inbox_reports_no_unread_detail">Tous les rapports de cette vue ont été lus.</string>
+    <string name="inbox_reports_pick">Sélectionnez un rapport</string>
+    <string name="inbox_reports_pick_detail">Choisissez une exécution à gauche pour lire sa sortie complète.</string>
+    <string name="inbox_channels_settings_title">Sources de canaux</string>
+    <string name="inbox_channels_settings_subtitle">Connectez et gérez les canaux de la boîte de réception. Configurez les rapports de tâches dans Automatisation.</string>
+    <string name="inbox_refresh">Actualiser</string>
+    <string name="inbox_truncated_notice">Sortie tronquée pour l’affichage.</string>
 </resources>

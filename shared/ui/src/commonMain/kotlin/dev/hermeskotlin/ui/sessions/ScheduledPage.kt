@@ -15,16 +15,27 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isMetaPressed
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.snapshotFlow
 import com.composables.icons.lucide.AppWindow
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.FileText
+import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.Square
+import com.composables.icons.lucide.SquareTerminal
+import dev.hermeskotlin.core.inbox.Follow
 import dev.hermeskotlin.core.inbox.keepLineBreaks
 import dev.hermeskotlin.core.profiles.Profile
 import dev.hermeskotlin.designsystem.rememberHoverIndication
 import dev.hermeskotlin.designsystem.components.BottomSheet
 import dev.hermeskotlin.designsystem.components.Chip
 import dev.hermeskotlin.designsystem.components.MarkdownText
+import dev.hermeskotlin.designsystem.components.SegmentedControl
 import dev.hermeskotlin.designsystem.components.SheetHeader
+import dev.hermeskotlin.designsystem.components.TextField
 import dev.hermeskotlin.designsystem.components.verticalScrollWithBar
 import dev.hermeskotlin.ui.components.messageTime
 import dev.hermeskotlin.ui.components.uses24HourClock
@@ -149,6 +160,12 @@ internal fun ScheduledPage(
     onSessionExpired: () -> Unit,
     owner: RoutineOwner? = null,
     profiles: List<Profile> = emptyList(),
+    /** Optional deep-link target profile to pre-filter Automation to. */
+    initialProfile: String? = null,
+    /** Optional deep-link job id or `<profile>/<jobId>` key to open directly. */
+    initialJobKey: String? = null,
+    /** Called once [initialProfile] / [initialJobKey] have been consumed by the view model. */
+    onConsumedTarget: () -> Unit = {},
     /** Opens a run in a window of its own (a desktop's Ctrl+click or menu), where one can open. */
     onPopOutRun: ((SessionSummary) -> Unit)? = null,
     // Each bot's routines keep their own page state, apart from the full list's.
@@ -159,6 +176,26 @@ internal fun ScheduledPage(
 
     LaunchedEffect(gateway, owner) { viewModel.bind(gateway, owner) }
     LaunchedEffect(Unit) { viewModel.refresh() }
+    DisposableEffect(visible) {
+        viewModel.setVisible(visible)
+        onDispose { viewModel.setVisible(false) }
+    }
+    LaunchedEffect(gateway, initialProfile, initialJobKey) {
+        if (initialProfile != null || initialJobKey != null) {
+            val keyProfile = initialJobKey?.substringBefore('/', missingDelimiterValue = "")?.takeIf { it.isNotBlank() }
+            val keyJobId = initialJobKey?.substringAfter('/')?.takeIf { it.isNotBlank() }
+            viewModel.openTarget(initialProfile ?: keyProfile, keyJobId)
+            onConsumedTarget()
+        }
+    }
+    // Live 30s tick so relative "next run" countdowns stay accurate while Automation is open.
+    var clockTick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(visible) {
+        while (visible) {
+            delay(30_000L)
+            clockTick++
+        }
+    }
     // Consume before the callback: the route changes on it, and the view model outlives the screen,
     // so a stale flag must not bounce the next mount after a fresh sign-in.
     LaunchedEffect(state.sessionExpired) {
@@ -195,7 +232,7 @@ internal fun ScheduledPage(
     val editorPane: (@Composable () -> Unit)? = state.editor?.let { editor ->
         {
             JobEditorPage(
-                editor,
+                editor = editor,
                 prompt = viewModel.prompt,
                 schedule = viewModel.schedule,
                 name = viewModel.name,
@@ -204,14 +241,27 @@ internal fun ScheduledPage(
                 onSave = viewModel::saveJob,
                 onClose = { leaveEditor {} },
                 routineOf = owner?.label,
+                profiles = profiles,
+                onSetProfile = viewModel::setEditorProfile,
+                script = viewModel.script,
+                onSetNoAgent = viewModel::setEditorNoAgent,
+                model = viewModel.model,
+                skills = viewModel.skills,
+                repeat = viewModel.repeat,
+                timezone = viewModel.timezone,
+                graceMinutes = viewModel.graceMinutes,
+                onSetCatchUp = viewModel::setEditorCatchUp,
+                onSetFailureDeliver = viewModel::setFailureDeliver,
+                followingAvailable = state.followingAvailable,
+                onSetFollow = viewModel::setEditorFollow,
             )
         }
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             ScheduledView(
-                state,
-                viewModel,
+                state = state,
+                actions = viewModel,
                 // A run opened from here is the one marked when the page comes back, as the page is put away for it.
                 selectedId = state.openOutput?.run?.id ?: selectedId ?: viewModel.lastOpenedRun,
                 onBack = onBack,
@@ -223,6 +273,7 @@ internal fun ScheduledPage(
                 profiles = profiles,
                 editorPane = editorPane,
                 leaveEditor = leaveEditor,
+                clockTick = clockTick,
                 onPopOutRun = onPopOutRun?.let { popOut ->
                     { run: SessionSummary ->
                         viewModel.lastOpenedRun = run.id
@@ -250,16 +301,21 @@ internal fun ScheduledPage(
     )
 }
 
-/** What the Scheduled list and a job's page can ask for; [ScheduledViewModel] does it all, previews nothing. */
+/** What the Automation list and a job's page can ask for; [ScheduledViewModel] does it all, previews nothing. */
 interface ScheduledActions {
     fun refresh()
     fun newJob()
     fun setProfileFilter(profile: String?) {}
+    fun setStatusFilter(filter: JobStatusFilter) {}
+    fun setSearchQuery(query: String) {}
     fun openJob(jobId: String)
+    fun openJob(jobId: String, profile: String?) { openJob(jobId) }
     fun closeJob()
     fun editJob()
     fun runNow()
+    fun stopRun() {}
     fun togglePaused()
+    fun setJobFollow(job: CronJob, follow: Follow) {}
     fun askDelete()
     fun cancelDelete()
     fun deleteJob()
@@ -281,6 +337,7 @@ internal fun ScheduledView(
     editorPane: (@Composable () -> Unit)? = null,
     /** Runs what leaves the editor (another job picked, a new one started) once it's put away. */
     leaveEditor: (() -> Unit) -> Unit = { it() },
+    clockTick: Long = 0L,
     onPopOutRun: ((SessionSummary) -> Unit)? = null,
 ) {
     val job = state.openJob
@@ -298,7 +355,17 @@ internal fun ScheduledView(
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Box(Modifier.width(SPLIT_LIST_WIDTH).fillMaxHeight()) {
                         // A new job being written isn't the one that was open: nothing in the list is marked.
-                        JobsList(state, actions, owner, openId = job?.id?.takeIf { state.editor?.isNew != true }, leaveEditor = leaveEditor, profileLabel = profileLabel, start = 14.dp, end = 8.dp)
+                        JobsList(
+                            state = state,
+                            actions = actions,
+                            owner = owner,
+                            openKey = job?.key?.takeIf { state.editor?.isNew != true },
+                            leaveEditor = leaveEditor,
+                            profileLabel = profileLabel,
+                            clockTick = clockTick,
+                            start = 14.dp,
+                            end = 8.dp,
+                        )
                     }
                     Box(Modifier.width(1.dp).fillMaxHeight().padding(bottom = PageFoot).background(Theme[colors][stroke]))
                     Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -327,14 +394,16 @@ internal fun ScheduledView(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.semantics { heading() },
                                         )
-                                        job.statusLine(profile = if (routines) null else job.profile?.let(profileLabel)).takeIf { it.isNotEmpty() }?.let {
-                                            Text(it, style = Theme[typography][bodySmall].copy(fontSize = 12.5.sp), color = Theme[colors][textTertiary], maxLines = 1)
-                                        }
+                                        job.statusLine(profile = if (routines) null else job.profile?.let(profileLabel), clockTick = clockTick)
+                                            .takeIf { it.isNotEmpty() }
+                                            ?.let {
+                                                Text(it, style = Theme[typography][bodySmall].copy(fontSize = 12.5.sp), color = Theme[colors][textTertiary], maxLines = 1)
+                                            }
                                     }
                                     JobActions(routines, state.busy, actions)
                                 }
                                 // Each job's runs scroll from their own top.
-                                key(job.id) {
+                                key(job.key) {
                                     JobDetail(
                                         job,
                                         state,
@@ -357,14 +426,16 @@ internal fun ScheduledView(
         } else if (job == null) {
             Column(Modifier.fillMaxSize()) {
                 JobsHeader(state, actions, owner, onBack, leaveEditor)
-                Box(Modifier.weight(1f).fillMaxWidth()) { JobsList(state, actions, owner, openId = null, leaveEditor = leaveEditor, profileLabel = profileLabel) }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    JobsList(state, actions, owner, openKey = null, leaveEditor = leaveEditor, profileLabel = profileLabel, clockTick = clockTick)
+                }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
                 SubpageHeader(
                     job.displayName,
                     onBack = actions::closeJob,
-                    subtitle = job.statusLine(profile = if (routines) null else job.profile?.let(profileLabel)).ifEmpty { null },
+                    subtitle = job.statusLine(profile = if (routines) null else job.profile?.let(profileLabel), clockTick = clockTick).ifEmpty { null },
                 ) {
                     JobActions(routines, state.busy, actions)
                 }
@@ -436,15 +507,16 @@ private fun JobActions(routine: Boolean, busy: Boolean, actions: ScheduledAction
     IconButton(Lucide.Trash2, contentDescription = stringResource(if (routine) Res.string.sessions_delete_routine else Res.string.sessions_delete_job), onClick = actions::askDelete, enabled = !busy, tint = Theme[colors][textSecondary])
 }
 
-/** The jobs, or why there are none; [openId] marks the one open beside the list on the desktop. */
+/** The jobs, or why there are none; [openKey] marks the one open beside the list on the desktop. */
 @Composable
 private fun JobsList(
     state: ScheduledUiState,
     actions: ScheduledActions,
     owner: RoutineOwner?,
-    openId: String?,
+    openKey: String?,
     leaveEditor: (() -> Unit) -> Unit,
     profileLabel: (String) -> String = { it },
+    clockTick: Long = 0L,
     start: Dp = 14.dp,
     end: Dp = 14.dp,
 ) {
@@ -477,22 +549,44 @@ private fun JobsList(
             }
         else -> {
             val list = rememberLazyListState()
-            // The right-click menu's words, read here: the menu is built outside composition.
+            val searchState = rememberTextFieldState(state.searchQuery)
+            LaunchedEffect(searchState) {
+                snapshotFlow { searchState.text.toString() }.collect { q ->
+                    if (q != state.searchQuery) actions.setSearchQuery(q)
+                }
+            }
+            LaunchedEffect(state.searchQuery) {
+                if (searchState.text.toString() != state.searchQuery) {
+                    searchState.setTextAndPlaceCursorAtEnd(state.searchQuery)
+                }
+            }
             val menuWords = JobMenuWords(
                 open = stringResource(Res.string.sessions_open),
                 runNow = stringResource(Res.string.sessions_run_now),
+                runAgain = stringResource(Res.string.sessions_job_run_again),
+                stop = stringResource(Res.string.sessions_job_stop),
                 resume = stringResource(Res.string.sessions_resume),
                 pause = stringResource(Res.string.sessions_pause),
                 edit = stringResource(Res.string.sessions_edit),
                 delete = stringResource(Res.string.sessions_delete),
             )
             Column(Modifier.fillMaxSize()) {
+                if (state.jobs.size >= 5 || state.searchQuery.isNotEmpty()) {
+                    Box(Modifier.fillMaxWidth().padding(start = start, end = end, top = 2.dp, bottom = 6.dp)) {
+                        TextField(
+                            state = searchState,
+                            placeholder = stringResource(Res.string.sessions_job_search),
+                            leadingIcon = Lucide.Search,
+                            clearable = true,
+                        )
+                    }
+                }
                 if (multiProfile) {
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(start = start, end = end, top = 2.dp, bottom = 8.dp),
+                            .padding(start = start, end = end, top = 2.dp, bottom = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Chip(
@@ -511,11 +605,75 @@ private fun JobsList(
                         }
                     }
                 }
+                val activeCount = state.countStatus(JobStatusFilter.Active)
+                val failedCount = state.countStatus(JobStatusFilter.Failed)
+                val pausedCount = state.countStatus(JobStatusFilter.Paused)
+                val completedCount = state.countStatus(JobStatusFilter.Completed)
+                val collectorsCount = state.countStatus(JobStatusFilter.Collectors)
+                val hasStatusSlices = failedCount > 0 || pausedCount > 0 || completedCount > 0 || collectorsCount > 0 || state.statusFilter != JobStatusFilter.All
+                if (hasStatusSlices) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = start, end = end, top = 0.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Chip(
+                            stringResource(Res.string.sessions_filter_all),
+                            selected = state.statusFilter == JobStatusFilter.All,
+                            onClick = { actions.setStatusFilter(JobStatusFilter.All) },
+                            count = state.countStatus(JobStatusFilter.All),
+                        )
+                        if (activeCount > 0 || state.statusFilter == JobStatusFilter.Active) {
+                            Chip(
+                                stringResource(Res.string.sessions_filter_active),
+                                selected = state.statusFilter == JobStatusFilter.Active,
+                                onClick = { actions.setStatusFilter(if (state.statusFilter == JobStatusFilter.Active) JobStatusFilter.All else JobStatusFilter.Active) },
+                                count = activeCount.takeIf { it > 0 },
+                            )
+                        }
+                        if (failedCount > 0 || state.statusFilter == JobStatusFilter.Failed) {
+                            Chip(
+                                stringResource(Res.string.sessions_filter_failed),
+                                selected = state.statusFilter == JobStatusFilter.Failed,
+                                onClick = { actions.setStatusFilter(if (state.statusFilter == JobStatusFilter.Failed) JobStatusFilter.All else JobStatusFilter.Failed) },
+                                count = failedCount.takeIf { it > 0 },
+                                countColor = Theme[colors][danger],
+                            )
+                        }
+                        if (pausedCount > 0 || state.statusFilter == JobStatusFilter.Paused) {
+                            Chip(
+                                stringResource(Res.string.sessions_filter_paused),
+                                selected = state.statusFilter == JobStatusFilter.Paused,
+                                onClick = { actions.setStatusFilter(if (state.statusFilter == JobStatusFilter.Paused) JobStatusFilter.All else JobStatusFilter.Paused) },
+                                count = pausedCount.takeIf { it > 0 },
+                            )
+                        }
+                        if (completedCount > 0 || state.statusFilter == JobStatusFilter.Completed) {
+                            Chip(
+                                stringResource(Res.string.sessions_filter_completed),
+                                selected = state.statusFilter == JobStatusFilter.Completed,
+                                onClick = { actions.setStatusFilter(if (state.statusFilter == JobStatusFilter.Completed) JobStatusFilter.All else JobStatusFilter.Completed) },
+                                count = completedCount.takeIf { it > 0 },
+                            )
+                        }
+                        if (collectorsCount > 0 || state.statusFilter == JobStatusFilter.Collectors) {
+                            Chip(
+                                stringResource(Res.string.sessions_filter_collectors),
+                                selected = state.statusFilter == JobStatusFilter.Collectors,
+                                onClick = { actions.setStatusFilter(if (state.statusFilter == JobStatusFilter.Collectors) JobStatusFilter.All else JobStatusFilter.Collectors) },
+                                count = collectorsCount.takeIf { it > 0 },
+                            )
+                        }
+                    }
+                }
                 if (shownJobs.isEmpty()) {
+                    val filtered = state.statusFilter != JobStatusFilter.All || state.searchQuery.isNotBlank()
                     EmptyState(
                         Lucide.CalendarClock,
-                        stringResource(Res.string.sessions_no_jobs_in_profile),
-                        stringResource(Res.string.sessions_no_jobs_detail),
+                        stringResource(if (filtered) Res.string.sessions_job_no_matches else Res.string.sessions_no_jobs_in_profile),
+                        stringResource(if (filtered) Res.string.sessions_job_no_matches_detail else Res.string.sessions_no_jobs_detail),
                     )
                 } else {
                     ScrollbarBox(list, Modifier.weight(1f).fillMaxWidth(), bottomInset = PageFoot) {
@@ -525,35 +683,46 @@ private fun JobsList(
                             contentPadding = PaddingValues(start = start, end = end, bottom = PageFoot),
                             verticalArrangement = Arrangement.spacedBy(if (isDesktop) 6.dp else 8.dp),
                         ) {
-                            items(shownJobs, key = { "${it.profile ?: "default"}/${it.id}" }) { item ->
-                                // The job page's own actions, from a right-click on the desktop: each opens the job and
-                                // acts on it there, so what it did (a run started, the delete to confirm) is in sight.
-                                // The action waits with the opening, so a "Discard changes?" asked first can't aim it at the
-                                // job still open.
+                            items(shownJobs, key = { it.key }) { item ->
                                 val openThen = { then: () -> Unit ->
                                     leaveEditor {
-                                        actions.openJob(item.id)
+                                        actions.openJob(item.id, item.profile)
                                         then()
                                     }
                                 }
                                 val open = { openThen {} }
-                                // While a change is on its way, only Open, as the job page's own buttons wait too.
                                 val words = menuWords
+                                val followBadge = if (state.followingAvailable) state.followOf(item).takeIf { it != Follow.Off } else null
                                 JobRow(
-                                    item,
-                                    selected = item.id == openId,
+                                    job = item,
+                                    selected = item.key == openKey,
                                     profileBadge = if (multiProfile) item.profile?.let(profileLabel) else null,
+                                    isCollector = state.isCollector(item),
+                                    followBadge = followBadge,
+                                    clockTick = clockTick,
                                     onClick = open,
                                     menu = {
                                         val opening = listOf(RowMenuItem(words.open, Lucide.CalendarClock, run = open))
-                                        if (state.busy) opening else opening + listOf(
-                                            RowMenuItem(words.runNow, Lucide.Zap) { openThen(actions::runNow) },
-                                            RowMenuItem(if (item.paused) words.resume else words.pause, if (item.paused) Lucide.Play else Lucide.Pause) {
-                                                openThen(actions::togglePaused)
-                                            },
-                                            RowMenuItem(words.edit, Lucide.Pencil) { openThen(actions::editJob) },
-                                            RowMenuItem(words.delete, Lucide.Trash2, destructive = true) { openThen(actions::askDelete) },
-                                        )
+                                        if (state.busy) {
+                                            opening
+                                        } else {
+                                            opening + listOfNotNull(
+                                                if (item.isRunningNow) {
+                                                    RowMenuItem(words.stop, Lucide.Square, destructive = true) { openThen(actions::stopRun) }
+                                                } else {
+                                                    RowMenuItem(if (item.completed) words.runAgain else words.runNow, Lucide.Zap) { openThen(actions::runNow) }
+                                                },
+                                                if (!item.completed) {
+                                                    RowMenuItem(if (item.paused) words.resume else words.pause, if (item.paused) Lucide.Play else Lucide.Pause) {
+                                                        openThen(actions::togglePaused)
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                RowMenuItem(words.edit, Lucide.Pencil) { openThen(actions::editJob) },
+                                                RowMenuItem(words.delete, Lucide.Trash2, destructive = true) { openThen(actions::askDelete) },
+                                            )
+                                        }
                                     },
                                 )
                             }
@@ -565,9 +734,18 @@ private fun JobsList(
     }
 }
 
-private class JobMenuWords(val open: String, val runNow: String, val resume: String, val pause: String, val edit: String, val delete: String)
+private class JobMenuWords(
+    val open: String,
+    val runNow: String,
+    val runAgain: String,
+    val stop: String,
+    val resume: String,
+    val pause: String,
+    val edit: String,
+    val delete: String,
+)
 
-/** A job's summary and its runs, each a chat to open. */
+/** A job's summary and its runs, each a chat or saved output to open. */
 @Composable
 private fun JobDetail(
     job: CronJob,
@@ -589,10 +767,26 @@ private fun JobDetail(
         ) {
             item(key = "summary") {
                 val botChat = botChatName(owner?.label ?: Routines.taggedBot(job.name))
+                val localLabel = stringResource(Res.string.sessions_delivery_local)
                 val deliversTo = job.deliver?.takeIf { it.isNotBlank() }?.let { id ->
-                    deliveryLabel(id, state.deliveryTargets, botChat = botChat, local = stringResource(Res.string.sessions_delivery_local))
+                    deliveryLabel(id, state.deliveryTargets, botChat = botChat, local = localLabel)
                 }
-                JobSummary(job, deliversTo, busy = state.busy, onRunNow = actions::runNow, onTogglePaused = actions::togglePaused)
+                val failureDeliversTo = job.failureDeliver?.takeIf { it.isNotBlank() }?.let { id ->
+                    deliveryLabel(id, state.deliveryTargets, botChat = botChat, local = localLabel)
+                }
+                JobSummary(
+                    job = job,
+                    deliversTo = deliversTo,
+                    failureDeliversTo = failureDeliversTo,
+                    isCollector = state.isCollector(job),
+                    follow = if (state.followingAvailable) state.followOf(job) else null,
+                    followBusy = state.followingBusyKey == job.key,
+                    busy = state.busy,
+                    onRunNow = actions::runNow,
+                    onStopRun = actions::stopRun,
+                    onTogglePaused = actions::togglePaused,
+                    onSetFollow = { actions.setJobFollow(job, it) },
+                )
             }
             item(key = "runs-header") {
                 val runs = stringResource(Res.string.sessions_runs)
@@ -634,17 +828,21 @@ private enum class JobTone { Ok, Idle, Failed }
 
 private val CronJob.tone: JobTone
     get() = when {
-        problem != null -> JobTone.Failed
-        paused || state == "completed" -> JobTone.Idle
+        problem != null || missedLastFire -> JobTone.Failed
+        isRunningNow -> JobTone.Ok
+        paused || completed -> JobTone.Idle
         else -> JobTone.Ok
     }
 
-/** A ringed card: a tinted tile, the name and schedule, and when it runs next (or that it failed or waits). */
+/** A ringed card: a tinted tile, the name, badges & schedule, and when it runs next (or running/failed/paused/done). */
 @Composable
 private fun JobRow(
     job: CronJob,
     selected: Boolean = false,
     profileBadge: String? = null,
+    isCollector: Boolean = false,
+    followBadge: Follow? = null,
+    clockTick: Long = 0L,
     onClick: () -> Unit,
     menu: () -> List<RowMenuItem>,
 ) {
@@ -656,7 +854,7 @@ private fun JobRow(
         JobTone.Idle -> Theme[colors][surface2] to Theme[colors][textTertiary]
         JobTone.Failed -> Theme[colors][dangerSoft] to Theme[colors][danger]
     }
-    val (next, nextLabel) = job.nextColumn()
+    val (next, nextLabel) = job.nextColumn(clockTick)
     Row(
         Modifier
             .fillMaxWidth()
@@ -672,14 +870,35 @@ private fun JobRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(40.dp).background(tile, RoundedCornerShape(Theme[radii][radiusSmall])), contentAlignment = Alignment.Center) {
-            UnstyledIcon(if (job.tone == JobTone.Failed) Lucide.TriangleAlert else Lucide.CalendarClock, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
+            when {
+                job.isRunningNow -> Spinner(Modifier.size(16.dp), color = tint)
+                job.tone == JobTone.Failed -> UnstyledIcon(Lucide.TriangleAlert, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
+                job.isScriptOnly -> UnstyledIcon(Lucide.SquareTerminal, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
+                else -> UnstyledIcon(Lucide.CalendarClock, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
+            }
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(job.displayName, style = Theme[typography][body].copy(fontWeight = FontWeight.Medium), color = Theme[colors][text], maxLines = 1, overflow = TextOverflow.Ellipsis)
             val scheduleText = job.scheduleDisplay.takeIf { it.isNotBlank() && it != "?" }?.let { readableScheduleText(it) }
             val subline = listOfNotNull(profileBadge, scheduleText).joinToString(" · ")
             if (subline.isNotEmpty()) {
                 Text(subline, style = Theme[typography][bodySmall].copy(fontSize = 12.5.sp), color = Theme[colors][textTertiary], maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            val badges = buildList {
+                if (job.isScriptOnly) add(stringResource(Res.string.sessions_job_badge_script) to false)
+                if (isCollector) add(stringResource(Res.string.sessions_job_badge_collector) to false)
+                when (followBadge) {
+                    Follow.Quiet -> add(stringResource(Res.string.sessions_job_badge_inbox) to true)
+                    Follow.Notify -> add(stringResource(Res.string.sessions_job_badge_notify) to true)
+                    else -> Unit
+                }
+            }
+            if (badges.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    badges.forEach { (label, accent) ->
+                        JobMetaBadge(label, accent = accent)
+                    }
+                }
             }
         }
         if (next != null) {
@@ -691,14 +910,31 @@ private fun JobRow(
     }
 }
 
-/** "21h" over "next run", "failed" or "missed" over "last run", or "paused" (over "last run failed" when it did). */
 @Composable
-private fun CronJob.nextColumn(): Pair<String?, String?> {
+private fun JobMetaBadge(text: String, accent: Boolean = false) {
+    val bg = if (accent) Theme[colors][accentSoft] else Theme[colors][surface2]
+    val fg = if (accent) Theme[colors][accentText] else Theme[colors][textTertiary]
+    Text(
+        text,
+        style = Theme[typography][code].copy(fontSize = 10.5.sp),
+        color = fg,
+        maxLines = 1,
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(Theme[radii][radiusSmall]))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}
+
+/** "running", "21h" over "next run", "failed" or "missed" over "last run", or "paused"/"done". */
+@Composable
+private fun CronJob.nextColumn(clockTick: Long = 0L): Pair<String?, String?> {
+    @Suppress("UNUSED_VARIABLE")
+    val tick = clockTick
     val lastRunFailed = stringResource(Res.string.sessions_job_last_run_failed).takeIf { problem != null }
     return when {
+        isRunningNow -> stringResource(Res.string.sessions_job_running) to null
         paused -> stringResource(Res.string.sessions_job_paused) to lastRunFailed
-        state == "completed" -> stringResource(Res.string.sessions_job_done) to lastRunFailed
-        // The runner never got the fire, so nothing ran to fail.
+        completed -> stringResource(Res.string.sessions_job_done) to lastRunFailed
         missedLastFire -> stringResource(Res.string.sessions_job_missed) to stringResource(Res.string.sessions_job_last_run)
         problem != null -> stringResource(Res.string.sessions_job_failed) to stringResource(Res.string.sessions_job_last_run)
         else -> when (val until = untilOf(nextRunEpochSeconds)) {
@@ -727,16 +963,88 @@ internal fun deliveryLabel(id: String, targets: List<DeliveryTarget>, botChat: S
     return if (platform.isEmpty()) id else "${platform.replaceFirstChar { it.uppercase() }} · ${id.substringAfter(':')}"
 }
 
-/** What the job does, where it reports, and the two things you can do with it. */
+/** What the job does, metadata chips, delivery, Inbox reports control, and Run/Stop/Pause actions. */
 @Composable
-private fun JobSummary(job: CronJob, deliversTo: String?, busy: Boolean, onRunNow: () -> Unit, onTogglePaused: () -> Unit) {
+private fun JobSummary(
+    job: CronJob,
+    deliversTo: String?,
+    failureDeliversTo: String? = null,
+    isCollector: Boolean = false,
+    follow: Follow? = null,
+    followBusy: Boolean = false,
+    busy: Boolean,
+    onRunNow: () -> Unit,
+    onStopRun: () -> Unit = {},
+    onTogglePaused: () -> Unit,
+    onSetFollow: (Follow) -> Unit = {},
+) {
     val shape = RoundedCornerShape(Theme[radii][radiusLarge])
+    var promptExpanded by remember(job.key) { mutableStateOf(false) }
+    var promptOverflow by remember(job.key) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().background(Theme[colors][surface], shape).border(1.dp, Theme[colors][stroke], shape).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        job.script?.takeIf { it.isNotBlank() }?.let { scriptPath ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Theme[colors][surface2], RoundedCornerShape(Theme[radii][radiusSmall]))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                UnstyledIcon(Lucide.SquareTerminal, contentDescription = null, tint = Theme[colors][textTertiary], modifier = Modifier.size(14.dp))
+                CopyableOnDesktop {
+                    Text(
+                        scriptPath,
+                        style = Theme[typography][code].copy(fontSize = 12.5.sp),
+                        color = Theme[colors][textSecondary],
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
         if (job.prompt.isNotBlank()) {
-            Text(job.prompt.trim(), style = Theme[typography][bodySmall].copy(fontSize = 14.sp, lineHeight = 21.sp), color = Theme[colors][textSecondary], maxLines = 8, overflow = TextOverflow.Ellipsis)
+            val trimmed = job.prompt.trim()
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    trimmed,
+                    style = Theme[typography][bodySmall].copy(fontSize = 14.sp, lineHeight = 21.sp),
+                    color = Theme[colors][textSecondary],
+                    maxLines = if (promptExpanded) Int.MAX_VALUE else 8,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { layout -> if (!promptExpanded) promptOverflow = layout.hasVisualOverflow },
+                )
+                if (promptOverflow || promptExpanded) {
+                    Text(
+                        stringResource(if (promptExpanded) Res.string.sessions_job_show_less else Res.string.sessions_job_show_more),
+                        style = Theme[typography][bodySmall].copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                        color = Theme[colors][accentText],
+                        modifier = Modifier.handCursor().clickable { promptExpanded = !promptExpanded },
+                    )
+                }
+            }
+        }
+        val metaItems = buildList {
+            if (job.isScriptOnly) add(stringResource(Res.string.sessions_job_badge_script))
+            if (isCollector) add(stringResource(Res.string.sessions_job_badge_collector))
+            job.model?.takeIf { it.isNotBlank() }?.let { add(it) }
+            if (job.skills.isNotEmpty()) add(job.skills.joinToString(", "))
+            job.repeat?.let { rep ->
+                when {
+                    rep.times != null -> add(stringResource(Res.string.sessions_job_repeat_progress, rep.completed, rep.times))
+                    rep.completed > 0 -> add(stringResource(Res.string.sessions_job_runs_completed, rep.completed))
+                }
+            }
+            job.timezone?.takeIf { it.isNotBlank() }?.let { add(it) }
+            if (job.catchUp == true) add(stringResource(Res.string.sessions_job_catch_up))
+        }
+        if (metaItems.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                metaItems.forEach { JobMetaBadge(it) }
+            }
         }
         job.problem?.let {
             CopyableOnDesktop { Text(it, style = Theme[typography][bodySmall], color = Theme[colors][danger], maxLines = 3, overflow = TextOverflow.Ellipsis) }
@@ -744,18 +1052,70 @@ private fun JobSummary(job: CronJob, deliversTo: String?, busy: Boolean, onRunNo
         deliversTo?.let {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 UnstyledIcon(Lucide.Send, contentDescription = null, tint = Theme[colors][textTertiary], modifier = Modifier.size(13.dp))
-                Text(stringResource(Res.string.sessions_delivers_to, it), style = Theme[typography][bodySmall].copy(fontSize = 12.5.sp), color = Theme[colors][textTertiary])
+                val deliveryText = buildString {
+                    append(stringResource(Res.string.sessions_delivers_to, it))
+                    if (!failureDeliversTo.isNullOrBlank()) {
+                        append(" · ")
+                        append(stringResource(Res.string.sessions_job_failure_deliver))
+                        append(": ")
+                        append(failureDeliversTo)
+                    }
+                }
+                Text(deliveryText, style = Theme[typography][bodySmall].copy(fontSize = 12.5.sp), color = Theme[colors][textTertiary])
+            }
+        }
+        if (follow != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    stringResource(Res.string.sessions_job_inbox_reports),
+                    style = Theme[typography][bodySmall].copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                    color = Theme[colors][textSecondary],
+                )
+                val offLabel = stringResource(Res.string.sessions_job_inbox_off)
+                val quietLabel = stringResource(Res.string.sessions_job_inbox_quiet)
+                val notifyLabel = stringResource(Res.string.sessions_job_inbox_notify)
+                SegmentedControl(
+                    options = Follow.entries,
+                    selected = follow,
+                    onSelect = { if (!followBusy) onSetFollow(it) },
+                    enabled = !followBusy,
+                    optionLabel = {
+                        when (it) {
+                            Follow.Off -> offLabel
+                            Follow.Quiet -> quietLabel
+                            Follow.Notify -> notifyLabel
+                        }
+                    },
+                )
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(stringResource(Res.string.sessions_run_now), onClick = onRunNow, variant = ButtonVariant.Inverse, leadingIcon = Lucide.Zap, loading = busy)
-            Button(
-                stringResource(if (job.paused) Res.string.sessions_resume else Res.string.sessions_pause),
-                onClick = onTogglePaused,
-                variant = ButtonVariant.Secondary,
-                leadingIcon = if (job.paused) Lucide.Play else Lucide.Pause,
-                enabled = !busy,
-            )
+            if (job.isRunningNow) {
+                Button(
+                    stringResource(Res.string.sessions_job_stop),
+                    onClick = onStopRun,
+                    variant = ButtonVariant.Danger,
+                    leadingIcon = Lucide.Square,
+                    loading = busy,
+                )
+            } else {
+                Button(
+                    stringResource(if (job.completed) Res.string.sessions_job_run_again else Res.string.sessions_run_now),
+                    onClick = onRunNow,
+                    variant = ButtonVariant.Inverse,
+                    leadingIcon = Lucide.Zap,
+                    loading = busy,
+                )
+            }
+            if (!job.completed) {
+                Button(
+                    stringResource(if (job.paused) Res.string.sessions_resume else Res.string.sessions_pause),
+                    onClick = onTogglePaused,
+                    variant = ButtonVariant.Secondary,
+                    leadingIcon = if (job.paused) Lucide.Play else Lucide.Pause,
+                    enabled = !busy,
+                )
+            }
         }
     }
 }
@@ -765,6 +1125,7 @@ private fun JobSummary(job: CronJob, deliversTo: String?, busy: Boolean, onRunNo
 private fun RunRow(run: SessionSummary, selected: Boolean, onOpen: () -> Unit, onPopOut: (() -> Unit)?) {
     val shape = RoundedCornerShape(Theme[radii][radiusMedium])
     var menuOpen by remember { mutableStateOf(false) }
+    val running = run.isCronRunning
     val scriptOutput = run.isCronOutput
     val failedOutput = run.isCronOutputFailure
     val rowIcon = when {
@@ -783,11 +1144,9 @@ private fun RunRow(run: SessionSummary, selected: Boolean, onOpen: () -> Unit, o
         })
     }
     val runningWord = stringResource(Res.string.sessions_status_running)
-    // A Ctrl-click (⌘ on a Mac) opens the run in a window of its own, as it does a chat in the sidebar, so the
-    // page stays where it is.
     val windowInfo = LocalWindowInfo.current
     val (tileBg, tileTint) = when {
-        run.isActive -> Theme[colors][accentSoft] to Theme[colors][accentText]
+        running -> Theme[colors][accentSoft] to Theme[colors][accentText]
         failedOutput -> Theme[colors][dangerSoft] to Theme[colors][danger]
         scriptOutput -> Theme[colors][surface2] to Theme[colors][textSecondary]
         else -> Theme[colors][surface2] to Theme[colors][textTertiary]
@@ -813,10 +1172,10 @@ private fun RunRow(run: SessionSummary, selected: Boolean, onOpen: () -> Unit, o
             Modifier
                 .size(28.dp)
                 .background(tileBg, CircleShape)
-                .clearAndSetSemantics { if (run.isActive) contentDescription = runningWord },
+                .clearAndSetSemantics { if (running) contentDescription = runningWord },
             contentAlignment = Alignment.Center,
         ) {
-            if (run.isActive) Spinner(Modifier.size(13.dp), color = tileTint)
+            if (running) Spinner(Modifier.size(13.dp), color = tileTint)
             else UnstyledIcon(rowIcon, contentDescription = null, tint = tileTint, modifier = Modifier.size(13.dp))
         }
         Column(Modifier.weight(1f)) {
@@ -881,6 +1240,13 @@ private fun CronOutputSheet(output: CronOutputRun?, onClose: () -> Unit) {
                     Text(stringResource(Res.string.sessions_run_output_loading), style = Theme[typography][bodySmall], color = Theme[colors][textTertiary])
                 }
             }
+            if (current.truncated) {
+                Text(
+                    stringResource(Res.string.sessions_run_output_truncated),
+                    style = Theme[typography][bodySmall],
+                    color = Theme[colors][textTertiary],
+                )
+            }
             if (current.text.isNotBlank()) {
                 CopyableOnDesktop {
                     MarkdownText(remember(current.text) { keepLineBreaks(current.text) })
@@ -924,19 +1290,24 @@ private fun runAge(activityAt: Double?): String {
 }
 
 @Composable
-private fun CronJob.statusLine(profile: String? = null): String = listOfNotNull(
-    profile?.takeIf { it.isNotBlank() },
-    scheduleDisplay.takeIf { it.isNotBlank() && it != "?" }?.let { readableScheduleText(it) },
-    when {
-        paused -> stringResource(Res.string.sessions_job_paused)
-        state == "completed" -> stringResource(Res.string.sessions_job_finished)
-        else -> untilOf(nextRunEpochSeconds)?.let { until ->
-            if (until.now) stringResource(Res.string.sessions_job_due_now) else stringResource(Res.string.sessions_job_next, shortUntil(until))
-        }
-    },
-).joinToString(" · ")
+private fun CronJob.statusLine(profile: String? = null, clockTick: Long = 0L): String {
+    @Suppress("UNUSED_VARIABLE")
+    val tick = clockTick
+    return listOfNotNull(
+        profile?.takeIf { it.isNotBlank() },
+        scheduleDisplay.takeIf { it.isNotBlank() && it != "?" }?.let { readableScheduleText(it) },
+        when {
+            isRunningNow -> stringResource(Res.string.sessions_job_running)
+            paused -> stringResource(Res.string.sessions_job_paused)
+            completed -> stringResource(Res.string.sessions_job_finished)
+            else -> untilOf(nextRunEpochSeconds)?.let { until ->
+                if (until.now) stringResource(Res.string.sessions_job_due_now) else stringResource(Res.string.sessions_job_next, shortUntil(until))
+            }
+        },
+    ).joinToString(" · ")
+}
 
-/** The common five-field cron shapes, read: [time] is the 24-hour "09:00". */
+/** Common five-field cron shapes read into human-readable structures. */
 internal sealed interface ReadableSchedule {
     data class Daily(val time: String) : ReadableSchedule
     data class Weekdays(val time: String) : ReadableSchedule
@@ -944,20 +1315,56 @@ internal sealed interface ReadableSchedule {
     /** Each week on [day], 0 for Sunday to 6 for Saturday. */
     data class Weekly(val day: Int, val time: String) : ReadableSchedule
 
+    data class EveryMinutes(val minutes: Int) : ReadableSchedule
+    data class EveryHours(val hours: Int) : ReadableSchedule
+    data class HourlyWindow(val start: String, val end: String) : ReadableSchedule
+    data class DailyTimes(val times: List<String>) : ReadableSchedule
+
     /** Anything else, and the gateway's own phrasings like "every 30m", as they are. */
     data class AsIs(val display: String) : ReadableSchedule
 }
 
-/** Reads the common five-field cron shapes ("0 9 * * *" → daily at 09:00); anything else passes through. */
+/** Reads common five-field cron shapes ("0 9 * * *" -> daily at 09:00); anything else passes through. */
 internal fun readableSchedule(display: String): ReadableSchedule {
     val asIs = ReadableSchedule.AsIs(display)
     val fields = display.trim().split(Regex("\\s+"))
     if (fields.size != 5) return asIs
     val (minute, hour, dayOfMonth, month, dayOfWeek) = fields
+    if (dayOfMonth != "*" || month != "*") return asIs
+    if (minute.startsWith("*/") && hour == "*" && dayOfWeek == "*") {
+        val step = minute.removePrefix("*/").toIntOrNull()
+        if (step != null && step in 1..59) return ReadableSchedule.EveryMinutes(step)
+    }
     val m = minute.toIntOrNull() ?: return asIs
+    if (m !in 0..59) return asIs
+    val minPad = m.toString().padStart(2, '0')
+    if (m == 0 && hour.startsWith("*/") && dayOfWeek == "*") {
+        val step = hour.removePrefix("*/").toIntOrNull()
+        if (step != null && step in 1..23) return ReadableSchedule.EveryHours(step)
+    }
+    if ('-' in hour && dayOfWeek == "*") {
+        val parts = hour.split('-')
+        if (parts.size == 2) {
+            val h1 = parts[0].toIntOrNull()
+            val h2 = parts[1].toIntOrNull()
+            if (h1 != null && h2 != null && h1 in 0..23 && h2 in 0..23 && h1 < h2) {
+                return ReadableSchedule.HourlyWindow(
+                    start = "${h1.toString().padStart(2, '0')}:$minPad",
+                    end = "${h2.toString().padStart(2, '0')}:$minPad",
+                )
+            }
+        }
+    }
+    if (',' in hour && dayOfWeek == "*") {
+        val hours = hour.split(',').map { it.toIntOrNull() }
+        if (hours.size in 2..6 && hours.all { it != null && it in 0..23 }) {
+            val times = hours.filterNotNull().distinct().map { "${it.toString().padStart(2, '0')}:$minPad" }
+            if (times.size >= 2) return ReadableSchedule.DailyTimes(times)
+        }
+    }
     val h = hour.toIntOrNull() ?: return asIs
-    if (dayOfMonth != "*" || month != "*" || m !in 0..59 || h !in 0..23) return asIs
-    val time = "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}"
+    if (h !in 0..23) return asIs
+    val time = "${h.toString().padStart(2, '0')}:$minPad"
     return when (dayOfWeek) {
         "*" -> ReadableSchedule.Daily(time)
         "1-5" -> ReadableSchedule.Weekdays(time)
@@ -965,12 +1372,16 @@ internal fun readableSchedule(display: String): ReadableSchedule {
     }
 }
 
-/** [display] in plain words where it's a common shape: "Daily at 09:00", "Mondays at 07:05". */
+/** [display] in plain words where it's a common shape: "Daily at 09:00", "Every 15 min", "Hourly 08:00–22:00". */
 @Composable
 internal fun readableScheduleText(display: String): String = when (val s = readableSchedule(display)) {
     is ReadableSchedule.Daily -> stringResource(Res.string.sessions_schedule_daily, s.time)
     is ReadableSchedule.Weekdays -> stringResource(Res.string.sessions_schedule_weekdays, s.time)
     is ReadableSchedule.Weekly -> stringResource(WEEKLY[s.day], s.time)
+    is ReadableSchedule.EveryMinutes -> stringResource(Res.string.sessions_schedule_every_minutes, s.minutes)
+    is ReadableSchedule.EveryHours -> stringResource(Res.string.sessions_schedule_every_hours, s.hours)
+    is ReadableSchedule.HourlyWindow -> stringResource(Res.string.sessions_schedule_hourly_window, s.start, s.end)
+    is ReadableSchedule.DailyTimes -> stringResource(Res.string.sessions_schedule_daily_times, s.times.joinToString(", "))
     is ReadableSchedule.AsIs -> s.display
 }
 

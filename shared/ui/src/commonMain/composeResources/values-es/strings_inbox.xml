@@ -198,4 +198,22 @@
     <string name="assistant_your_screen">Tu pantalla</string>
     <string name="assistant_circle_hint">Rodea o toca aquello sobre lo que quieres preguntar</string>
     <string name="assistant_stop_circling">Dejar de rodear</string>
+
+    <string name="inbox_tab_channels">Canales</string>
+    <string name="inbox_tab_reports">Informes</string>
+    <string name="inbox_filter_unread">Sin leer</string>
+    <string name="inbox_manage_job">Gestionar tarea</string>
+    <string name="inbox_open_automation">Abrir Automatización</string>
+    <string name="inbox_channels_empty_title">Todo al día</string>
+    <string name="inbox_channels_empty_detail">No hay nada pendiente de tus canales conectados.</string>
+    <string name="inbox_reports_empty_title">Sin informes todavía</string>
+    <string name="inbox_reports_empty_detail">Activa los informes de bandeja en cualquier tarea en Automatización para recopilar sus ejecuciones aquí.</string>
+    <string name="inbox_reports_no_unread_title">No hay informes sin leer</string>
+    <string name="inbox_reports_no_unread_detail">Todos los informes de esta vista ya se leyeron.</string>
+    <string name="inbox_reports_pick">Selecciona un informe</string>
+    <string name="inbox_reports_pick_detail">Elige una ejecución a la izquierda para leer su salida completa.</string>
+    <string name="inbox_channels_settings_title">Fuentes de canales</string>
+    <string name="inbox_channels_settings_subtitle">Conecta y gestiona los canales de la bandeja. Configura los informes de tareas directamente en Automatización.</string>
+    <string name="inbox_refresh">Actualizar</string>
+    <string name="inbox_truncated_notice">Salida truncada para su visualización.</string>
 </resources>

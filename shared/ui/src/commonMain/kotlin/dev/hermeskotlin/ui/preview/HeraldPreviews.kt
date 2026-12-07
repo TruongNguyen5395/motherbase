@@ -75,7 +75,6 @@ import dev.hermeskotlin.ui.sessions.ChoiceSheet
 import kotlinx.serialization.json.JsonElement
 import dev.hermeskotlin.ui.sessions.ScheduledActions
 import dev.hermeskotlin.ui.inbox.FollowView
-import dev.hermeskotlin.ui.inbox.GroupsView
 import dev.hermeskotlin.ui.inbox.InboxView
 import dev.hermeskotlin.ui.inbox.RunView
 import dev.hermeskotlin.ui.sessions.ScheduledView
@@ -189,11 +188,10 @@ enum class PreviewScene(val label: String) {
     Calendar("Calendar workspace (4-day grid)"),
     CalendarSchedule("Calendar workspace (Schedule agenda)"),
     CalendarMonth("Calendar workspace (Month grid)"),
-    Inbox("The Inbox's folders"),
-    InboxFolder("A folder in the Inbox"),
+    Inbox("The Inbox reports list"),
+    InboxFolder("Unread reports in the Inbox"),
     InboxReport("A report read in full"),
-    InboxJobs("The jobs in the Inbox"),
-    InboxGroups("Folders and groups"),
+    InboxJobs("Channel sources in the Inbox"),
     ScheduledJob("A scheduled job and its runs"),
     JobEditor("A new scheduled job"),
     Usage("Usage and context"),
@@ -558,9 +556,6 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
                 }
                 PreviewScene.InboxJobs -> OpenSidebar {
                     SidebarPage { Column(Modifier.fillMaxSize()) { FollowView(InboxSamples.jobs(), PreviewInboxActions) } }
-                }
-                PreviewScene.InboxGroups -> OpenSidebar {
-                    SidebarPage { Column(Modifier.fillMaxSize()) { GroupsView(InboxSamples.groups(), PreviewInboxActions) } }
                 }
                 PreviewScene.JobEditor -> OpenSidebar {
                     SidebarPage {

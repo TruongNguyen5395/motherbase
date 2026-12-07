@@ -699,6 +699,7 @@ fun ChatScreen(
         },
         state = if (readPosition == null || !ownsTranscript) state.copy(historyLoaded = false) else state,
         conversationKey = Triple(target.gateway.gatewayUrl, target.profile, target.storedSessionId),
+        readOnly = target.readOnly,
         picker = picker,
         connected = connected,
         connectionLabel = connectionLabel(connection),
@@ -978,6 +979,7 @@ internal fun ChatView(
     state: ChatState,
     /** Isolates the transcript's scroll state across gateways, profiles and chats. */
     conversationKey: Any? = null,
+    readOnly: Boolean = false,
     picker: ModelPickerState,
     connected: Boolean,
     /** Which way the link is down, shown under the title while not [connected]. */
@@ -1468,7 +1470,9 @@ internal fun ChatView(
                         onOpenControl = onOpenControl,
                         voiceFull = voiceFull,
                         onExpandVoice = { voiceFolded = false },
-                        onPasteFiles = { canAttach && keysEnabled && attachmentPicker?.pasteAttachments() == true },
+                        onPasteFiles = { !readOnly && canAttach && keysEnabled && attachmentPicker?.pasteAttachments() == true },
+                        readOnly = readOnly,
+                        onNewChat = onNewChat,
                     )
                 }
                 // The pet sits on the composer's top edge, over the conversation rather than in the dock's height.
@@ -1600,6 +1604,8 @@ private fun ColumnScope.Dock(
     onExpandVoice: () -> Unit,
     /** A paste in the composer: true when it attached files, a picture or a long text (the desktop's). */
     onPasteFiles: () -> Boolean = { false },
+    readOnly: Boolean = false,
+    onNewChat: (() -> Unit)? = null,
 ) {
     (state.attachment as? Attachment.Failed)?.let {
         Banner(it.message, actionLabel = stringResource(Res.string.chat_retry), onAction = actions::retry)
@@ -1714,7 +1720,7 @@ private fun ColumnScope.Dock(
         }
         }
         // Over an empty composer only: once the user types, their own words are the next message.
-        val replyShown = suggestedReply != null && connected && !state.running && !editing && actions.composer.text.isEmpty()
+        val replyShown = !readOnly && suggestedReply != null && connected && !state.running && !editing && actions.composer.text.isEmpty()
         AnimatedVisibility(visible = replyShown, enter = fadeIn(), exit = fadeOut()) {
             // Kept through the fade-out, so the chip doesn't empty before it leaves.
             var shown by remember { mutableStateOf(suggestedReply) }
@@ -1728,7 +1734,7 @@ private fun ColumnScope.Dock(
                 )
             }
         }
-        if (editing) {
+        if (editing && !readOnly) {
             Banner(
                 stringResource(Res.string.chat_editing_banner),
                 actionLabel = stringResource(Res.string.common_cancel),
@@ -1736,52 +1742,63 @@ private fun ColumnScope.Dock(
                 icon = Lucide.Pencil,
             )
         }
-        Composer(
-            editing = editing,
-            hazeState = hazeState,
-            actions = actions,
-            placeholder = placeholder,
-            state = state,
-            picker = picker,
-            connected = connected,
-            attachments = attachments,
-            dictation = dictation,
-            comments = comments,
-            focusComment = focusComment,
-            onCommentFocused = onCommentFocused,
-            focus = composerFocus,
-            fold = composerFold,
-            onShrink = onComposerShrink,
-            onOpenModels = onOpenModels,
-            onAttach = onAttach,
-            onDictate = onDictate,
-            onVoiceChat = onVoiceChat,
-            onKey = { event ->
-                // A bot named so far comes before "A file" / "A folder", which any short @ word offers too.
-                val listed = when {
-                    listsAway -> 0
-                    slashShown -> suggestions.size
-                    suggestions.isNotEmpty() -> 0
-                    mentions.isNotEmpty() -> mentions.size
-                    else -> refs.size
-                }
-                val step = suggestionStep(event)
-                val at = if (slashShown) marked else marked.coerceAtLeast(0)
-                when {
-                    isPasteKey(event) -> !editing && onPasteFiles()
-                    isDesktop && listed > 0 && event.key == Key.Escape && event.type == KeyEventType.KeyDown ->
-                        true.also { dismissedAt = actions.composer.text.toString() }
-                    listed > 0 && step != null -> true.also { marked = moveHighlight(marked, step, listed) }
-                    !isPickKey(event) || listed == 0 -> false
-                    // Enter takes a `/` suggestion only once one is marked; Tab takes the first too.
-                    slashShown -> (marked in suggestions.indices || event.key == Key.Tab).also {
-                        if (it) actions.pickSuggestion(suggestions[at.coerceIn(suggestions.indices)])
+        if (readOnly) {
+            Box(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                Banner(
+                    stringResource(Res.string.chat_cron_readonly_banner),
+                    actionLabel = onNewChat?.let { stringResource(Res.string.chat_cron_readonly_new_chat) },
+                    onAction = { onNewChat?.invoke() },
+                    icon = Lucide.Clock,
+                )
+            }
+        } else {
+            Composer(
+                editing = editing,
+                hazeState = hazeState,
+                actions = actions,
+                placeholder = placeholder,
+                state = state,
+                picker = picker,
+                connected = connected,
+                attachments = attachments,
+                dictation = dictation,
+                comments = comments,
+                focusComment = focusComment,
+                onCommentFocused = onCommentFocused,
+                focus = composerFocus,
+                fold = composerFold,
+                onShrink = onComposerShrink,
+                onOpenModels = onOpenModels,
+                onAttach = onAttach,
+                onDictate = onDictate,
+                onVoiceChat = onVoiceChat,
+                onKey = { event ->
+                    // A bot named so far comes before "A file" / "A folder", which any short @ word offers too.
+                    val listed = when {
+                        listsAway -> 0
+                        slashShown -> suggestions.size
+                        suggestions.isNotEmpty() -> 0
+                        mentions.isNotEmpty() -> mentions.size
+                        else -> refs.size
                     }
-                    mentions.isNotEmpty() -> true.also { onMention(mentions[at.coerceIn(mentions.indices)]) }
-                    else -> true.also { onRef(refs[at.coerceIn(refs.indices)]) }
-                }
-            },
-        )
+                    val step = suggestionStep(event)
+                    val at = if (slashShown) marked else marked.coerceAtLeast(0)
+                    when {
+                        isPasteKey(event) -> !editing && onPasteFiles()
+                        isDesktop && listed > 0 && event.key == Key.Escape && event.type == KeyEventType.KeyDown ->
+                            true.also { dismissedAt = actions.composer.text.toString() }
+                        listed > 0 && step != null -> true.also { marked = moveHighlight(marked, step, listed) }
+                        !isPickKey(event) || listed == 0 -> false
+                        // Enter takes a `/` suggestion only once one is marked; Tab takes the first too.
+                        slashShown -> (marked in suggestions.indices || event.key == Key.Tab).also {
+                            if (it) actions.pickSuggestion(suggestions[at.coerceIn(suggestions.indices)])
+                        }
+                        mentions.isNotEmpty() -> true.also { onMention(mentions[at.coerceIn(mentions.indices)]) }
+                        else -> true.also { onRef(refs[at.coerceIn(refs.indices)]) }
+                    }
+                },
+            )
+        }
     }
 }
 

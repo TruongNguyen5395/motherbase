@@ -137,6 +137,7 @@ import dev.hermeskotlin.core.chat.ChatHost
 import dev.hermeskotlin.core.connection.GatewayConnection
 import com.composables.icons.lucide.Inbox
 import dev.hermeskotlin.core.inbox.InboxApi
+import dev.hermeskotlin.core.cron.CronJob
 import dev.hermeskotlin.core.inbox.InboxLink
 import dev.hermeskotlin.core.inbox.InboxStore
 import kotlinx.coroutines.FlowPreview
@@ -474,6 +475,8 @@ fun SessionsSidebar(
     var searchFocusAsks by remember { mutableIntStateOf(0) }
     val searchList = remember { ListFocus() }
     var scheduledOpen by remember { mutableStateOf(false) }
+    var scheduledInitialProfile by remember { mutableStateOf<String?>(null) }
+    var scheduledInitialJobKey by remember { mutableStateOf<String?>(null) }
     var inboxOpen by remember { mutableStateOf(false) }
     var tasksOpen by remember { mutableStateOf(false) }
     var calendarOpen by remember { mutableStateOf(false) }
@@ -503,15 +506,18 @@ fun SessionsSidebar(
     @OptIn(FlowPreview::class)
     LaunchedEffect(activeGatewayUrl, isConnected) {
         if (!isConnected) return@LaunchedEffect
-        suspend fun refreshActionBadge() {
+        suspend fun refreshInboxBadges() {
             runCatching { inboxApi.actionItems() }.onSuccess { items ->
                 inboxStore.setActionItems(activeGatewayUrl, items)
             }
+            runCatching { inboxApi.gatewayCronRuns(limit = InboxApi.PAGE) }.getOrNull()?.let { page ->
+                inboxStore.applyGatewaySnapshot(activeGatewayUrl, page)
+            }
         }
-        refreshActionBadge()
+        refreshInboxBadges()
         launch {
             inboxStore.actionInboxUpdates.collect {
-                refreshActionBadge()
+                refreshInboxBadges()
             }
         }
         launch {
@@ -519,13 +525,13 @@ fun SessionsSidebar(
                 .filter { it.type == "sessions.changed" || it.type == "cron.changed" }
                 .debounce(1_000)
                 .collect {
-                    if (!currentInboxOpen) refreshActionBadge()
+                    if (!currentInboxOpen) refreshInboxBadges()
                 }
         }
         while (isActive) {
             val runningNow = inboxStore.actionState.value.let { it.gatewayUrl == activeGatewayUrl && it.runningCount > 0 }
             delay(if (runningNow) 5_000L else 15_000L)
-            if (!currentInboxOpen) refreshActionBadge()
+            if (!currentInboxOpen) refreshInboxBadges()
         }
     }
     var capabilitiesOpen by remember { mutableStateOf(false) }
@@ -585,14 +591,17 @@ fun SessionsSidebar(
     // Pages open in the center workspace when the sidebar is docked (desktop or tablet); Tasks & Calendar always open there.
     val pageInMain = mainPage != null && (mainPage.enabled || tasksOpen || calendarOpen)
     fun closePages() {
+        val hadAutomation = scheduledOpen || routinesOf != null
         scheduledOpen = false
+        scheduledInitialProfile = null
+        scheduledInitialJobKey = null
         inboxOpen = false
         tasksOpen = false
         calendarOpen = false
         calendarOpenAgent = false
-        if (routinesOf != null) {
-            routinesOf = null
-            // What was fixed there shows on the roster at once.
+        routinesOf = null
+        if (hadAutomation) {
+            // What was fixed in Automation shows on the roster at once.
             bots.refreshRoutines()
         }
         capabilitiesOpen = false
@@ -714,7 +723,11 @@ fun SessionsSidebar(
         val readUpTo = if (agentName == boundAgentName) viewModel.readUpTo(s) else null
         val owner = s.profile ?: agentName.takeIf { it != (launchProfile ?: Bot.DEFAULT) }
         val targetProfile = owner?.let { reportChatProfile(it, profile, launchProfile) }
-        val popped = shortcutBus.fire(Shortcut.PopOut(ChatTarget(gateway, s.id, s.displayTitle, profile = targetProfile, readUpTo = readUpTo)))
+        val popped = shortcutBus.fire(
+            Shortcut.PopOut(
+                ChatTarget(gateway, s.id, s.displayTitle, profile = targetProfile, readUpTo = readUpTo, readOnly = s.isUnifiedCronSession),
+            ),
+        )
         if (!popped) openHereForAgent(agentName, s) else if (s.id == selectedId && targetProfile == profile) onNewChatInProfile(null, browsedProfile)
     }
     val popOut: (SessionSummary) -> Unit = { popOutForAgent(boundAgentName, it) }
@@ -856,6 +869,17 @@ fun SessionsSidebar(
                 openKey = inboxOpenKey,
                 onOpenedKey = { inboxOpenKey = null },
                 onOpenChat = onOpenReportChat,
+                profiles = roster?.profiles.orEmpty(),
+                onOpenAutomation = { targetProfile, targetJobId ->
+                    closePages()
+                    scheduledInitialProfile = targetProfile
+                    scheduledInitialJobKey = if (targetJobId != null) {
+                        targetProfile?.let { "$it/$targetJobId" } ?: targetJobId
+                    } else {
+                        null
+                    }
+                    scheduledOpen = true
+                },
             )
             tasksOpen -> TasksPage(
                 gateway = gateway,
@@ -900,11 +924,20 @@ fun SessionsSidebar(
                 gateway = gateway,
                 visible = pageVisible,
                 selectedId = selectedId,
-                onBack = { scheduledOpen = false },
-                onOpenRun = open,
+                onBack = {
+                    scheduledOpen = false
+                    bots.refreshRoutines()
+                },
+                onOpenRun = { run -> openForAgent(run.profile ?: boundAgentName, run) },
                 onSessionExpired = onSessionExpired,
                 profiles = roster?.profiles.orEmpty(),
-                onPopOutRun = popOut.takeIf { isDesktop },
+                initialProfile = scheduledInitialProfile,
+                initialJobKey = scheduledInitialJobKey,
+                onConsumedTarget = {
+                    scheduledInitialProfile = null
+                    scheduledInitialJobKey = null
+                },
+                onPopOutRun = if (isDesktop) { run -> popOutForAgent(run.profile ?: boundAgentName, run) } else null,
             )
             bot != null -> ScheduledPage(
                 gateway = gateway,
@@ -981,8 +1014,8 @@ fun SessionsSidebar(
         val latest by rememberUpdatedState(pageView)
         DisposableEffect(pageKey, pageInMain) {
             val key = pageKey
-            // Scheduled, Config, Tasks, and Calendar lay a list beside what's open in it, so they take a wider page.
-            val wide = key == "scheduled" || key?.startsWith("config") == true || key == "tasks" || key == "calendar" || key?.startsWith("routines:") == true
+            // Inbox, Automation, Config, Tasks, and Calendar lay a list beside what's open in it, so they take a wider page.
+            val wide = key == "inbox" || key == "scheduled" || key?.startsWith("config") == true || key == "tasks" || key == "calendar" || key?.startsWith("routines:") == true
             val fullWidth = key == "tasks" || key == "calendar"
             if (key != null) mainPage.show(key, { latest() }, close = { closePages() }, wide = wide, fullWidth = fullWidth)
             onDispose { if (key != null) mainPage.clear(key) }
@@ -1011,7 +1044,15 @@ fun SessionsSidebar(
             override fun checkAgain(bot: Bot) = bots.checkAgain(bot)
             override fun routines(bot: Bot) {
                 closePages()
-                routinesOf = bot
+                scheduledInitialProfile = bot.name
+                scheduledInitialJobKey = null
+                scheduledOpen = true
+            }
+            override fun openRoutineJob(bot: Bot, job: CronJob) {
+                closePages()
+                scheduledInitialProfile = job.profile ?: bot.name
+                scheduledInitialJobKey = job.key
+                scheduledOpen = true
             }
             override fun openScreen(bot: Bot) {
                 onOpenBotScreen?.invoke(bot)

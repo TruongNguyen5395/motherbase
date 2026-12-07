@@ -198,4 +198,22 @@
     <string name="assistant_your_screen">Sua tela</string>
     <string name="assistant_circle_hint">Circule ou toque no que quer perguntar</string>
     <string name="assistant_stop_circling">Parar de circular</string>
+
+    <string name="inbox_tab_channels">Canais</string>
+    <string name="inbox_tab_reports">Relatórios</string>
+    <string name="inbox_filter_unread">Não lidos</string>
+    <string name="inbox_manage_job">Gerenciar tarefa</string>
+    <string name="inbox_open_automation">Abrir Automação</string>
+    <string name="inbox_channels_empty_title">Tudo em dia</string>
+    <string name="inbox_channels_empty_detail">Nada pendente nos seus canais conectados.</string>
+    <string name="inbox_reports_empty_title">Ainda não há relatórios</string>
+    <string name="inbox_reports_empty_detail">Ative relatórios na caixa de entrada em qualquer tarefa em Automação para reunir execuções concluídas aqui.</string>
+    <string name="inbox_reports_no_unread_title">Nenhum relatório não lido</string>
+    <string name="inbox_reports_no_unread_detail">Todos os relatórios desta visualização foram lidos.</string>
+    <string name="inbox_reports_pick">Selecione um relatório</string>
+    <string name="inbox_reports_pick_detail">Escolha uma execução à esquerda para ler a saída completa.</string>
+    <string name="inbox_channels_settings_title">Fontes de canais</string>
+    <string name="inbox_channels_settings_subtitle">Conecte e gerencie os canais da caixa de entrada. Configure relatórios de tarefas diretamente em Automação.</string>
+    <string name="inbox_refresh">Atualizar</string>
+    <string name="inbox_truncated_notice">Saída truncada para exibição.</string>
 </resources>

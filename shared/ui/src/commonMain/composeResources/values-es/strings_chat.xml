@@ -598,4 +598,7 @@
     <string name="chat_cmd_profile_already">Ya estás en %1$s.</string>
     <string name="chat_cmd_help_failed">No se pudo cargar la lista de comandos. Escribe / para reintentar.</string>
     <string name="chat_cmd_help_group">Comandos</string>
+
+    <string name="chat_cron_readonly_banner">Registro de ejecución programada — solo lectura.</string>
+    <string name="chat_cron_readonly_new_chat">Nuevo chat</string>
 </resources>

@@ -13,6 +13,9 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -171,7 +174,7 @@ class CronApiTest {
             HermesJson.decodeFromString<CronJob>("""{"id":"x","schedule":$schedule,"schedule_display":"$display"}""")
 
         assertEquals("every 90m", job("""{"kind":"interval","minutes":90}""", "every 90m").editableSchedule)
-        assertEquals("", job("""{"kind":"once","run_at":"2026-10-04T09:00:00+03:00"}""", "once at 2026-10-04 09:00").editableSchedule)
+        assertEquals("2026-10-04T09:00:00+03:00", job("""{"kind":"once","run_at":"2026-10-04T09:00:00+03:00"}""", "once at 2026-10-04 09:00").editableSchedule)
         // A legacy job that stored the schedule as a plain string still loads.
         assertEquals("0 7 * * *", job("\"0 7 * * *\"", "0 7 * * *").editableSchedule)
     }
@@ -181,19 +184,23 @@ class CronApiTest {
         val api = CronApi(createHttpClient(MockEngine {
             respond(
                 """{"runs":[
-                    {"id":"local-agent-1","source":"cron","profile":"3tnsolution","title":"Report","started_at":20.0,"message_count":12},
-                    {"id":"cron_output:c4f8ecec2753:2026-11-17_02-00-31","source":"cron_output","title":"COMPLETED · # Cron Job: Backup **Status:** silent","preview":"# Cron Job: Backup **Status:** silent","started_at":10.0,"message_count":0},
-                    {"id":"cron_output:1b2e645d7ca7:exec:0","source":"cron_output","title":"FAILED · gateway offline","preview":"gateway offline","started_at":5.0,"message_count":0}
+                    {"id":"local-agent-1","source":"cron","profile":"ops","title":"Report","started_at":20.0,"message_count":12,"is_active":true,"scheduler_owned":false},
+                    {"id":"cron_output:job123:2026-11-17_02-00-31","source":"cron_output","title":"COMPLETED · # Cron Job: Backup **Status:** silent","preview":"# Cron Job: Backup **Status:** silent","started_at":10.0,"message_count":0},
+                    {"id":"cron_output:job456:exec:0","source":"cron_output","title":"FAILED · gateway offline","preview":"gateway offline","started_at":5.0,"message_count":0},
+                    {"id":"cron_output:job789:2026-11-17_03-00-00","source":"cron_output","title":"# Cron Job: Sync","preview":"# Cron Job: Sync **Status:** script failed (exit 1)","started_at":4.0,"message_count":0}
                 ],"limit":50}""",
                 HttpStatusCode.OK, json,
             )
         }))
 
-        val runs = assertIs<ApiResult.Success<List<SessionSummary>>>(api.runs(url, "c4f8ecec2753", profile = "default")).value
+        val runs = assertIs<ApiResult.Success<List<SessionSummary>>>(api.runs(url, "job123", profile = "default")).value
 
-        assertEquals("3tnsolution", runs[0].profile)
+        assertEquals("ops", runs[0].profile)
         assertFalse(runs[0].isCronOutput)
         assertNull(runs[0].cronOutputRunName)
+        assertTrue(runs[0].isUnifiedCronSession)
+        // scheduler_owned=false overrides the 300s is_active heuristic.
+        assertFalse(runs[0].isCronRunning)
 
         assertTrue(runs[1].isCronOutput)
         assertFalse(runs[1].isCronOutputFailure)
@@ -202,5 +209,58 @@ class CronApiTest {
         assertTrue(runs[2].isCronOutput)
         assertTrue(runs[2].isCronOutputFailure)
         assertNull(runs[2].cronOutputRunName)
+
+        // Raw markdown failure text is detected even without a FAILED prefix.
+        assertTrue(runs[3].isCronOutputFailure)
+    }
+
+    @Test
+    fun cancelAndTypedUpdateFieldsAndScriptMetadata() = runTest {
+        var cancelQuery: String? = null
+        var updateBody: String? = null
+        val api = CronApi(createHttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath == "/api/cron/jobs/j1/cancel" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    cancelQuery = request.url.encodedQuery
+                    respond("""{"cancelled":true}""", HttpStatusCode.OK, json)
+                }
+                request.url.encodedPath == "/api/cron/jobs/j1" && request.method == HttpMethod.Put -> {
+                    updateBody = request.body.toByteArray().decodeToString()
+                    respond(
+                        """{"id":"j1","name":"Inbox Check","prompt":"","script":"scripts/check.sh","no_agent":true,
+                           "state":"completed","enabled":false,"skills":["ops"],"repeat":{"times":3,"completed":3},
+                           "live_execution":{"execution_id":"e1"}}""",
+                        HttpStatusCode.OK, json,
+                    )
+                }
+                else -> error("Unexpected ${request.url}")
+            }
+        }))
+
+        assertEquals(true, assertIs<ApiResult.Success<Boolean>>(api.cancel(url, "j1", profile = "work")).value)
+        assertEquals("profile=work", cancelQuery)
+
+        val updated = assertIs<ApiResult.Success<CronJob>>(
+            api.updateFields(
+                url,
+                "j1",
+                mapOf(
+                    "no_agent" to JsonPrimitive(true),
+                    "skills" to JsonArray(listOf(JsonPrimitive("ops"))),
+                    "model" to JsonNull,
+                ),
+            ),
+        ).value
+        assertTrue(updateBody!!.contains(""""no_agent":true"""), updateBody)
+        assertTrue(updateBody!!.contains(""""skills":["ops"]"""), updateBody)
+        assertTrue(updateBody!!.contains(""""model":null"""), updateBody)
+        assertTrue(updated.isScriptOnly)
+        assertTrue(updated.completed)
+        assertTrue(updated.isRunningNow)
+        // Generic "Inbox" in the job name must NOT classify it as an Action Inbox collector.
+        assertFalse(updated.isInboxChannel)
+        assertEquals(3, updated.repeat?.times)
+        assertEquals(3, updated.repeat?.completed)
     }
 }

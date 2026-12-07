@@ -655,4 +655,48 @@ class InboxTest {
         reopened.replace(GW, listOf(second, first), complete = true)
         assertEquals(listOf(second.key), reopened.state.value.runs.map { it.key })
     }
+
+    @Test
+    fun gatewaySnapshotSyncsRemoteUnreadDismissAndAuthoritativeBadge() = runTest {
+        val store = InboxStore(InMemoryKeyValueStore())
+        store.bind(GW, now = 0)
+        val first = run(job = "a", at = 100, text = "Full cached output for first run")
+        val second = run(job = "b", at = 200, text = "Second preview")
+        store.replace(GW, listOf(second, first), complete = true)
+        store.markRead(GW, first)
+        assertFalse(store.state.value.isUnread(first))
+
+        // Another device marked `first` unread again and dismissed `second`; gateway says 3 total unread (including off-page).
+        store.applyGatewaySnapshot(
+            GW,
+            GatewayCronRuns(
+                runs = listOf(first.copy(text = "Short")),
+                read = emptySet(),
+                dismissed = setOf(second.key),
+                since = 50,
+                unread = 3,
+                hasMore = true,
+            ),
+        )
+        val snap = store.state.value
+        assertEquals(listOf(first.key), snap.runs.map { it.key })
+        // Longer locally cached full text is preserved over a short list snippet.
+        assertEquals("Full cached output for first run", snap.runs.single().text)
+        assertTrue(snap.isUnread(first))
+        assertEquals(3, snap.unread)
+        assertTrue(second.key in snap.dismissed)
+
+        // Marking read locally drops optimistic count; gateway cron_state updates authoritative cursor/count.
+        store.markRead(GW, first)
+        assertEquals(0, store.state.value.unread)
+        store.applyGatewayState(GW, since = 200, unread = 2)
+        assertEquals(200L, store.state.value.since)
+        assertEquals(2, store.state.value.unread)
+
+        // Profile-scoped Following disambiguates same job id in two profiles.
+        val f = Following().with("work", "j1", Follow.Notify).with("default", "j1", Follow.Quiet)
+        assertEquals(Follow.Notify, f.of("work", "j1"))
+        assertEquals(Follow.Quiet, f.of("default", "j1"))
+        assertEquals(Follow.Off, f.of("other", "j1"))
+    }
 }

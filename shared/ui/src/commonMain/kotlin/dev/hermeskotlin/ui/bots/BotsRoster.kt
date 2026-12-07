@@ -165,8 +165,11 @@ interface BotActions {
     /** Ask the gateway again whether the bot can work, e.g. after fixing its keys elsewhere. */
     fun checkAgain(bot: Bot)
 
-    /** The bot's scheduled routines. */
+    /** Opens Automation pre-filtered to this bot's profile. */
     fun routines(bot: Bot)
+
+    /** Opens a specific scheduled job (e.g. a failing routine from Needs-you) in Automation. */
+    fun openRoutineJob(bot: Bot, job: CronJob) { routines(bot) }
 
     /** Opens the bot's live screen. */
     fun openScreen(bot: Bot) {}
@@ -282,8 +285,8 @@ fun BotsRoster(
                 NeedsYouCard(
                     item,
                     picture = avatars[item.bot.name]?.takeIf { showsPicture(item.bot, it) },
-                    // A failing routine is mended on its page; anything else in the bot's chat.
-                    onClick = { if (item is NeedsYou.Routine) actions.routines(item.bot) else actions.open(item.bot) },
+                    // A failing routine jumps straight to that job in Automation; anything else opens the bot's chat.
+                    onClick = { if (item is NeedsYou.Routine) actions.openRoutineJob(item.bot, item.job) else actions.open(item.bot) },
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
             }

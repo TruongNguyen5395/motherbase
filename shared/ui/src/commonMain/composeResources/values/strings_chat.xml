@@ -651,4 +651,7 @@
     <string name="chat_cmd_profile_already">Already in %1$s.</string>
     <string name="chat_cmd_help_failed">Couldn’t load the command list. Type / to try again.</string>
     <string name="chat_cmd_help_group">Commands</string>
+
+    <string name="chat_cron_readonly_banner">Scheduled run transcript — read-only.</string>
+    <string name="chat_cron_readonly_new_chat">New chat</string>
 </resources>

@@ -581,4 +581,7 @@
     <string name="chat_cmd_profile_already">你已经在 %1$s 中。</string>
     <string name="chat_cmd_help_failed">无法加载命令列表。输入 / 重试。</string>
     <string name="chat_cmd_help_group">命令</string>
+
+    <string name="chat_cron_readonly_banner">定时运行记录 — 只读。</string>
+    <string name="chat_cron_readonly_new_chat">新对话</string>
 </resources>

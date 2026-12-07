@@ -11,13 +11,12 @@ import dev.hermeskotlin.core.cron.CronApi
 import dev.hermeskotlin.core.cron.CronJob
 import dev.hermeskotlin.core.gateway.SavedGateway
 import dev.hermeskotlin.core.inbox.ActionInboxItem
-import dev.hermeskotlin.core.inbox.ChipMode
 import dev.hermeskotlin.core.inbox.Follow
 import dev.hermeskotlin.core.inbox.Following
+import dev.hermeskotlin.core.inbox.GatewayCronReadResult
+import dev.hermeskotlin.core.inbox.GatewayCronRuns
 import dev.hermeskotlin.core.inbox.InboxApi
 import dev.hermeskotlin.core.inbox.InboxChannelSession
-import dev.hermeskotlin.core.inbox.InboxGroups
-import dev.hermeskotlin.core.inbox.InboxLayout
 import dev.hermeskotlin.core.inbox.InboxNotices
 import dev.hermeskotlin.core.inbox.InboxPluginTooOld
 import dev.hermeskotlin.core.inbox.InboxRun
@@ -52,32 +51,33 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
-/** What the Inbox list shows: every run, only the failed ones, one job's, or one of the user's groups. */
+/** Top-level sub-tabs inside Inbox: consolidated channel decision items vs followed scheduled reports. */
+enum class InboxTab { Channels, Reports }
+
+/** What the Inbox Reports list shows: every run, only unread, only failed, one agent's, or one job's. */
 sealed interface InboxFilter {
     data object All : InboxFilter
+    data object Unread : InboxFilter
     data object Failed : InboxFilter
+    data class Agent(val bot: String) : InboxFilter
     data class Job(val bot: String, val job: String) : InboxFilter
 
-    /** A group the user made; [name] null is "Other", the jobs in no group. */
-    data class Group(val name: String?) : InboxFilter
-
-    /** What names this filter in a list (a folder's or a chip's key): one per filter, whatever a group is called. */
+    /** Stable list/chip key for this filter. */
     val key: String get() = when (this) {
         All -> "all"
+        Unread -> "unread"
         Failed -> "failed"
+        is Agent -> "agent:$bot"
         is Job -> "job:$bot/$job"
-        is Group -> if (name == null) "other" else "group:$name"
     }
-
-    /** This filter once the group [from] is called [to]: the group's own filter follows it. */
-    fun afterRename(from: String, to: String): InboxFilter = if (this is Group && name == from) Group(to) else this
 }
 
 /**
- * Whether the chip row shows: when there is more than one chip, or a failure, to tell apart, and always while a
- * filter other than All is picked, so there is a way back from it.
+ * Whether the filter chip row shows on Reports: when there is anything to slice by (multiple agents,
+ * unread items, or failures), or whenever a non-All filter is currently selected.
  */
-fun showsChips(chips: Int, failed: Int, selected: InboxFilter): Boolean = chips >= 2 || failed > 0 || selected != InboxFilter.All
+fun showsChips(agents: Int, unread: Int, failed: Int, selected: InboxFilter): Boolean =
+    agents >= 2 || unread > 0 || failed > 0 || selected != InboxFilter.All
 
 /** What a save of the follow page that didn't go through says. */
 fun saveErrorText(error: Throwable): Words = when {
@@ -102,74 +102,34 @@ fun pageIn(have: List<InboxRun>, page: List<InboxRun>, limit: Int): Page {
 /** Where the next page back starts: before the oldest run there is (plugin 0.4.2 pages strictly before it). */
 fun pageCursor(runs: List<InboxRun>): Long? = runs.minOfOrNull { it.at }?.takeIf { it > 0 }
 
-/**
- * A job's chip: what it filters to, the name it shows ([label]: the user's, else the job's own), the job's own
- * name ([own]), and how many of its runs are unread.
- */
-data class JobChip(val filter: InboxFilter.Job, val label: String, val runs: Int, val unread: Int, val own: String = label) {
-    val renamed: Boolean get() = label != own
-}
+/** One chip per agent/profile with runs in the Inbox, the agent that reported most recently first. */
+data class AgentChip(val bot: String, val runs: Int, val unread: Int)
 
-/** A group's chip: what it filters to, its name, and how many of its runs are unread. */
-data class GroupChip(val filter: InboxFilter.Group, val label: String, val runs: Int, val unread: Int)
+fun agentChips(runs: List<InboxRun>, isUnread: (InboxRun) -> Boolean): List<AgentChip> =
+    runs.groupBy { it.bot }
+        .map { (bot, ofBot) -> Triple(bot, ofBot, ofBot.maxOf { it.at }) }
+        .sortedByDescending { it.third }
+        .map { (bot, ofBot, _) -> AgentChip(bot, ofBot.size, ofBot.count(isUnread)) }
 
-/**
- * A chip per group the user made, in their order, then "Other" for the runs of jobs in no group. Groups with no
- * runs in the Inbox are left out, and "Other" only shows when there is a group to tell it from.
- */
-fun groupChips(runs: List<InboxRun>, groups: InboxGroups, isUnread: (InboxRun) -> Boolean): List<GroupChip> {
-    val byGroup = runs.groupBy { groups.of(it.bot, it.job) }
-    val made = groups.names.mapNotNull { name ->
-        byGroup[name]?.let { GroupChip(InboxFilter.Group(name), name, it.size, it.count(isUnread)) }
-    }
-    val other = byGroup[null]?.takeIf { made.isNotEmpty() }?.let { GroupChip(InboxFilter.Group(null), "Other", it.size, it.count(isUnread)) }
-    return made + listOfNotNull(other)
-}
+/** One chip per job with runs in the Inbox, the job with the newest run first. */
+data class JobChip(val filter: InboxFilter.Job, val label: String, val runs: Int, val unread: Int)
 
-/**
- * One chip per job with runs in the Inbox, the job with the newest run first, so the job that just reported is
- * at hand. Each job is named by its newest run's label, the name it goes by now.
- */
-fun jobChips(runs: List<InboxRun>, groups: InboxGroups = InboxGroups(), isUnread: (InboxRun) -> Boolean): List<JobChip> =
+fun jobChips(runs: List<InboxRun>, isUnread: (InboxRun) -> Boolean): List<JobChip> =
     runs.groupBy { it.bot to it.job }
         .map { (id, ofJob) ->
             val newest = ofJob.maxBy { it.at }
-            JobChip(InboxFilter.Job(id.first, id.second), groups.nameOf(newest), ofJob.size, ofJob.count(isUnread), own = newest.title)
+            Triple(JobChip(InboxFilter.Job(id.first, id.second), newest.title, ofJob.size, ofJob.count(isUnread)), newest.at, id)
         }
-        .sortedByDescending { chip -> runs.first { it.bot == chip.filter.bot && it.job == chip.filter.job }.at }
-
-/**
- * A folder on the Inbox's front page: a job's reports (or, split by group, a group's), its name, how many and how
- * many unread, and the newest one, whose time and opening words the folder shows.
- */
-data class InboxFolder(val filter: InboxFilter, val label: String, val runs: Int, val unread: Int, val newest: InboxRun, val failed: Int)
-
-/**
- * The Inbox's folders: per group when the chips split by group and there are groups (in the user's order, then
- * Other), else per job; either way the folder that reported last comes first, so what's new is on top.
- */
-fun inboxFolders(runs: List<InboxRun>, groups: InboxGroups, isUnread: (InboxRun) -> Boolean): List<InboxFolder> {
-    val byGroup = groups.mode == ChipMode.Groups && groupChips(runs, groups, isUnread).isNotEmpty()
-    val folders = if (byGroup) {
-        groupChips(runs, groups, isUnread).map { chip ->
-            val ofGroup = runs.filtered(chip.filter, groups)
-            InboxFolder(chip.filter, chip.label, chip.runs, chip.unread, ofGroup.maxBy { it.at }, ofGroup.count { it.failed })
-        }
-    } else {
-        jobChips(runs, groups, isUnread).map { chip ->
-            val ofJob = runs.filtered(chip.filter)
-            InboxFolder(chip.filter, chip.label, chip.runs, chip.unread, ofJob.maxBy { it.at }, ofJob.count { it.failed })
-        }
-    }
-    return folders.sortedByDescending { it.newest.at }
-}
+        .sortedByDescending { it.second }
+        .map { it.first }
 
 /** The runs [filter] keeps, in their order. */
-fun List<InboxRun>.filtered(filter: InboxFilter, groups: InboxGroups = InboxGroups()): List<InboxRun> = when (filter) {
+fun List<InboxRun>.filtered(filter: InboxFilter, isUnread: (InboxRun) -> Boolean = { false }): List<InboxRun> = when (filter) {
     InboxFilter.All -> this
+    InboxFilter.Unread -> filter(isUnread)
     InboxFilter.Failed -> filter { it.failed }
+    is InboxFilter.Agent -> filter { it.bot == filter.bot }
     is InboxFilter.Job -> filter { it.bot == filter.bot && it.job == filter.job }
-    is InboxFilter.Group -> filter { groups.of(it.bot, it.job) == filter.name }
 }
 
 /**
@@ -182,6 +142,7 @@ data class ReportChat(
     val title: String,
     val storedSessionId: String? = null,
     val draft: ComposeDraft? = null,
+    val readOnly: Boolean = false,
 )
 
 /** [key]'s whole report on its way from the gateway: to ask about it ([ask]), or to copy it. */
@@ -193,6 +154,9 @@ sealed interface InboxEvent {
 
     /** [text] onto the clipboard. */
     data class Copy(val text: String) : InboxEvent
+
+    /** Opens Automation, optionally pre-filtered to [profile] and opened on [jobId]. */
+    data class OpenAutomation(val profile: String? = null, val jobId: String? = null) : InboxEvent
 }
 
 /**
@@ -254,21 +218,15 @@ interface InboxActions {
     /** The whole of [run]'s report onto the clipboard. */
     fun copy(run: InboxRun)
 
+    fun selectTab(tab: InboxTab) {}
+    fun refreshAll() {}
+    fun openAutomation(profile: String? = null, jobId: String? = null) {}
     fun setFilter(filter: InboxFilter)
     fun chooseJobs()
     fun closeJobs()
     fun setFollow(job: CronJob, follow: Follow)
     fun setFailures(on: Boolean)
     fun setAll(follow: Follow)
-    fun openGroups()
-    fun closeGroups()
-    fun setLayout(layout: InboxLayout)
-    fun setChipMode(mode: ChipMode)
-    fun addGroup(name: String)
-    fun renameGroup(from: String, to: String)
-    fun removeGroup(name: String)
-    fun assignGroup(job: InboxFilter.Job, group: String?)
-    fun renameJob(chip: JobChip, name: String)
 
     /** The runs before the oldest one shown, from the gateway. */
     fun loadMore()
@@ -322,12 +280,14 @@ enum class InboxBlock {
 }
 
 data class InboxUiState(
+    val selectedTab: InboxTab = InboxTab.Channels,
     val runs: List<InboxRun> = emptyList(),
     val read: Set<String> = emptySet(),
     val since: Long = 0,
-    val groups: InboxGroups = InboxGroups(),
-    /** The groups page: make, rename and remove groups, and put jobs in them. */
-    val grouping: Boolean = false,
+    /** Authoritative unread report count returned by `/motherbase-inbox cron_runs` / `cron_state`, when synced. */
+    val serverUnread: Int? = null,
+    /** True once the gateway has answered `/motherbase-inbox cron_runs` (synced PC <-> Mobile mode). */
+    val gatewayCronSynced: Boolean = false,
     val loading: Boolean = true,
     val error: Words? = null,
     val block: InboxBlock? = null,
@@ -396,35 +356,30 @@ data class InboxUiState(
 
     /** Whether [run] can show as unread again: one from before the Inbox started counts as read whatever is done. */
     fun canMarkUnread(run: InboxRun): Boolean = run.at > since
-    val unread: Int get() = runs.count(::isUnread)
-    val chips: List<JobChip> get() = jobChips(runs, groups, ::isUnread)
-    val folders: List<InboxFolder> get() = inboxFolders(runs, groups, ::isUnread)
+    val unread: Int get() = serverUnread ?: runs.count(::isUnread)
+    val totalBadge: Int get() = visibleActionItems.size + unread
+    val agents: List<AgentChip> get() = agentChips(runs, ::isUnread)
+    val chips: List<JobChip> get() = jobChips(runs, ::isUnread)
 
-    /** The front page shows folders, rather than a folder or a filter opened from it. */
-    val atFolders: Boolean get() = groups.layout == InboxLayout.Folders && shownFilter == InboxFilter.All
-
-    /** The name [run]'s job shows by: the user's, else its own. */
-    fun nameOf(run: InboxRun): String = groups.nameOf(run)
-    val groupChips: List<GroupChip> get() = groupChips(runs, groups, ::isUnread)
+    /** The name [run]'s job shows by. */
+    fun nameOf(run: InboxRun): String = run.title
     val failed: Int get() = runs.count { it.failed }
 
     /**
-     * The filter in force: one that no longer fits (its job left the Inbox, its group was removed, or the chips
-     * now split the other way) shows everything again.
+     * The filter in force: one that no longer fits (e.g. its job/agent left the Inbox or no failures remain)
+     * shows everything again. [InboxFilter.Unread] stays selected so clearing the last unread item renders
+     * an explicit empty state rather than jumping back to All.
      */
     val shownFilter: InboxFilter get() = filter.takeIf { f ->
         when (f) {
             InboxFilter.All -> true
-            // Once the failed runs are gone (read, or dropped), the filter would show nothing to leave from.
+            InboxFilter.Unread -> true
             InboxFilter.Failed -> runs.any { it.failed }
-            is InboxFilter.Job -> groups.mode == ChipMode.Jobs && runs.any { it.bot == f.bot && it.job == f.job }
-            is InboxFilter.Group -> groups.mode == ChipMode.Groups && groupChips.any { it.filter == f }
+            is InboxFilter.Agent -> runs.any { it.bot == f.bot }
+            is InboxFilter.Job -> runs.any { it.bot == f.bot && it.job == f.job }
         }
     } ?: InboxFilter.All
-    val shown: List<InboxRun> get() = runs.filtered(shownFilter, groups)
-
-    /** Every job with runs in the Inbox, for the groups page: its chip and the group it's in. */
-    val groupableJobs: List<Pair<JobChip, String?>> get() = chips.map { it to groups.of(it.filter.bot, it.filter.job) }
+    val shown: List<InboxRun> get() = runs.filtered(shownFilter, ::isUnread)
 }
 
 /**
@@ -482,8 +437,9 @@ class InboxViewModel(
     private var channelsJob: Job? = null
     private var undoJob: Job? = null
     private var actionInboxActive = false
+    private var gatewayCronSync = false
 
-    /** Where the Inbox's lists were left (the folders, and the run list per folder), for the page to put back. */
+    /** Where the Inbox's lists were left, for the page to restore scroll positions. */
     val places = mutableMapOf<String, ListPlace>()
 
     init {
@@ -491,7 +447,14 @@ class InboxViewModel(
             store.state.collect { kept ->
                 // Another gateway's Inbox (the store is shared, and moves first) is not this one's.
                 if (store.bound != gateway?.gatewayUrl?.value) return@collect
-                _state.update { it.copy(runs = withOlder(kept.runs), read = kept.read, since = kept.since, groups = kept.groups) }
+                _state.update {
+                    it.copy(
+                        runs = withOlder(kept.runs),
+                        read = kept.read,
+                        since = kept.since,
+                        serverUnread = kept.serverUnread,
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -530,7 +493,7 @@ class InboxViewModel(
             combine(push.status, settings.settings) { status, prefs -> status.state to (prefs?.pushAnywhere == true) }
                 .collect { (status, on) ->
                     val block = when {
-                        actionInboxActive || isDesktop -> null
+                        actionInboxActive || gatewayCronSync || isDesktop -> null
                         !on || status == PushStatus.State.Off -> InboxBlock.PushOff
                         status == PushStatus.State.NotInstalled -> InboxBlock.PushOff
                         else -> null
@@ -547,6 +510,7 @@ class InboxViewModel(
         val first = this.gateway == null
         this.gateway = gateway
         generation++
+        gatewayCronSync = false
         listOf(bindJob, loadJob, openJob, followJob, saveJob, moreJob, fetchJob, actionLoadJob, actionPollJob, channelsJob).forEach { it?.cancel() }
         older = emptyList()
         places.clear()
@@ -561,7 +525,14 @@ class InboxViewModel(
             store.bind(url, Clock.System.now().epochSeconds)
             if (gen != generation) return@launch
             val kept = store.state.value
-            _state.update { it.copy(runs = withOlder(kept.runs), read = kept.read, since = kept.since, groups = kept.groups) }
+            _state.update {
+                it.copy(
+                    runs = withOlder(kept.runs),
+                    read = kept.read,
+                    since = kept.since,
+                    serverUnread = kept.serverUnread,
+                )
+            }
         }
         load()
     }
@@ -600,6 +571,25 @@ class InboxViewModel(
     fun refresh() {
         load()
         if (actionInboxActive) loadActionItems()
+        if (_state.value.choosing) loadChannelSessions()
+    }
+
+    override fun refreshAll() {
+        load()
+        loadActionItems(quiet = false)
+        if (_state.value.choosing) loadChannelSessions()
+    }
+
+    override fun selectTab(tab: InboxTab) {
+        _state.update { it.copy(selectedTab = tab, choosing = false) }
+    }
+
+    override fun openAutomation(profile: String?, jobId: String?) {
+        val gen = generation
+        viewModelScope.launch {
+            if (gen != generation) return@launch
+            _events.send(InboxEvent.OpenAutomation(profile = profile, jobId = jobId))
+        }
     }
 
     override fun loadActionItems(quiet: Boolean) {
@@ -1095,47 +1085,6 @@ class InboxViewModel(
 
     override fun setFilter(filter: InboxFilter) = _state.update { it.copy(filter = filter) }
 
-    /** Opens the Inbox on folders, or on every report in one list. */
-    override fun setLayout(layout: InboxLayout) {
-        _state.update { it.copy(filter = InboxFilter.All) }
-        editGroups { it.copy(layout = layout) }
-    }
-
-    /** Splits the chips by job or by the user's groups. */
-    override fun setChipMode(mode: ChipMode) {
-        _state.update { it.copy(filter = InboxFilter.All) }
-        editGroups { it.copy(mode = mode) }
-    }
-
-    override fun openGroups() = _state.update { it.copy(grouping = true) }
-
-    override fun closeGroups() = _state.update { it.copy(grouping = false) }
-
-    override fun addGroup(name: String) = editGroups { it.add(name) }
-
-    override fun renameGroup(from: String, to: String) {
-        val groups = _state.value.groups
-        if (from !in groups.names || groups.refusal(to, renaming = from) != null) return
-        // The folder or chip open on that group stays open under its new name.
-        _state.update { it.copy(filter = it.filter.afterRename(from, InboxGroups.cleanName(to))) }
-        editGroups { it.rename(from, to) }
-    }
-
-    override fun removeGroup(name: String) = editGroups { it.remove(name) }
-
-    override fun assignGroup(job: InboxFilter.Job, group: String?) = editGroups { it.assign(job.bot, job.job, group) }
-
-    /** Calls [chip]'s job [name] on this phone; blank puts its own name back. */
-    override fun renameJob(chip: JobChip, name: String) = editGroups { it.renameJob(chip.filter.bot, chip.filter.job, name, chip.own) }
-
-    private fun editGroups(change: (InboxGroups) -> InboxGroups) {
-        val url = gateway?.gatewayUrl?.value ?: return
-        viewModelScope.launch {
-            bindJob?.join()
-            store.editGroups(url, change)
-        }
-    }
-
     fun dismissMessage() = _state.update { it.copy(message = null) }
 
     /** Nothing open over the list, and the list in sight: a background look won't get in the way. */
@@ -1153,6 +1102,35 @@ class InboxViewModel(
         val url = gateway?.gatewayUrl?.value ?: return
         if (gen != generation) return
         if (!quiet) _state.update { it.copy(loading = it.runs.isEmpty(), error = null) }
+        if (connection.state.value is ConnectionState.Connected) {
+            if (gatewayCronSync) {
+                val gwResult = runCatching { api.gatewayCronRuns(InboxApi.PAGE) }
+                if (gen != generation) return
+                gwResult.onSuccess { page ->
+                    if (page != null) {
+                        applyGatewayPage(url, page, quiet, gen)
+                        return
+                    }
+                    gatewayCronSync = false
+                }.onFailure { e ->
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            error = if (it.runs.isNotEmpty() || quiet) null else e.said(Res.string.inbox_load_failed),
+                        )
+                    }
+                    return
+                }
+            } else {
+                val probe = runCatching { api.gatewayCronRuns(InboxApi.PAGE) }.getOrNull()
+                if (gen != generation) return
+                if (probe != null) {
+                    gatewayCronSync = true
+                    applyGatewayPage(url, probe, quiet, gen)
+                    return
+                }
+            }
+        }
         if (!ready()) {
             _state.update { it.copy(loading = false) }
             return
@@ -1189,6 +1167,29 @@ class InboxViewModel(
         }
     }
 
+    private suspend fun applyGatewayPage(url: String, page: GatewayCronRuns, quiet: Boolean, gen: Int) {
+        if (!quiet) older = emptyList()
+        store.applyGatewaySnapshot(url, page)
+        if (gen != generation) return
+        val dismissed = if (store.bound == url) store.state.value.dismissed else page.dismissed
+        if (dismissed.isNotEmpty()) older = older.filterNot { it.key in dismissed }
+        val kept = if (store.bound == url) store.state.value else null
+        _state.update {
+            it.copy(
+                runs = kept?.let { k -> withOlder(k.runs) } ?: it.runs,
+                read = kept?.read ?: page.read,
+                since = kept?.since ?: page.since,
+                serverUnread = page.unread,
+                gatewayCronSynced = true,
+                loading = false,
+                error = null,
+                block = null,
+                more = if (quiet && older.isNotEmpty()) it.more else page.hasMore,
+                moreError = null,
+            )
+        }
+    }
+
     override fun loadMore() {
         val s = _state.value
         val url = gateway?.gatewayUrl?.value ?: return
@@ -1197,6 +1198,36 @@ class InboxViewModel(
         val gen = generation
         _state.update { it.copy(loadingMore = true, moreError = null) }
         moreJob = viewModelScope.launch {
+            if (gatewayCronSync) {
+                if (connection.state.value !is ConnectionState.Connected) {
+                    _state.update { it.copy(loadingMore = false, moreError = words(Res.string.inbox_not_connected)) }
+                    return@launch
+                }
+                val gwResult = runCatching { api.gatewayCronRuns(InboxApi.PAGE, before) }
+                if (gen != generation) return@launch
+                gwResult.onSuccess { page ->
+                    if (page == null) {
+                        _state.update { it.copy(loadingMore = false, more = false) }
+                        return@onSuccess
+                    }
+                    val dismissed = (if (store.bound == url) store.state.value.dismissed else emptySet()) + page.dismissed
+                    val visiblePage = if (dismissed.isEmpty()) page.runs else page.runs.filterNot { it.key in dismissed }
+                    val (added, _) = pageIn(_state.value.runs, visiblePage, InboxApi.PAGE)
+                    older = (older + added).distinctBy { it.key }
+                    _state.update {
+                        it.copy(
+                            runs = withOlder(it.runs),
+                            read = it.read + page.read,
+                            serverUnread = page.unread,
+                            loadingMore = false,
+                            more = page.hasMore,
+                        )
+                    }
+                }.onFailure { e ->
+                    _state.update { it.copy(loadingMore = false, moreError = e.said(Res.string.inbox_load_more_failed)) }
+                }
+                return@launch
+            }
             val result = if (ready()) runCatching { api.runs(InboxApi.PAGE, before) } else null
             if (gen != generation) return@launch
             if (result == null) {
@@ -1233,6 +1264,47 @@ class InboxViewModel(
         return true
     }
 
+    private suspend fun readRunFromGateway(run: InboxRun): Pair<InboxRun?, RunNote?> {
+        val connected = connection.state.value is ConnectionState.Connected
+        if (connected && gatewayCronSync) {
+            return runCatching { api.gatewayCronRead(run.bot, run.job, run.run) }.fold(
+                onSuccess = { res ->
+                    when (res) {
+                        is GatewayCronReadResult.Found -> res.run.keeping(run) to null
+                        GatewayCronReadResult.Missing -> null to RunNote.Gone
+                        GatewayCronReadResult.Unsupported -> readLegacyRun(run)
+                    }
+                },
+                onFailure = { null to RunNote.Failed },
+            )
+        }
+        if (connected && !ready()) {
+            val probe = runCatching { api.gatewayCronRead(run.bot, run.job, run.run) }.getOrNull()
+            when (probe) {
+                is GatewayCronReadResult.Found -> {
+                    gatewayCronSync = true
+                    _state.update { it.copy(gatewayCronSynced = true, block = null) }
+                    return probe.run.keeping(run) to null
+                }
+                GatewayCronReadResult.Missing -> {
+                    gatewayCronSync = true
+                    _state.update { it.copy(gatewayCronSynced = true, block = null) }
+                    return null to RunNote.Gone
+                }
+                else -> return null to RunNote.Offline
+            }
+        }
+        return readLegacyRun(run)
+    }
+
+    private suspend fun readLegacyRun(run: InboxRun): Pair<InboxRun?, RunNote?> = when {
+        !ready() -> null to RunNote.Offline
+        else -> runCatching { api.read(run)?.keeping(run) }.fold(
+            onSuccess = { it to (if (it == null) RunNote.Gone else null) },
+            onFailure = { null to RunNote.Failed },
+        )
+    }
+
     override fun open(run: InboxRun) {
         val url = gateway?.gatewayUrl?.value ?: return
         val gen = generation
@@ -1242,13 +1314,7 @@ class InboxViewModel(
             bindJob?.join()
             if (gen != generation) return@launch
             markRead(url, listOf(run))
-            val (full, note) = when {
-                !ready() -> null to RunNote.Offline
-                else -> runCatching { api.read(run)?.keeping(run) }.fold(
-                    onSuccess = { it to (if (it == null) RunNote.Gone else null) },
-                    onFailure = { null to RunNote.Failed },
-                )
-            }
+            val (full, note) = readRunFromGateway(run)
             if (gen != generation) return@launch
             if (full != null) {
                 store.add(url, full)
@@ -1267,7 +1333,7 @@ class InboxViewModel(
         openJob?.cancel()
         if (key == "action_inbox" || key.startsWith("action_inbox:")) {
             val targetId = key.removePrefix("action_inbox:").takeIf { it.isNotBlank() }
-            _state.update { it.copy(choosing = false, grouping = false, open = null) }
+            _state.update { it.copy(selectedTab = InboxTab.Channels, choosing = false, open = null) }
             loadActionItems(quiet = false)
             if (targetId != null) {
                 openJob = viewModelScope.launch {
@@ -1285,6 +1351,7 @@ class InboxViewModel(
             }
             return
         }
+        _state.update { it.copy(selectedTab = InboxTab.Reports, choosing = false) }
         openJob = viewModelScope.launch {
             // The push that brought it may still be on its way into the store.
             val run = withTimeoutOrNull(OPEN_KEY_WAIT_MS) {
@@ -1296,7 +1363,6 @@ class InboxViewModel(
                 _state.update { it.copy(message = words(gone)) }
                 return@launch
             }
-            _state.update { it.copy(choosing = false, grouping = false) }
             open(run)
         }
     }
@@ -1309,13 +1375,29 @@ class InboxViewModel(
     override fun markAllRead() {
         val url = gateway?.gatewayUrl?.value ?: return
         val also = older
+        val hasMore = _state.value.more
         val gen = generation
         viewModelScope.launch {
             bindJob?.join()
             if (gen != generation) return@launch
-            val all = store.state.value.runs.takeIf { store.bound == url }.orEmpty() + also
+            val kept = store.state.value.takeIf { store.bound == url }
+            val all = kept?.runs.orEmpty() + also
+            val unreadKeys = all.filter { kept?.isUnread(it) ?: _state.value.isUnread(it) }.map { it.key }.distinct()
             store.markAllRead(url, also)
             notices.runsRead(url, all.map { it.key })
+            if (gatewayCronSync && connection.state.value is ConnectionState.Connected) {
+                val cutoff = if (hasMore || unreadKeys.size >= 200 || unreadKeys.isEmpty()) {
+                    maxOf(Clock.System.now().epochSeconds, all.maxOfOrNull { it.at } ?: 0L)
+                } else {
+                    null
+                }
+                val synced = runCatching {
+                    api.syncGatewayCronState("read_all", keys = unreadKeys, before = cutoff)
+                }.getOrNull()
+                if (gen == generation && synced != null) {
+                    store.applyGatewayState(url, synced.since, synced.unread)
+                }
+            }
         }
     }
 
@@ -1326,15 +1408,24 @@ class InboxViewModel(
         viewModelScope.launch {
             bindJob?.join()
             if (gen != generation) return@launch
-            if (read) markRead(url, listOf(run)) else store.markUnread(url, run)
+            if (read) {
+                markRead(url, listOf(run))
+            } else {
+                store.markUnread(url, run)
+                if (gatewayCronSync && connection.state.value is ConnectionState.Connected) {
+                    val synced = runCatching { api.syncGatewayCronState("unread", listOf(run.key)) }.getOrNull()
+                    if (gen == generation && synced != null) {
+                        store.applyGatewayState(url, synced.since, synced.unread)
+                    }
+                }
+            }
         }
     }
 
     override fun markFolderRead(filter: InboxFilter) {
         val url = gateway?.gatewayUrl?.value ?: return
         val s = _state.value
-        // What the folder shows: the kept runs and those paged in from further back alike.
-        val runs = s.runs.filtered(filter, s.groups)
+        val runs = s.runs.filtered(filter, s::isUnread)
         if (runs.isEmpty()) return
         val gen = generation
         viewModelScope.launch {
@@ -1344,17 +1435,24 @@ class InboxViewModel(
         }
     }
 
-    /** [runs] count as read, and their notifications go. */
+    /** [runs] count as read, and their notifications go; syncs to gateway when [gatewayCronSync] is active. */
     private suspend fun markRead(url: String, runs: List<InboxRun>) {
         store.markRead(url, runs)
-        notices.runsRead(url, runs.map { it.key })
+        val keys = runs.map { it.key }
+        notices.runsRead(url, keys)
+        if (gatewayCronSync && keys.isNotEmpty() && connection.state.value is ConnectionState.Connected) {
+            val synced = runCatching { api.syncGatewayCronState("read", keys) }.getOrNull()
+            if (synced != null && gateway?.gatewayUrl?.value == url) {
+                store.applyGatewayState(url, synced.since, synced.unread)
+            }
+        }
     }
 
     override fun dismissRun(run: InboxRun) = dismissBatch(listOf(run), words(Res.string.inbox_dismissed_report))
 
     override fun clearReadRuns(filter: InboxFilter) {
         val s = _state.value
-        val targets = s.runs.filtered(filter, s.groups).filter { !s.isUnread(it) }
+        val targets = s.runs.filtered(filter, s::isUnread).filter { !s.isUnread(it) }
         if (targets.isEmpty()) return
         val notice = words(if (targets.size == 1) Res.string.inbox_cleared_one else Res.string.inbox_cleared_many, targets.size)
         dismissBatch(targets, notice)
@@ -1381,6 +1479,12 @@ class InboxViewModel(
             store.dismissRuns(url, targets)
             notices.runsRead(url, keys)
             if (gen == generation) _state.update { it.copy(message = notice) }
+            if (gatewayCronSync && connection.state.value is ConnectionState.Connected) {
+                val synced = runCatching { api.syncGatewayCronState("dismiss", keys) }.getOrNull()
+                if (gen == generation && synced != null) {
+                    store.applyGatewayState(url, synced.since, synced.unread)
+                }
+            }
         }
     }
 
@@ -1402,7 +1506,17 @@ class InboxViewModel(
             bindJob?.join()
             if (gen != generation) return@launch
             markRead(url, listOf(run))
-            _events.send(InboxEvent.OpenChat(ReportChat(url, run.bot, _state.value.nameOf(run), storedSessionId = session)))
+            _events.send(
+                InboxEvent.OpenChat(
+                    ReportChat(
+                        gatewayUrl = url,
+                        profile = run.bot,
+                        title = _state.value.nameOf(run),
+                        storedSessionId = session,
+                        readOnly = run.sessionReadOnly,
+                    ),
+                ),
+            )
         }
     }
 
@@ -1434,13 +1548,11 @@ class InboxViewModel(
                 if (_state.value.let { it.open?.key == run.key && it.openLoading }) openJob?.join()
                 val s = _state.value
                 val shown = s.open?.takeIf { it.key == run.key && !s.openLoading && s.openNote == null }
-                val (whole, note) = when {
-                    shown != null -> shown to RunNote.Failed
-                    !ready() -> null to RunNote.Offline
-                    else -> runCatching { api.read(run) }.fold(
-                        onSuccess = { it to RunNote.Gone },
-                        onFailure = { null to RunNote.Failed },
-                    )
+                val (whole, note) = if (shown != null) {
+                    shown to RunNote.Failed
+                } else {
+                    val (read, readNote) = readRunFromGateway(run)
+                    read to (readNote ?: RunNote.Gone)
                 }
                 if (gen != generation) return@launch
                 // The plugin's read carries the run's chat too, or says it has none now; a list from an older one may not have.
@@ -1493,12 +1605,29 @@ class InboxViewModel(
     }
 
     /**
-     * Reads what this phone follows from the gateway. An answer is dropped when a save started after it was
+     * Reads followed jobs from the gateway. An answer is dropped when a save started after it was
      * asked: the save's own answer is newer.
      */
     private suspend fun readFollowing(gen: Int) {
         val savesBefore = saves
-        val result = if (ready()) runCatching { api.following() } else null
+        val connected = connection.state.value is ConnectionState.Connected
+        val result = when {
+            connected && gatewayCronSync -> runCatching {
+                api.gatewayCronFollowing() ?: if (ready()) api.following() else throw IllegalStateException("offline")
+            }.takeIf { it.exceptionOrNull()?.message != "offline" }
+            connected && !ready() -> runCatching { api.gatewayCronFollowing() }.let { res ->
+                val value = res.getOrNull()
+                if (value != null) {
+                    gatewayCronSync = true
+                    _state.update { it.copy(gatewayCronSynced = true, block = null) }
+                    Result.success(value)
+                } else {
+                    null
+                }
+            }
+            ready() -> runCatching { api.following() }
+            else -> null
+        }
         if (gen != generation || saves != savesBefore) return
         if (result == null) {
             _state.update { it.copy(followingLoaded = false, followingError = words(Res.string.inbox_following_offline)) }
@@ -1513,7 +1642,8 @@ class InboxViewModel(
 
     override fun closeJobs() = _state.update { it.copy(choosing = false) }
 
-    override fun setFollow(job: CronJob, follow: Follow) = save { it.with(job.id, follow) }
+    override fun setFollow(job: CronJob, follow: Follow) =
+        save { if (gatewayCronSync) it.with(job.profile, job.id, follow) else it.with(job.id, follow) }
 
     override fun setFailures(on: Boolean) = save { it.copy(failures = on) }
 
@@ -1531,12 +1661,20 @@ class InboxViewModel(
         saves++
         _state.update { it.copy(following = next, saving = true) }
         saveJob = viewModelScope.launch {
-            if (!ready()) {
+            val useGateway = gatewayCronSync
+            if (useGateway) {
+                if (connection.state.value !is ConnectionState.Connected) {
+                    if (gen == generation) _state.update { it.copy(following = before, saving = false, message = words(Res.string.inbox_change_offline)) }
+                    return@launch
+                }
+            } else if (!ready()) {
                 // Nothing was sent, so nothing changed on the gateway.
                 if (gen == generation) _state.update { it.copy(following = before, saving = false, message = words(Res.string.inbox_change_offline)) }
                 return@launch
             }
-            val saved = runCatching { api.setFollowing(next) }
+            val saved = runCatching {
+                if (useGateway) api.setGatewayCronFollowing(next) ?: api.setFollowing(next) else api.setFollowing(next)
+            }
             if (gen != generation) return@launch
             saved.onSuccess { following ->
                 _state.update { it.copy(following = following, followingLoaded = true, saving = false) }
@@ -1548,7 +1686,9 @@ class InboxViewModel(
                 // The save may have reached the gateway though its answer didn't (or was only partly applied,
                 // by an old plugin): what it has now is asked again rather than guessed.
                 _state.update { it.copy(message = saveErrorText(e)) }
-                val reread = runCatching { api.following() }
+                val reread = runCatching {
+                    if (useGateway) api.gatewayCronFollowing() ?: api.following() else api.following()
+                }
                 if (gen != generation) return@launch
                 reread.onSuccess { following ->
                     _state.update { it.copy(following = following, followingLoaded = true, saving = false, followingError = null) }

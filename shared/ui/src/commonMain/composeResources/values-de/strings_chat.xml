@@ -598,4 +598,7 @@
     <string name="chat_cmd_profile_already">Schon in %1$s.</string>
     <string name="chat_cmd_help_failed">Die Befehlsliste ließ sich nicht laden. Tippe /, um es erneut zu versuchen.</string>
     <string name="chat_cmd_help_group">Befehle</string>
+
+    <string name="chat_cron_readonly_banner">Protokoll eines geplanten Laufs – schreibgeschützt.</string>
+    <string name="chat_cron_readonly_new_chat">Neuer Chat</string>
 </resources>

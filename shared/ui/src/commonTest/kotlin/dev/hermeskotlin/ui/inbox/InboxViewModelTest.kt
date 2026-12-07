@@ -10,7 +10,6 @@ import dev.hermeskotlin.core.gateway.GatewayRepository
 import dev.hermeskotlin.core.gateway.SavedGateway
 import dev.hermeskotlin.core.inbox.Follow
 import dev.hermeskotlin.core.inbox.InboxApi
-import dev.hermeskotlin.core.inbox.InboxGroups
 import dev.hermeskotlin.core.inbox.InboxNotices
 import dev.hermeskotlin.core.chat.DraftStart
 import dev.hermeskotlin.core.inbox.InboxRun
@@ -134,7 +133,7 @@ class InboxViewModelTest {
 
     private val notices = Notices()
 
-    private suspend fun TestScope.viewModel(socket: PluginGateway): InboxViewModel {
+    private suspend fun TestScope.viewModel(socket: PluginGateway, pushAnywhere: Boolean = true): InboxViewModel {
         val config = MockEngineConfig()
         config.dispatcher = dispatcher
         config.addHandler { request ->
@@ -148,7 +147,7 @@ class InboxViewModelTest {
         connection.state.first { it is ConnectionState.Connected }
         val settings = SettingsStore(InMemoryKeyValueStore(), backgroundScope)
         settings.settings.first { it != null }
-        settings.update { it.copy(pushAnywhere = true) }
+        settings.update { it.copy(pushAnywhere = pushAnywhere) }
         val pushApi = PushApi(connection)
         val push = PushSetup(pushApi, Keys, connection, GatewayRepository(InMemoryKeyValueStore()), settings, backgroundScope) { "Test" }
         return InboxViewModel(InboxApi(pushApi, Keys), store, CronApi(client), push, connection, settings, notices)
@@ -411,21 +410,20 @@ class InboxViewModelTest {
     }
 
     @Test
-    fun aGroupFolderMarkedReadCountsTheRunsOfEveryJobInIt() = runTest(dispatcher) {
+    fun anAgentFilterMarkedReadCountsOnlyThatAgentsRuns() = runTest(dispatcher) {
+        val a = run("a", 50)
+        val b = run("b", 40).copy(bot = "work")
+        val c = run("c", 30).copy(bot = "work")
         val socket = PluginGateway(CoroutineScope(dispatcher)) { arg ->
-            if (arg.startsWith("inbox")) """{"ok":true,"runs":${runsJson(run("a", 50), run("b", 40), run("c", 30))}}"""
+            if (arg.startsWith("inbox")) """{"ok":true,"runs":${runsJson(a, b, c)}}"""
             else """{"ok":true,"jobs":{},"failures":false,"default":"quiet"}"""
         }
         store.bind(one.gatewayUrl.value, now = 0)
         val vm = viewModel(socket)
         vm.bind(one)
-        vm.addGroup("Home")
-        vm.assignGroup(InboxFilter.Job("default", "a"), "Home")
-        vm.assignGroup(InboxFilter.Job("default", "b"), "Home")
-        vm.markFolderRead(InboxFilter.Group("Home"))
-        assertEquals(setOf("c"), vm.state.value.runs.filter(vm.state.value::isUnread).map { it.job }.toSet())
-        // "Other", the jobs in no group, is a folder too.
-        vm.markFolderRead(InboxFilter.Group(null))
+        vm.markFolderRead(InboxFilter.Agent("work"))
+        assertEquals(setOf("a"), vm.state.value.runs.filter(vm.state.value::isUnread).map { it.job }.toSet())
+        vm.markFolderRead(InboxFilter.Agent("default"))
         assertEquals(0, vm.state.value.unread)
     }
 
@@ -850,5 +848,55 @@ class InboxViewModelTest {
         vm.removeChannel(vm.state.value.channelSessions.single(), deleteCollector = true)
         runCurrent()
         assertTrue(vm.state.value.channelSessions.isEmpty())
+    }
+
+    @Test
+    fun gatewaySyncedCronReportsWorkWithPushAnywhereOffAndSyncState() = runTest(dispatcher) {
+        val r1 = run("j1", 500).copy(bot = "work", session = "local-run-1")
+        val stateOps = mutableListOf<String>()
+        val socket = PluginGateway(CoroutineScope(dispatcher)) { arg ->
+            when {
+                arg.startsWith("mb_inbox cron_runs ") ->
+                    """{"ok":true,"runs":[{"bot":"work","job":"j1","run":"${r1.run}","label":"Daily","status":"ok","at":500,"text":"Short","session":"local-run-1"}],"read":[],"dismissed":[],"since":100,"unread":1,"has_more":false}"""
+                arg.startsWith("mb_inbox cron_read ") ->
+                    """{"ok":true,"run":{"bot":"work","job":"j1","run":"${r1.run}","label":"Daily","status":"ok","at":500,"text":"Full report text","session":"local-run-1","truncated":true}}"""
+                arg.startsWith("mb_inbox cron_state ") -> {
+                    stateOps += arg
+                    """{"ok":true,"since":100,"unread":0}"""
+                }
+                else -> """{"ok":false,"error":"usage"}"""
+            }
+        }
+        // Simulates Desktop (Windows/macOS) or Android with pushAnywhere disabled.
+        val vm = viewModel(socket, pushAnywhere = false)
+        vm.bind(one)
+        runCurrent()
+
+        assertTrue(vm.state.value.gatewayCronSynced)
+        assertNull(vm.state.value.block)
+        assertEquals(1, vm.state.value.runs.size)
+        assertEquals(1, vm.state.value.unread)
+        assertTrue(socket.sent("inbox").isEmpty())
+
+        // Opening reads full markdown via cron_read and syncs read state via cron_state.
+        val item = vm.state.value.runs.single()
+        vm.open(item)
+        runCurrent()
+        assertEquals("Full report text", vm.state.value.open?.text)
+        assertTrue(vm.state.value.open?.truncated == true)
+        assertEquals(0, vm.state.value.unread)
+        assertTrue(stateOps.any { """"op":"read"""" in it })
+
+        // Continuing a unified-runtime `local-*` run marks the ReportChat readOnly.
+        vm.continueChat(vm.state.value.open!!)
+        val chat = (vm.events.first() as InboxEvent.OpenChat).chat
+        assertTrue(chat.readOnly)
+        assertEquals("work", chat.profile)
+
+        // Dismiss syncs via cron_state.
+        vm.dismissRun(item)
+        runCurrent()
+        assertTrue(vm.state.value.runs.isEmpty())
+        assertTrue(stateOps.any { """"op":"dismiss"""" in it })
     }
 }

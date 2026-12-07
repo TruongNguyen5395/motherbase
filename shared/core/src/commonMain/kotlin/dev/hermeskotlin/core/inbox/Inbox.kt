@@ -176,18 +176,33 @@ enum class Follow(val wire: String) {
 }
 
 /**
- * What this phone follows on the gateway: [default] for every job (new ones too), [jobs] where a job differs
- * from it, and whether any failed run notifies.
+ * What jobs are followed on the gateway: [default] for every job (new ones too), [jobs] where a job differs
+ * from it (keyed by `<profile>/<jobId>` for gateway-wide sync or bare `<jobId>` for legacy `herald-push`),
+ * and whether any failed run notifies.
  */
 data class Following(val jobs: Map<String, Follow> = emptyMap(), val failures: Boolean = false, val default: Follow = Follow.Off) {
     fun of(jobId: String): Follow = jobs[jobId] ?: default
 
+    /** Profile-scoped lookup, falling back to a legacy bare [jobId] entry and then [default]. */
+    fun of(bot: String?, jobId: String): Follow {
+        val profile = bot?.takeIf { it.isNotBlank() } ?: Routines.DEFAULT_PROFILE
+        return jobs["$profile/$jobId"] ?: jobs[jobId] ?: default
+    }
+
     /** Whether [run] belongs in the Inbox: its job is followed, or it failed and failures are asked for. */
-    fun covers(run: InboxRun): Boolean = of(run.job) != Follow.Off || (failures && run.failed)
+    fun covers(run: InboxRun): Boolean = of(run.bot, run.job) != Follow.Off || (failures && run.failed)
     val any: Boolean get() = failures || default != Follow.Off || jobs.values.any { it != Follow.Off }
 
     fun with(jobId: String, follow: Follow): Following =
         copy(jobs = if (follow == default) jobs - jobId else jobs + (jobId to follow))
+
+    /** Profile-scoped update, replacing any legacy bare [jobId] key for the same job. */
+    fun with(bot: String?, jobId: String, follow: Follow): Following {
+        val profile = bot?.takeIf { it.isNotBlank() } ?: Routines.DEFAULT_PROFILE
+        val key = "$profile/$jobId"
+        val base = jobs - jobId
+        return copy(jobs = if (follow == default) base - key else base + (key to follow))
+    }
 
     /** Every job set to [follow], new ones too: what was set per job is dropped. */
     fun all(follow: Follow): Following = copy(jobs = emptyMap(), default = follow)
@@ -199,6 +214,68 @@ data class Following(val jobs: Map<String, Follow> = emptyMap(), val failures: B
     fun echoedBy(saved: Following): Boolean =
         saved.default == default && saved.failures == failures && jobs.all { (job, follow) -> saved.of(job) == follow }
 }
+
+/** Gateway-synced cron report page from `/motherbase-inbox cron_runs`, shared by Mobile and Desktop. */
+data class GatewayCronRuns(
+    val runs: List<InboxRun>,
+    val read: Set<String>,
+    val dismissed: Set<String>,
+    val since: Long,
+    val unread: Int,
+    val hasMore: Boolean,
+)
+
+/** Result of reading one full cron output markdown file through `/motherbase-inbox cron_read`. */
+sealed interface GatewayCronReadResult {
+    data object Unsupported : GatewayCronReadResult
+    data object Missing : GatewayCronReadResult
+    data class Found(val run: InboxRun) : GatewayCronReadResult
+}
+
+/** Updated gateway-synced read/dismiss cursor and unread count from `/motherbase-inbox cron_state`. */
+data class GatewayCronStateResult(val since: Long, val unread: Int)
+
+/** Acknowledgement returned immediately by `/motherbase-inbox cron_trigger` after claiming a run. */
+data class GatewayCronTrigger(
+    val started: Boolean,
+    val jobId: String,
+    val profile: String,
+    val executionId: String? = null,
+)
+
+/** Raised when an async manual trigger loses its claim because the job is already running. */
+class CronTriggerConflictException(message: String) : Exception(message)
+
+@Serializable
+private data class GatewayCronRunsReply(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val runs: List<JsonObject> = emptyList(),
+    val read: List<String> = emptyList(),
+    val dismissed: List<String> = emptyList(),
+    val since: Long = 0,
+    val unread: Int = 0,
+    @SerialName("has_more") val hasMore: Boolean = false,
+)
+
+@Serializable
+private data class GatewayCronStateReply(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val since: Long = 0,
+    val unread: Int = 0,
+)
+
+@Serializable
+private data class GatewayCronTriggerReply(
+    val ok: Boolean = false,
+    val conflict: Boolean = false,
+    val started: Boolean = false,
+    val error: String? = null,
+    @SerialName("job_id") val jobId: String = "",
+    val profile: String = "",
+    @SerialName("execution_id") val executionId: String? = null,
+)
 
 @Serializable
 private data class FollowReply(
@@ -475,6 +552,170 @@ class InboxApi(private val push: PushApi, private val keys: PushKeys) {
         return reply.channels
     }
 
+    private fun parseJsonObject(raw: String): JsonObject? =
+        runCatching { HermesJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+
+    /**
+     * Gateway-wide cron follow preferences (`/motherbase-inbox cron_following`), independent of push registration.
+     * Returns null when the gateway lacks `cron_reports` support (plugin absent or older than 1.1.0).
+     */
+    suspend fun gatewayCronFollowing(): Following? {
+        val output = push.motherbaseInbox("cron_following {}") ?: return null
+        val obj = parseJsonObject(output) ?: return null
+        val reply = runCatching { HermesJson.decodeFromJsonElement(FollowReply.serializer(), obj) }.getOrNull() ?: return null
+        if (!reply.ok) {
+            if (isUsage(reply.error)) return null
+            throw RpcException(0, reply.error ?: "Couldn't load report subscriptions.")
+        }
+        if ("since" !in obj) return null
+        val default = Follow.of(reply.default ?: Follow.Off.wire)
+        return Following(reply.jobs.mapValues { Follow.of(it.value) }.filterValues { it != default }, reply.failures, default)
+    }
+
+    /**
+     * Atomically updates one job's gateway-wide Inbox report mode (`/motherbase-inbox cron_follow`).
+     * Returns null when the gateway lacks `cron_reports` support.
+     */
+    suspend fun setGatewayJobFollow(profile: String?, jobId: String, follow: Follow): Following? {
+        val body = buildJsonObject {
+            put("profile", profile?.takeIf { it.isNotBlank() } ?: Routines.DEFAULT_PROFILE)
+            put("job", jobId)
+            put("mode", follow.wire)
+        }
+        val output = push.motherbaseInbox("cron_follow $body") ?: return null
+        val obj = parseJsonObject(output) ?: throw RpcException(0, UNREADABLE)
+        val reply = runCatching { HermesJson.decodeFromJsonElement(FollowReply.serializer(), obj) }
+            .getOrElse { throw RpcException(0, UNREADABLE) }
+        if (!reply.ok) {
+            if (isUsage(reply.error)) return null
+            throw RpcException(0, reply.error ?: "Couldn't update report setting.")
+        }
+        if ("since" !in obj) return null
+        val default = Follow.of(reply.default ?: Follow.Off.wire)
+        return Following(reply.jobs.mapValues { Follow.of(it.value) }.filterValues { it != default }, reply.failures, default)
+    }
+
+    /** Replaces gateway-wide follow settings (`/motherbase-inbox cron_follow`). Returns null when unsupported. */
+    suspend fun setGatewayCronFollowing(following: Following): Following? {
+        val body = buildJsonObject {
+            putJsonObject("jobs") { following.jobs.forEach { (job, mode) -> put(job, mode.wire) } }
+            put("failures", following.failures)
+            put("default", following.default.wire)
+        }
+        val output = push.motherbaseInbox("cron_follow $body") ?: return null
+        val obj = parseJsonObject(output) ?: throw RpcException(0, UNREADABLE)
+        val reply = runCatching { HermesJson.decodeFromJsonElement(FollowReply.serializer(), obj) }
+            .getOrElse { throw RpcException(0, UNREADABLE) }
+        if (!reply.ok) {
+            if (isUsage(reply.error)) return null
+            throw RpcException(0, reply.error ?: "Couldn't save report settings.")
+        }
+        if ("since" !in obj) return null
+        val default = Follow.of(reply.default ?: Follow.Off.wire)
+        return Following(reply.jobs.mapValues { Follow.of(it.value) }.filterValues { it != default }, reply.failures, default)
+    }
+
+    /**
+     * Gateway-synced cron reports feed (`/motherbase-inbox cron_runs`), working identically on Mobile and Desktop.
+     * Returns null when the gateway lacks `cron_reports` support.
+     */
+    suspend fun gatewayCronRuns(limit: Int = PAGE, before: Long = 0): GatewayCronRuns? {
+        val body = buildJsonObject {
+            put("limit", limit)
+            if (before > 0) put("before", before)
+        }
+        val output = push.motherbaseInbox("cron_runs $body") ?: return null
+        val obj = parseJsonObject(output) ?: return null
+        val reply = runCatching { HermesJson.decodeFromJsonElement(GatewayCronRunsReply.serializer(), obj) }.getOrNull()
+            ?: return null
+        if (!reply.ok) {
+            if (isUsage(reply.error)) return null
+            throw RpcException(0, reply.error ?: "Couldn't load scheduled reports.")
+        }
+        if ("runs" !in obj || "since" !in obj) return null
+        return GatewayCronRuns(
+            runs = reply.runs.map(::runOf),
+            read = reply.read.toSet(),
+            dismissed = reply.dismissed.toSet(),
+            since = reply.since,
+            unread = reply.unread.coerceAtLeast(0),
+            hasMore = reply.hasMore,
+        )
+    }
+
+    /** Reads one full cron output markdown file (`/motherbase-inbox cron_read`), optionally including silent runs. */
+    suspend fun gatewayCronRead(bot: String, job: String, run: String, allowSilent: Boolean = false): GatewayCronReadResult {
+        val body = buildJsonObject {
+            put("bot", bot)
+            put("job", job)
+            put("run", run)
+            if (allowSilent) put("allow_silent", true)
+        }
+        val output = push.motherbaseInbox("cron_read $body") ?: return GatewayCronReadResult.Unsupported
+        val obj = parseJsonObject(output) ?: return GatewayCronReadResult.Unsupported
+        val reply = runCatching { HermesJson.decodeFromJsonElement(ReadReply.serializer(), obj) }.getOrNull()
+            ?: return GatewayCronReadResult.Unsupported
+        if (reply.ok) {
+            if ("run" !in obj) return GatewayCronReadResult.Unsupported
+            val decoded = reply.run?.let(::runOf) ?: return GatewayCronReadResult.Missing
+            return GatewayCronReadResult.Found(decoded)
+        }
+        if (isUsage(reply.error)) return GatewayCronReadResult.Unsupported
+        if (reply.error == NO_SUCH_RUN) return GatewayCronReadResult.Missing
+        throw RpcException(0, reply.error ?: "Couldn't read the run output.")
+    }
+
+    /** Syncs `read`, `unread`, `read_all`, `dismiss` or `undismiss` mutations to the gateway (`/motherbase-inbox cron_state`). */
+    suspend fun syncGatewayCronState(
+        op: String,
+        keys: Collection<String> = emptyList(),
+        before: Long? = null,
+    ): GatewayCronStateResult? {
+        val body = buildJsonObject {
+            put("op", op)
+            if (keys.isNotEmpty()) put("keys", JsonArray(keys.map(::JsonPrimitive)))
+            if (before != null) put("before", before)
+        }
+        val output = push.motherbaseInbox("cron_state $body") ?: return null
+        val obj = parseJsonObject(output) ?: return null
+        val reply = runCatching { HermesJson.decodeFromJsonElement(GatewayCronStateReply.serializer(), obj) }.getOrNull()
+            ?: return null
+        if (!reply.ok) {
+            if (isUsage(reply.error)) return null
+            throw RpcException(0, reply.error ?: "Couldn't update report status.")
+        }
+        if ("since" !in obj) return null
+        return GatewayCronStateResult(since = reply.since, unread = reply.unread.coerceAtLeast(0))
+    }
+
+    /**
+     * Triggers a cron job asynchronously via `/motherbase-inbox cron_trigger` so long-running agent jobs
+     * return immediately after claiming their execution instead of hitting the 30s HTTP timeout.
+     * Returns null when the gateway lacks `cron_trigger_async` support.
+     */
+    suspend fun triggerCronAsync(jobId: String, profile: String? = null): GatewayCronTrigger? {
+        val body = buildJsonObject {
+            put("job_id", jobId)
+            if (!profile.isNullOrBlank()) put("profile", profile)
+        }
+        val output = push.motherbaseInbox("cron_trigger $body") ?: return null
+        val obj = parseJsonObject(output) ?: return null
+        val reply = runCatching { HermesJson.decodeFromJsonElement(GatewayCronTriggerReply.serializer(), obj) }.getOrNull()
+            ?: return null
+        if (!reply.ok) {
+            if (isUsage(reply.error)) return null
+            if (reply.conflict) throw CronTriggerConflictException(reply.error ?: "Job is already running.")
+            throw RpcException(0, reply.error ?: "Couldn't trigger job.")
+        }
+        if ("started" !in obj) return null
+        return GatewayCronTrigger(
+            started = reply.started,
+            jobId = reply.jobId.ifBlank { jobId },
+            profile = reply.profile.ifBlank { profile ?: Routines.DEFAULT_PROFILE },
+            executionId = reply.executionId,
+        )
+    }
+
     /** A run as the plugin wrote it, with what it said of its chat ([InboxRun.sessionSaid]) and whether it cut its text. */
     private fun runOf(obj: JsonObject): InboxRun {
         val run = runCatching { HermesJson.decodeFromJsonElement(InboxRun.serializer(), obj) }.getOrElse { throw RpcException(0, UNREADABLE) }
@@ -556,9 +797,11 @@ class InboxStore(private val store: KeyValueStore, private val work: CoroutineCo
         val since: Long = 0,
         val groups: InboxGroups = InboxGroups(),
         val dismissed: Set<String> = emptySet(),
+        /** Authoritative cross-device unread count returned by gateway-synced `cron_runs` / `cron_state`. */
+        val serverUnread: Int? = null,
     ) {
         fun isUnread(run: InboxRun): Boolean = run.key !in read && run.at > since
-        val unread: Int get() = runs.count(::isUnread)
+        val unread: Int get() = serverUnread ?: runs.count(::isUnread)
 
         /** Whether [run] can be marked unread: it came after the Inbox started, so the read set is what says. */
         fun canMarkUnread(run: InboxRun): Boolean = run.at > since
@@ -624,7 +867,7 @@ class InboxStore(private val store: KeyValueStore, private val work: CoroutineCo
         if (gateway == gatewayUrl) {
             val current = _state.value
             if (run.key in current.dismissed) return@withLock current.groups
-            val next = current.copy(runs = mergeIn(run, current.runs))
+            val next = current.copy(runs = mergeIn(run, current.runs), serverUnread = null)
             _state.value = next
             save(gatewayUrl, next.toSaved())
             next.groups
@@ -645,12 +888,12 @@ class InboxStore(private val store: KeyValueStore, private val work: CoroutineCo
      * whether the list holds every run the gateway has for this phone (it came back shorter than asked for).
      */
     suspend fun replace(gatewayUrl: String, runs: List<InboxRun>, complete: Boolean) = edit(gatewayUrl) { s ->
-        s.copy(runs = mergeListed(s.runs, runs.filterNot { it.key in s.dismissed }, complete).take(MAX_KEPT))
+        s.copy(runs = mergeListed(s.runs, runs.filterNot { it.key in s.dismissed }, complete).take(MAX_KEPT), serverUnread = null)
     }
 
     /** Drops the kept runs [keep] says no to: what a phone stopped following no longer shows. */
     suspend fun prune(gatewayUrl: String, keep: (InboxRun) -> Boolean) = edit(gatewayUrl) { s ->
-        s.copy(runs = s.runs.filter(keep))
+        s.copy(runs = s.runs.filter(keep), serverUnread = null)
     }
 
     /** A run that came by push, or was read in full: added, or put in place of its shorter copy. */
@@ -661,6 +904,34 @@ class InboxStore(private val store: KeyValueStore, private val work: CoroutineCo
     /** Hides [run] from the local Inbox on this device so gateway refreshes do not bring it back. */
     suspend fun dismiss(gatewayUrl: String, run: InboxRun) = dismissRuns(gatewayUrl, listOf(run))
 
+    /**
+     * Applies an authoritative gateway-synced page (`cron_runs`) so Mobile and Desktop share identical
+     * visible runs, `read` state (including remote mark-unread), `dismissed` removals, `since`, and badge count.
+     */
+    suspend fun applyGatewaySnapshot(gatewayUrl: String, page: GatewayCronRuns) = edit(gatewayUrl) { s ->
+        val keptByKey = s.runs.associateBy { it.key }
+        val fresh = page.runs.distinctBy { it.key }.map { run ->
+            val old = keptByKey[run.key]
+            val kept = run.keeping(old).asKept()
+            if (old != null && old.text.length > run.text.length) kept.copy(text = old.text) else kept
+        }.sortedByDescending { it.at }.take(MAX_KEPT)
+        val listedKeys = fresh.mapTo(mutableSetOf()) { it.key }
+        val syncedRead = trimRead((s.read - listedKeys) + page.read)
+        val syncedDismissed = trimKeys(page.dismissed, MAX_DISMISSED)
+        s.copy(
+            runs = fresh,
+            read = syncedRead,
+            since = page.since,
+            dismissed = syncedDismissed,
+            serverUnread = page.unread,
+        )
+    }
+
+    /** Updates the authoritative gateway `since` cursor and unread count after a `cron_state` mutation. */
+    suspend fun applyGatewayState(gatewayUrl: String, since: Long, unread: Int) = edit(gatewayUrl) { s ->
+        s.copy(since = since, serverUnread = unread.coerceAtLeast(0))
+    }
+
     /** Hides all [runs] from the local Inbox on this device. */
     suspend fun dismissRuns(gatewayUrl: String, runs: Collection<InboxRun>) {
         if (runs.isEmpty()) return
@@ -669,6 +940,7 @@ class InboxStore(private val store: KeyValueStore, private val work: CoroutineCo
             s.copy(
                 runs = s.runs.filterNot { it.key in keys },
                 dismissed = trimKeys(s.dismissed + keys, MAX_DISMISSED),
+                serverUnread = null,
             )
         }
     }
@@ -676,13 +948,17 @@ class InboxStore(private val store: KeyValueStore, private val work: CoroutineCo
     suspend fun markRead(gatewayUrl: String, run: InboxRun) = markRead(gatewayUrl, listOf(run))
 
     /** [runs] count as read: a folder's, say, with those paged in from further back. */
-    suspend fun markRead(gatewayUrl: String, runs: List<InboxRun>) = edit(gatewayUrl) { s -> s.copy(read = trimRead(s.read + runs.map { it.key })) }
+    suspend fun markRead(gatewayUrl: String, runs: List<InboxRun>) = edit(gatewayUrl) { s ->
+        s.copy(read = trimRead(s.read + runs.map { it.key }), serverUnread = null)
+    }
 
     /**
      * [run] counts as unread again. Only a run newer than the Inbox's start can be: one before it counts as read
      * whatever the read set says ([Snapshot.canMarkUnread]).
      */
-    suspend fun markUnread(gatewayUrl: String, run: InboxRun) = edit(gatewayUrl) { s -> s.copy(read = s.read - run.key) }
+    suspend fun markUnread(gatewayUrl: String, run: InboxRun) = edit(gatewayUrl) { s ->
+        s.copy(read = s.read - run.key, serverUnread = null)
+    }
 
     /**
      * The runs [keys] names ([InboxRun.key]) count as read in [gatewayUrl]'s Inbox, whether or not it is the one
@@ -691,7 +967,7 @@ class InboxStore(private val store: KeyValueStore, private val work: CoroutineCo
      */
     suspend fun markReadByKey(gatewayUrl: String, keys: Collection<String>) = lock.withLock {
         if (gateway == gatewayUrl) {
-            val next = _state.value.let { s -> s.copy(read = trimRead(s.read + keys)) }
+            val next = _state.value.let { s -> s.copy(read = trimRead(s.read + keys), serverUnread = null) }
             _state.value = next
             save(gatewayUrl, next.toSaved())
         } else {
@@ -702,7 +978,7 @@ class InboxStore(private val store: KeyValueStore, private val work: CoroutineCo
 
     /** Every run kept, and [also] (runs paged in from further back), counts as read. */
     suspend fun markAllRead(gatewayUrl: String, also: List<InboxRun> = emptyList()) = edit(gatewayUrl) { s ->
-        s.copy(read = trimRead(s.read + (s.runs + also).map { it.key }))
+        s.copy(read = trimRead(s.read + (s.runs + also).map { it.key }), serverUnread = null)
     }
 
     /** Changes the user's groups (kept on this phone, per gateway). */

@@ -313,4 +313,165 @@ class ScheduledViewModelTest {
         vm.closeRunOutput()
         assertNull(vm.state.value.openOutput)
     }
+
+    @Test
+    fun scriptJobSavesWithEmptyPromptAndAdvancedFieldsAndBlocksPauseOnCompleted() = runTest(dispatcher) {
+        var putBody: String? = null
+        var putPath: String? = null
+        var cancelledPath: String? = null
+        var pausedCalled = false
+        val targetProfiles = mutableListOf<String?>()
+        val jobsJson = """[
+            {"id":"s1","name":"Backup Script","prompt":"","script":"scripts/backup.sh","no_agent":true,"profile":"ops","state":"scheduled","enabled":true,"schedule":{"kind":"cron","expr":"0 2 * * *"},"live_execution":{"execution_id":"live-1"}},
+            {"id":"c1","name":"One-shot","prompt":"Done","profile":"default","state":"completed","enabled":false,"schedule":{"kind":"once","run_at":"2026-10-04T09:00:00+00:00"}}
+        ]"""
+        val config = MockEngineConfig().apply {
+            this.dispatcher = this@ScheduledViewModelTest.dispatcher
+            addHandler { req ->
+                when {
+                    req.url.encodedPath == "/api/cron/jobs" && req.method == HttpMethod.Get ->
+                        respond(jobsJson, HttpStatusCode.OK, json)
+                    req.url.encodedPath == "/api/cron/jobs/s1" && req.method == HttpMethod.Put -> {
+                        putPath = req.url.encodedPath + "?" + req.url.encodedQuery
+                        putBody = req.body.toByteArray().decodeToString()
+                        respond(
+                            """{"id":"s1","name":"Backup Script","prompt":"","script":"scripts/backup_v2.sh","no_agent":true,"profile":"ops","state":"scheduled","enabled":true,"schedule":{"kind":"cron","expr":"0 3 * * *"},"repeat":{"times":5,"completed":1},"grace_minutes":10,"catch_up":true}""",
+                            HttpStatusCode.OK, json,
+                        )
+                    }
+                    req.url.encodedPath == "/api/cron/jobs/s1/cancel" && req.method == HttpMethod.Post -> {
+                        cancelledPath = req.url.encodedPath + "?" + req.url.encodedQuery
+                        respond("""{"cancelled":true}""", HttpStatusCode.OK, json)
+                    }
+                    req.url.encodedPath.endsWith("/pause") -> {
+                        pausedCalled = true
+                        respond("""{"id":"c1","state":"paused"}""", HttpStatusCode.OK, json)
+                    }
+                    req.url.encodedPath == "/api/cron/delivery-targets" -> {
+                        targetProfiles += req.url.parameters["profile"]
+                        respond("""{"targets":[{"id":"local","name":"Local","home_target_set":true}]}""", HttpStatusCode.OK, json)
+                    }
+                    req.url.encodedPath.endsWith("/runs") -> respond("""{"runs":[]}""", HttpStatusCode.OK, json)
+                    else -> respond("""{}""", HttpStatusCode.OK, json)
+                }
+            }
+        }
+        val cookies = PersistentCookiesStorage(InMemoryKeyValueStore())
+        val client = createHttpClient(MockEngine(config), cookies)
+        val connection = GatewayConnection(AuthApi(client, cookies), { _, _ -> error("unused") }, CoroutineScope(dispatcher))
+        val vm = ScheduledViewModel(CronApi(client), connection)
+        vm.bind(gateway)
+        vm.awaitLoaded()
+
+        // Completed job refuses togglePaused() so server won't overwrite completed -> paused.
+        vm.openJob("c1", "default")
+        vm.togglePaused()
+        assertFalse(pausedCalled)
+
+        // Opening s1 loads delivery targets for its profile ("ops") and allows editing without a prompt.
+        vm.openJob("s1", "ops")
+        assertTrue("ops" in targetProfiles)
+
+        vm.stopRun()
+        assertEquals("/api/cron/jobs/s1/cancel?profile=ops", cancelledPath)
+
+        vm.editJob()
+        assertTrue(vm.state.value.editor!!.noAgent)
+        vm.script.setTextAndPlaceCursorAtEnd("scripts/backup_v2.sh")
+        vm.schedule.setTextAndPlaceCursorAtEnd("0 3 * * *")
+        vm.repeat.setTextAndPlaceCursorAtEnd("5")
+        vm.graceMinutes.setTextAndPlaceCursorAtEnd("10")
+        vm.setEditorCatchUp(true)
+        vm.saveJob()
+
+        assertEquals("/api/cron/jobs/s1?profile=ops", putPath)
+        assertNull(vm.state.value.editor)
+        assertTrue(putBody!!.contains(""""script":"scripts/backup_v2.sh""""), putBody)
+        assertTrue(putBody!!.contains(""""repeat":5"""), putBody)
+        assertTrue(putBody!!.contains(""""grace_minutes":10"""), putBody)
+        assertTrue(putBody!!.contains(""""catch_up":true"""), putBody)
+    }
+
+    @Test
+    fun asyncTriggerConflictAndGatewayJobFollowWorkWithoutRestTimeout() = runTest(dispatcher) {
+        var restTriggerCalled = false
+        var conflict = false
+        val config = MockEngineConfig().apply {
+            this.dispatcher = this@ScheduledViewModelTest.dispatcher
+            addHandler { req ->
+                when {
+                    req.url.encodedPath == "/api/auth/ws-ticket" -> respond("""{"ticket":"T","ttl_seconds":30}""", HttpStatusCode.OK, json)
+                    req.url.encodedPath == "/api/cron/jobs" ->
+                        respond("""[{"id":"j1","name":"Daily","prompt":"Check","profile":"work","schedule":{"kind":"cron","expr":"0 9 * * *"}}]""", HttpStatusCode.OK, json)
+                    req.url.encodedPath.endsWith("/trigger") -> {
+                        restTriggerCalled = true
+                        respond("""{"id":"j1"}""", HttpStatusCode.OK, json)
+                    }
+                    req.url.encodedPath.endsWith("/runs") -> respond("""{"runs":[]}""", HttpStatusCode.OK, json)
+                    else -> respond("""{"targets":[]}""", HttpStatusCode.OK, json)
+                }
+            }
+        }
+        val cookies = PersistentCookiesStorage(InMemoryKeyValueStore())
+        val client = createHttpClient(MockEngine(config), cookies)
+        val socket = object : RpcTransport {
+            private val inbound = Channel<String>(Channel.UNLIMITED).apply {
+                trySend("""{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}""")
+            }
+            override val incoming: Flow<String> = inbound.receiveAsFlow()
+            override suspend fun send(text: String) {
+                val msg = Json.parseToJsonElement(text).jsonObject
+                val id = msg["id"] ?: return
+                val arg = msg["params"]?.jsonObject?.get("arg")?.jsonPrimitive?.content.orEmpty()
+                val reply = when {
+                    arg.startsWith("cron_following ") -> """{"ok":true,"jobs":{"work/j1":"quiet"},"failures":true,"default":"off","since":10}"""
+                    arg.startsWith("cron_follow ") -> """{"ok":true,"jobs":{"work/j1":"notify"},"failures":true,"default":"off","since":10}"""
+                    arg.startsWith("channels") -> """{"ok":true,"channels":[{"key":"mail","label":"Mail","cron_job_id":"j1"}]}"""
+                    arg.startsWith("cron_trigger ") ->
+                        if (conflict) """{"ok":false,"conflict":true,"error":"Already running"}"""
+                        else """{"ok":true,"started":true,"job_id":"j1","profile":"work","execution_id":"e1"}"""
+                    else -> """{"ok":false,"error":"usage"}"""
+                }
+                backgroundScope.launch {
+                    inbound.send("""{"jsonrpc":"2.0","id":$id,"result":{"type":"plugin","output":${JsonPrimitive(reply)}}}""")
+                }
+            }
+            override suspend fun close(code: Short, reason: String) { inbound.close() }
+        }
+        val connection = GatewayConnection(AuthApi(client, cookies), { _, _ -> socket }, backgroundScope)
+        connection.start(gateway.gatewayUrl)
+        connection.state.first { it is ConnectionState.Connected }
+        val keys = object : PushKeys {
+            override val deviceId = "dev-1"
+            override fun registration(name: String): PushRegistration = error("unused")
+            override fun pinned(gatewayUrl: String): PushGateway? = null
+            override fun accepts(keys: PushGateway) = false
+            override fun pin(gatewayUrl: String, keys: PushGateway) = Unit
+            override fun retire(gatewayUrl: String) = Unit
+            override fun retired(gatewayUrl: String) = emptySet<String>()
+            override fun forgetRetired(gatewayUrl: String, deviceId: String) = Unit
+            override fun pinnedGatewayUrl(): String? = null
+        }
+        val vm = ScheduledViewModel(CronApi(client), connection, InboxApi(PushApi(connection), keys))
+        vm.bind(gateway)
+        val loaded = vm.state.first { !it.loading && it.followingAvailable }
+        val job = loaded.jobs.single()
+        assertTrue(loaded.isCollector(job))
+        assertEquals(dev.hermeskotlin.core.inbox.Follow.Quiet, loaded.followOf(job))
+
+        vm.setJobFollow(job, dev.hermeskotlin.core.inbox.Follow.Notify)
+        assertEquals(dev.hermeskotlin.core.inbox.Follow.Notify, vm.state.value.followOf(job))
+
+        vm.openJob("j1", "work")
+        vm.runNow()
+        assertFalse(restTriggerCalled)
+        assertEquals(said(Res.string.sessions_job_run_started), vm.state.value.message)
+
+        conflict = true
+        vm.runNow()
+        assertFalse(restTriggerCalled)
+        val errMsg = assertIs<Said.Line>(vm.state.value.message)
+        assertEquals(Res.string.sessions_job_run_failed, errMsg.res)
+        assertTrue("Already running" in errMsg.detail.orEmpty())
+    }
 }

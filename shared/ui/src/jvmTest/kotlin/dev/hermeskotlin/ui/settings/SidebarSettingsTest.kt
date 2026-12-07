@@ -37,11 +37,11 @@ class SidebarSettingsTest {
         // The whole section off: the pages go from the page too, and what was hidden is kept.
         onNodeWithText("Show page buttons").performClick()
         assertFalse(settings.sidebarNav)
-        onNodeWithText("Scheduled").assertDoesNotExist()
+        onNodeWithText("Automation").assertDoesNotExist()
         onNodeWithText("Show page buttons").performClick()
         assertTrue(settings.sidebarNav)
         onNodeWithText("Dispatch").performScrollTo().assertIsOff()
-        onNodeWithText("Scheduled").performScrollTo().assertIsOn()
+        onNodeWithText("Automation").performScrollTo().assertIsOn()
     }
 
     @Test
@@ -52,7 +52,7 @@ class SidebarSettingsTest {
             }
         }
         onNodeWithText("Inbox").performScrollTo().assertIsOn()
-        onNodeWithText("Scheduled").performScrollTo().assertIsOn()
+        onNodeWithText("Automation").performScrollTo().assertIsOn()
     }
 
     @Test

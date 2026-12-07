@@ -44,6 +44,10 @@ data class SessionSummary(
     @SerialName("last_read_at") val lastReadAt: Double? = null,
     /** Owning profile name when returned by cross-profile endpoints (such as cron job run lists). */
     val profile: String? = null,
+    /** Durable ownership flag from `GET /api/cron/jobs/{id}/runs`: true only while the scheduler's live claim is running. */
+    @SerialName("scheduler_owned") val schedulerOwned: Boolean? = null,
+    /** Execution ledger id paired with a unified-runtime cron session, when available. */
+    @SerialName("cron_execution_id") val cronExecutionId: String? = null,
 ) {
     /** What a list shows as the name: the title, else the first prompt, else a placeholder. */
     val displayTitle: String
@@ -55,6 +59,12 @@ data class SessionSummary(
 
     /** Latest activity in epoch seconds, falling back to when the session started. */
     val activityAt: Double? get() = lastActive ?: startedAt
+
+    /** True while a cron run is durably in flight; prefers [schedulerOwned] over the 300s [isActive] heuristic. */
+    val isCronRunning: Boolean get() = schedulerOwned ?: isActive
+
+    /** True for unified-runtime cron sessions (`local-*`), which reject user replies and are read-only transcripts. */
+    val isUnifiedCronSession: Boolean get() = source == "cron" && id.startsWith("local-")
 
     /** True for synthetic cron run rows (script-only `no_agent`, failed, or pruned runs) with no SessionDB chat. */
     val isCronOutput: Boolean
@@ -69,16 +79,27 @@ data class SessionSummary(
             return stamp.takeIf { CRON_OUTPUT_STAMP.matches(it) }
         }
 
-    /** True when a synthetic `cron_output:` row represents an unsuccessful execution status. */
+    /**
+     * True when a synthetic `cron_output:` row represents an unsuccessful execution status, either
+     * from its execution-ledger prefix (`FAILED · …`) or directly from the raw markdown header when
+     * `executions.db` lacks a matching row (`**Status:** script failed`, `BLOCKED`, `(FAILED)`).
+     */
     val isCronOutputFailure: Boolean
         get() {
             if (!isCronOutput) return false
-            val head = title?.trim()?.substringBefore('·')?.trim()?.uppercase() ?: return false
-            return head in CRON_OUTPUT_FAILURE_LABELS
+            val raw = title?.trim().orEmpty()
+            val head = raw.substringBefore('·', missingDelimiterValue = "").trim().uppercase()
+            if (head in CRON_OUTPUT_FAILURE_LABELS) return true
+            val combined = "$raw ${preview.orEmpty()}".lowercase()
+            return "**status:** script failed" in combined ||
+                "**status:** blocked" in combined ||
+                "**status:** monitor source failed" in combined ||
+                CRON_OUTPUT_FAILED_HEADING.containsMatchIn(raw)
         }
 }
 
 private val CRON_OUTPUT_STAMP = Regex("""^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$""")
+private val CRON_OUTPUT_FAILED_HEADING = Regex("""^#\s+Cron Job:.*\(FAILED\)\b""")
 private val CRON_OUTPUT_FAILURE_LABELS = setOf("FAILED", "MISSED", "CANCELLED", "DELIVERY FAILED")
 
 const val CRON_OUTPUT_SOURCE = "cron_output"

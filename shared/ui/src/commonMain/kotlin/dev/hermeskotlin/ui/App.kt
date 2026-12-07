@@ -755,6 +755,7 @@ private fun Home(route: Route.Chat, app: AppViewModel, onOpenGateways: () -> Uni
                             readUpTo,
                             profile = targetProfile,
                             fallbackToCurrentProfile = session.profile == null,
+                            readOnly = session.isUnifiedCronSession,
                         )
                     }
                     closeDrawerToChat()

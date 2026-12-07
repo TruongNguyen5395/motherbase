@@ -598,4 +598,7 @@
     <string name="chat_cmd_profile_already">Már ezen vagy: %1$s.</string>
     <string name="chat_cmd_help_failed">Nem sikerült betölteni a parancslistát. Írj be egy / jelet az újrapróbáláshoz.</string>
     <string name="chat_cmd_help_group">Parancsok</string>
+
+    <string name="chat_cron_readonly_banner">Ütemezett futtatás naplója — csak olvasható.</string>
+    <string name="chat_cron_readonly_new_chat">Új csevegés</string>
 </resources>

@@ -391,11 +391,14 @@ class AppViewModel(
         readUpTo: Double? = null,
         profile: String? = null,
         fallbackToCurrentProfile: Boolean = true,
+        readOnly: Boolean = false,
     ) {
         cancelPendingCall()
         val gateway = signedInGateway() ?: return
         val effectiveProfile = if (fallbackToCurrentProfile) profile ?: currentProfile() else profile
-        _route.value = Route.Chat(ChatTarget(gateway, sessionId, title, profile = effectiveProfile, readUpTo = readUpTo))
+        _route.value = Route.Chat(
+            ChatTarget(gateway, sessionId, title, profile = effectiveProfile, readUpTo = readUpTo, readOnly = readOnly),
+        )
     }
 
     /**
@@ -491,16 +494,16 @@ class AppViewModel(
             stored == null -> Route.Chat(newChatTarget(gateway, profile).copy(draft = chat.draft))
             // Already open: it stays as it is, draft and place and all.
             open != null && open.storedSessionId == stored && open.profile == profile -> return true
-            else -> Route.Chat(ChatTarget(gateway, stored, chat.title, profile = profile))
+            else -> Route.Chat(ChatTarget(gateway, stored, chat.title, profile = profile, readOnly = chat.readOnly || stored.startsWith("local-")))
         }
         return true
     }
 
     /** Opens [bot]'s conversation [storedSessionId] that isn't its Bot Chat, in the bot's profile. */
-    fun openBotSession(bot: Bot, storedSessionId: String, title: String) {
+    fun openBotSession(bot: Bot, storedSessionId: String, title: String, readOnly: Boolean = storedSessionId.startsWith("local-")) {
         cancelPendingCall()
         val gateway = signedInGateway() ?: return
-        _route.value = Route.Chat(ChatTarget(gateway, storedSessionId, title, profile = bot.name))
+        _route.value = Route.Chat(ChatTarget(gateway, storedSessionId, title, profile = bot.name, readOnly = readOnly))
     }
 
     /** A new throwaway chat with [bot], apart from its permanent one. */

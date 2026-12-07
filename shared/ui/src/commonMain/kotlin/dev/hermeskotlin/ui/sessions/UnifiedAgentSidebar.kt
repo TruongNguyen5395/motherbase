@@ -844,7 +844,7 @@ internal fun UnifiedAgentSidebar(
                         onClick = {
                             when (item) {
                                 is ActiveAttentionItem.BotNeedsYou -> {
-                                    if (item.item is NeedsYou.Routine) botActions.routines(item.item.bot)
+                                    if (item.item is NeedsYou.Routine) botActions.openRoutineJob(item.item.bot, item.item.job)
                                     else botActions.open(item.item.bot)
                                 }
                                 is ActiveAttentionItem.Dispatch -> onOpenActiveDispatch(item.entry)

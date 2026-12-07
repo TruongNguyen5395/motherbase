@@ -190,4 +190,22 @@
     <string name="assistant_your_screen">你的屏幕</string>
     <string name="assistant_circle_hint">圈选或点按你想询问的内容</string>
     <string name="assistant_stop_circling">停止圈选</string>
+
+    <string name="inbox_tab_channels">频道</string>
+    <string name="inbox_tab_reports">报告</string>
+    <string name="inbox_filter_unread">未读</string>
+    <string name="inbox_manage_job">管理任务</string>
+    <string name="inbox_open_automation">打开自动化</string>
+    <string name="inbox_channels_empty_title">已全部处理</string>
+    <string name="inbox_channels_empty_detail">已连接的频道没有待处理事项。</string>
+    <string name="inbox_reports_empty_title">暂无报告</string>
+    <string name="inbox_reports_empty_detail">在自动化中为任意任务开启收件箱报告，即可在此汇总已完成的运行结果。</string>
+    <string name="inbox_reports_no_unread_title">没有未读报告</string>
+    <string name="inbox_reports_no_unread_detail">此视图中的所有报告均已读。</string>
+    <string name="inbox_reports_pick">选择一份报告</string>
+    <string name="inbox_reports_pick_detail">在左侧选择一次运行以查看完整输出。</string>
+    <string name="inbox_channels_settings_title">频道来源</string>
+    <string name="inbox_channels_settings_subtitle">连接并管理行动收件箱频道。定时任务报告请在自动化中直接配置。</string>
+    <string name="inbox_refresh">刷新</string>
+    <string name="inbox_truncated_notice">输出已截断显示。</string>
 </resources>

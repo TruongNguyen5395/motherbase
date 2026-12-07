@@ -128,12 +128,11 @@ class PushListener(
     private suspend fun showCronRun(message: PushMessage, url: String) {
         val run = InboxRun.from(message) ?: return
         // Into that gateway's Inbox, without moving the shared store there: the app may have switched meanwhile.
-        val groups = inbox.receive(url, run)
+        inbox.receive(url, run)
         if (!message.notify) return
         // In sight and connected, the Inbox shows it already. A failed run too: it is in the Inbox, and the app open.
         if (visibility.visible.value && connection.state.value is ConnectionState.Connected) return
-        // The name the user gave the job on this phone, when they did.
-        notifications.postCronRun(url, run.key, run.bot, run.job, groups.nameOf(run), run.text, run.failed)
+        notifications.postCronRun(url, run.key, run.bot, run.job, run.title, run.text, run.failed)
     }
 
     /** The message inside [event], or null for anything that isn't a valid envelope signed by [gateway]. */

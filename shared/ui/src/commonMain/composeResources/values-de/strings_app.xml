@@ -20,7 +20,7 @@
     <string name="app_page_inbox">Posteingang</string>
     <string name="app_page_tasks">Dispatch</string>
     <string name="app_page_calendar">Kalender</string>
-    <string name="app_page_scheduled">Geplant</string>
+    <string name="app_page_scheduled">Automatisierung</string>
     <string name="app_page_archived">Archivierte Chats</string>
     <string name="app_page_capabilities">Fähigkeiten</string>
     <string name="app_page_config">Konfiguration</string>

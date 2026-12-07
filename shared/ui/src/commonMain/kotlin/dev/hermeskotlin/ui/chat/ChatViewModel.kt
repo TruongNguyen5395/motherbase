@@ -168,6 +168,8 @@ data class ChatTarget(
     val draft: ComposeDraft? = null,
     val cwd: String? = null,
     val readUpTo: Double? = null,
+    /** True for read-only transcripts such as unified-runtime cron runs (`local-*`) that refuse user replies. */
+    val readOnly: Boolean = false,
 ) {
     /**
      * The profile whose last chat this is, which the next launch reads: a bot's chat counts where the Chats
@@ -1323,6 +1325,7 @@ class ChatViewModel(
      * turn is stopped. A steer can't carry files, so with attachments it queues instead.
      */
     override fun send(mode: RunningSend?) {
+        if (target?.readOnly == true) return
         val chat = session.value ?: return
         val text = composer.text.toString()
         val attachments = _attachments.value

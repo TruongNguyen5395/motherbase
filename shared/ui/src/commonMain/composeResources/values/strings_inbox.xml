@@ -214,4 +214,22 @@
     <string name="assistant_your_screen">Your screen</string>
     <string name="assistant_circle_hint">Circle or tap what to ask about</string>
     <string name="assistant_stop_circling">Stop circling</string>
+
+    <string name="inbox_tab_channels">Channels</string>
+    <string name="inbox_tab_reports">Reports</string>
+    <string name="inbox_filter_unread">Unread</string>
+    <string name="inbox_manage_job">Manage job</string>
+    <string name="inbox_open_automation">Open Automation</string>
+    <string name="inbox_channels_empty_title">All caught up</string>
+    <string name="inbox_channels_empty_detail">Nothing waiting from your connected channels.</string>
+    <string name="inbox_reports_empty_title">No reports yet</string>
+    <string name="inbox_reports_empty_detail">Enable Inbox reports on any job in Automation to collect finished runs here.</string>
+    <string name="inbox_reports_no_unread_title">No unread reports</string>
+    <string name="inbox_reports_no_unread_detail">Every report in this view has been read.</string>
+    <string name="inbox_reports_pick">Select a report</string>
+    <string name="inbox_reports_pick_detail">Choose a run on the left to read its full output.</string>
+    <string name="inbox_channels_settings_title">Channel sources</string>
+    <string name="inbox_channels_settings_subtitle">Connect and manage Action Inbox channels. Configure scheduled job reports directly in Automation.</string>
+    <string name="inbox_refresh">Refresh</string>
+    <string name="inbox_truncated_notice">Output truncated for display.</string>
 </resources>
