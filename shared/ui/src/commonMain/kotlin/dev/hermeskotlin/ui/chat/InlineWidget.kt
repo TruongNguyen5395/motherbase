@@ -121,4 +121,5 @@ internal expect fun WidgetWebView(
     modifier: Modifier,
     onFailure: (String) -> Unit,
     prewrapped: Boolean = false,
+    keepWheel: Boolean = false,
 )

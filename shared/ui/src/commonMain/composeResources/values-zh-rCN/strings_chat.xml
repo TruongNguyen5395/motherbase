@@ -81,7 +81,7 @@
     <string name="chat_pdf_too_large">此 PDF 大于 %1$s，无法在此预览。请保存后用其他应用打开。</string>
 
     <string name="chat_widget_not_html">此文件不是 HTML 文本。</string>
-    <string name="chat_widget_too_big">此小组件超过了 512 KB 的预览上限。</string>
+    <string name="chat_widget_too_big">此小组件超过了 %1$s 的预览上限。</string>
     <string name="chat_widget_empty">此小组件为空。</string>
     <string name="chat_widget_slow">小组件加载超时。</string>
     <string name="chat_widget_unreadable">无法读取此小组件。</string>

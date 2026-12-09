@@ -84,7 +84,7 @@
     <string name="chat_pdf_too_large">Ez a PDF nagyobb %1$s-nál az itteni előnézethez. Mentsd el, és nyisd meg máshol.</string>
 
     <string name="chat_widget_not_html">Ez a fájl nem HTML-szöveg.</string>
-    <string name="chat_widget_too_big">Ez a widget túllépi az 512 KB-os előnézeti korlátot.</string>
+    <string name="chat_widget_too_big">Ez a widget túllépi az előnézeti korlátot (%1$s).</string>
     <string name="chat_widget_empty">Ez a widget üres.</string>
     <string name="chat_widget_slow">A widget túl sokáig töltött.</string>
     <string name="chat_widget_unreadable">Ez a widget nem olvasható.</string>

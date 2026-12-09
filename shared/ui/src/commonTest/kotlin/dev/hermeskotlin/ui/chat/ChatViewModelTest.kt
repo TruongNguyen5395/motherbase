@@ -937,6 +937,75 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun previewFileFetchesWholeArtifactOver512KbViaDownload() = runTest(dispatcher) {
+        val gateway = dev.hermeskotlin.core.gateway.GatewayUrl.parse("https://hermes.example")
+        val fullHtml = "<!doctype html><meta charset=\"utf-8\"><p>Báo cáo tổng hợp</p>"
+        val requested = mutableListOf<String>()
+        val client = dev.hermeskotlin.core.network.createHttpClient(MockEngine { request ->
+            val path = request.url.encodedPath
+            val fileParam = request.url.parameters["path"]
+            requested += "$path|$fileParam"
+            when {
+                path == "/api/fs/read-text" && fileParam == "/opt/data/diagram.html" -> respond(
+                    """{"text":"<!doctype html>...","byteSize":960000,"truncated":true,"binary":false,"language":"html"}""",
+                    HttpStatusCode.OK, json,
+                )
+                path == "/api/fs/download" && fileParam == "/opt/data/diagram.html" -> respond(
+                    fullHtml.encodeToByteArray(),
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentLength, fullHtml.encodeToByteArray().size.toString()),
+                )
+                path == "/api/fs/read-text" && fileParam == "/opt/data/big.log" -> respond(
+                    """{"text":"line1","byteSize":960000,"truncated":true,"binary":false,"language":"text"}""",
+                    HttpStatusCode.OK, json,
+                )
+                path == "/api/fs/read-text" && fileParam == "/opt/data/too-big.html" -> respond(
+                    """{"text":"<!doctype html>","byteSize":20000000,"truncated":true,"binary":false,"language":"html"}""",
+                    HttpStatusCode.OK, json,
+                )
+                path == "/api/fs/read-text" && fileParam == "/opt/data/legacy.html" -> respond(
+                    """{"text":"partial-html","byteSize":960000,"truncated":true,"binary":false,"language":"html"}""",
+                    HttpStatusCode.OK, json,
+                )
+                path == "/api/fs/download" && fileParam == "/opt/data/legacy.html" -> respond(
+                    """{"detail":"Not Found"}""",
+                    HttpStatusCode.NotFound, json,
+                )
+                else -> respond("Not found", HttpStatusCode.NotFound)
+            }
+        })
+        val media = MediaApi(client)
+
+        val htmlReady = assertIs<FileLoad.Ready>(
+            media.fileLoad(gateway, dev.hermeskotlin.core.media.GatewayFile("/opt/data/diagram.html"), "default"),
+        )
+        assertEquals(fullHtml, htmlReady.text.text)
+        assertEquals(false, htmlReady.text.truncated)
+        assertEquals("html", htmlReady.text.language)
+
+        // Non-artifact > 512 KB stays truncated without hitting /api/fs/download.
+        val logReady = assertIs<FileLoad.Ready>(
+            media.fileLoad(gateway, dev.hermeskotlin.core.media.GatewayFile("/opt/data/big.log"), "default"),
+        )
+        assertEquals(true, logReady.text.truncated)
+        assertEquals(false, requested.any { it == "/api/fs/download|/opt/data/big.log" })
+
+        // Artifact over MAX_WIDGET_BYTES does not download whole file.
+        val tooBigReady = assertIs<FileLoad.Ready>(
+            media.fileLoad(gateway, dev.hermeskotlin.core.media.GatewayFile("/opt/data/too-big.html"), "default"),
+        )
+        assertEquals(true, tooBigReady.text.truncated)
+        assertEquals(false, requested.any { it == "/api/fs/download|/opt/data/too-big.html" })
+
+        // When /api/fs/download fails on an older gateway, keeps the 512 KB preview fallback.
+        val legacyReady = assertIs<FileLoad.Ready>(
+            media.fileLoad(gateway, dev.hermeskotlin.core.media.GatewayFile("/opt/data/legacy.html"), "default"),
+        )
+        assertEquals("partial-html", legacyReady.text.text)
+        assertEquals(true, legacyReady.text.truncated)
+    }
+
+    @Test
     fun streamMediaStreamsGatewayAndLegacyFiles() = runTest(dispatcher) {
         val fsBytes = "workspace-payload".encodeToByteArray()
         val managedBytes = "legacy-payload".encodeToByteArray()

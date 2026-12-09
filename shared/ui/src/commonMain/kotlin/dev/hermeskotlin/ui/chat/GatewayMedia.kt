@@ -71,10 +71,22 @@ internal suspend fun MediaApi.streamChatMedia(
     return fileError(res, whole = true)
 }
 
-/** The start of gateway [file] for its viewer, read through [profile]; falls back to Range head for > 64 MiB text files. */
+/**
+ * The start of gateway [file] for its viewer, read through [profile].
+ * Visual artifacts (HTML, SVG, Mermaid) larger than `/api/fs/read-text`'s 512 KB slice fetch the whole
+ * document up to [MAX_WIDGET_BYTES] via `/api/fs/download`; non-artifact files > 64 MiB fall back to
+ * a 512 KB Range head preview.
+ */
 internal suspend fun MediaApi.fileLoad(gateway: GatewayUrl, file: GatewayFile, profile: String?, sessionId: String? = null): FileLoad {
     val result = readText(gateway, file.path, profile, sessionId)
-    if (result is ApiResult.Success) return FileLoad.Ready(result.value)
+    if (result is ApiResult.Success) {
+        val text = result.value
+        if (artifactKind(file) != null && !text.binary && text.truncated && text.byteSize <= MAX_WIDGET_BYTES) {
+            val full = readFullText(gateway, file.path, profile, sessionId, maxBytes = MAX_WIDGET_BYTES.toLong(), language = text.language)
+            if (full is ApiResult.Success) return FileLoad.Ready(full.value)
+        }
+        return FileLoad.Ready(text)
+    }
     if (result is ApiResult.Failed && result.status == 413) {
         val head = readTextHead(gateway, file.path, profile, sessionId)
         if (head is ApiResult.Success) return FileLoad.Ready(head.value)

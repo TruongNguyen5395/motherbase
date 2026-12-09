@@ -52,7 +52,7 @@ internal actual fun rememberPdfFileOpener(): suspend (TempFileHandle) -> PdfOpen
 
 /** A widget in the app's own browser, where the runtime has one; elsewhere it says it can't show. */
 @Composable
-internal actual fun WidgetWebView(html: String, theme: WidgetTheme, name: String, modifier: Modifier, onFailure: (String) -> Unit, prewrapped: Boolean) {
+internal actual fun WidgetWebView(html: String, theme: WidgetTheme, name: String, modifier: Modifier, onFailure: (String) -> Unit, prewrapped: Boolean, keepWheel: Boolean) {
     val web = rememberDesktopWeb()
     if (web == null) {
         val failure = rememberUpdatedState(onFailure)
@@ -60,7 +60,8 @@ internal actual fun WidgetWebView(html: String, theme: WidgetTheme, name: String
         return
     }
     val document = remember(html, theme, prewrapped) { if (prewrapped) html else widgetDocument(html, theme, widgetFont) }
-    web.Widget(document, name, modifier, keepsWheel = ::widgetKeepsWheel, onFailure = onFailure)
+    val keepsWheel: (String?, Boolean) -> Boolean = if (keepWheel) { _, _ -> true } else ::widgetKeepsWheel
+    web.Widget(document, name, modifier, keepsWheel = keepsWheel, onFailure = onFailure)
 }
 
 /** A wheel turned over a widget scrolls it while it has page left that way; at its end, the chat scrolls on. */

@@ -153,6 +153,43 @@ class MediaApi(
     }
 
     /**
+     * Reads a whole UTF-8 text file via `/api/fs/download` (falling back to `/api/files/download`),
+     * capped at [maxBytes]. Used for visual artifacts (HTML, SVG, Mermaid) that exceed `/api/fs/read-text`'s
+     * 512 KB preview slice.
+     */
+    suspend fun readFullText(
+        url: GatewayUrl,
+        path: String,
+        profile: String? = null,
+        sessionId: String? = null,
+        maxBytes: Long = MAX_FULL_TEXT_BYTES,
+        language: String? = null,
+    ): ApiResult<FileText> {
+        require(maxBytes > 0)
+        val buffer = Buffer()
+        return downloadTo(
+            url = url,
+            path = path,
+            profile = profile,
+            sessionId = sessionId,
+            maxBytes = maxBytes,
+        ) { chunk -> buffer.write(chunk) }.map {
+            val raw = buffer.readByteArray()
+            if (containsBinaryNul(raw)) {
+                FileText("", byteSize = raw.size.toLong(), truncated = false, binary = true, language = null)
+            } else {
+                FileText(
+                    text = raw.decodeToString(),
+                    byteSize = raw.size.toLong(),
+                    truncated = false,
+                    binary = false,
+                    language = language,
+                )
+            }
+        }
+    }
+
+    /**
      * Reads at most the first [maxBytes] of a gateway file using HTTP `Range` on `/api/fs/download` (used when
      * `/api/fs/read-text` refuses files larger than its 64 MiB source limit).
      */
@@ -339,6 +376,8 @@ class MediaApi(
         private const val DOWNLOAD_STALL_MS = 30_000L
 
         const val TEXT_HEAD_BYTES = 512 * 1024
+
+        const val MAX_FULL_TEXT_BYTES = 16L * 1024 * 1024
 
         const val MAX_DOWNLOAD_BYTES = 64L * 1024 * 1024
 

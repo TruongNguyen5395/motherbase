@@ -39,11 +39,44 @@ class InlineWidgetTest {
         fun text(value: String = "<p>hello</p>", size: Long = 12, truncated: Boolean = false, binary: Boolean = false) =
             FileText(value, size, truncated, binary)
         assertNull(widgetProblem(text()))
-        assertNotNull(widgetProblem(text(truncated = true)))
-        assertNotNull(widgetProblem(text(binary = true)))
-        assertNotNull(widgetProblem(text(value = "  ")))
-        assertNotNull(widgetProblem(text(size = 524_289)))
-        assertNotNull(widgetProblem(text(value = "é".repeat(262_145))))
+        assertNull(widgetProblem(text(size = 940 * 1024)))
+        assertEquals(FileProblem.WidgetUnreadable, widgetProblem(text(truncated = true)))
+        assertEquals(FileProblem.WidgetNotHtml, widgetProblem(text(binary = true)))
+        assertEquals(FileProblem.WidgetEmpty, widgetProblem(text(value = "  ")))
+        assertEquals(
+            FileProblem.WidgetTooBig(MAX_WIDGET_BYTES.toLong()),
+            widgetProblem(text(size = MAX_WIDGET_BYTES.toLong() + 1)),
+        )
+        assertEquals(
+            FileProblem.WidgetTooBig(1_024L),
+            widgetProblem(text(value = "é".repeat(513), size = 513), maxBytes = 1_024),
+        )
+    }
+
+    @Test
+    fun utf8ByteSizeCountsMultiByteAndSurrogatePairs() {
+        assertEquals(5L, utf8ByteSize("hello"))
+        assertEquals(2L, utf8ByteSize("é"))
+        assertEquals(3L, utf8ByteSize("ệ"))
+        assertEquals(4L, utf8ByteSize("😀"))
+        val mixed = "Tóm tắt dữ liệu 😀"
+        assertEquals(mixed.encodeToByteArray().size.toLong(), utf8ByteSize(mixed))
+    }
+
+    @Test
+    fun wrapperDeclaresUtf8CharsetAheadOfEmbeddedFontInOuterAndSrcdoc() {
+        val fakeBigFont = "A".repeat(4_096)
+        val html = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><p>Dữ liệu tiếng Việt</p></body></html>"
+        val result = widgetDocument(html, theme, fakeBigFont)
+        val outerMeta = result.indexOf("<meta charset=\"utf-8\">")
+        assertTrue(outerMeta in 0..128, "outer <meta charset=utf-8> must be inside HTML5 prescan window: $outerMeta")
+        val srcdocStart = result.indexOf("srcdoc=\"")
+        assertTrue(srcdocStart > 0)
+        val innerMeta = result.indexOf("&lt;meta charset=&quot;utf-8&quot;&gt;", srcdocStart)
+        val fontStart = result.indexOf("data:font/ttf;base64,", srcdocStart)
+        assertTrue(innerMeta in (srcdocStart + 1)..(srcdocStart + 128), "srcdoc <meta charset=utf-8> must precede font: $innerMeta")
+        assertTrue(innerMeta < fontStart)
+        assertTrue(result.contains("Dữ liệu tiếng Việt"))
     }
 
     @Test

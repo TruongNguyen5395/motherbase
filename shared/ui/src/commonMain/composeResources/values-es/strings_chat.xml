@@ -84,7 +84,7 @@
     <string name="chat_pdf_too_large">Este PDF supera los %1$s para verlo aquí. Guárdalo para abrirlo en otra aplicación.</string>
 
     <string name="chat_widget_not_html">Este archivo no es texto HTML.</string>
-    <string name="chat_widget_too_big">Este widget supera el límite de vista previa de 512 KB.</string>
+    <string name="chat_widget_too_big">Este widget supera el límite de vista previa de %1$s.</string>
     <string name="chat_widget_empty">Este widget está vacío.</string>
     <string name="chat_widget_slow">El widget tardó demasiado en cargar.</string>
     <string name="chat_widget_unreadable">No se pudo leer este widget.</string>

@@ -196,7 +196,7 @@ sealed interface FileProblem {
     data object PdfDesktopFailed : FileProblem
     data class PdfTooLarge(val limitBytes: Long) : FileProblem
     data object WidgetNotHtml : FileProblem
-    data object WidgetTooBig : FileProblem
+    data class WidgetTooBig(val limitBytes: Long) : FileProblem
     data object WidgetEmpty : FileProblem
     data object WidgetSlow : FileProblem
     data object WidgetUnreadable : FileProblem
@@ -223,7 +223,7 @@ private fun FileProblem.resource(): Pair<StringResource, String?>? = when (this)
     FileProblem.PdfDesktopFailed -> Res.string.chat_pdf_desktop_failed to null
     is FileProblem.PdfTooLarge -> Res.string.chat_pdf_too_large to formatBytes(limitBytes)
     FileProblem.WidgetNotHtml -> Res.string.chat_widget_not_html to null
-    FileProblem.WidgetTooBig -> Res.string.chat_widget_too_big to null
+    is FileProblem.WidgetTooBig -> Res.string.chat_widget_too_big to formatBytes(limitBytes)
     FileProblem.WidgetEmpty -> Res.string.chat_widget_empty to null
     FileProblem.WidgetSlow -> Res.string.chat_widget_slow to null
     FileProblem.WidgetUnreadable -> Res.string.chat_widget_unreadable to null
@@ -681,7 +681,7 @@ internal fun FileViewerPage(
             }
         }
         if (ready?.truncated == true) {
-            val shownBytes = remember(ready) { ready.text.encodeToByteArray().size.toLong() }
+            val shownBytes = remember(ready) { utf8ByteSize(ready.text) }
             Banner(
                 stringResource(Res.string.chat_file_showing_first, formatBytes(shownBytes), formatBytes(ready.byteSize)),
                 tint = Theme[colors][warning],
@@ -890,12 +890,13 @@ private fun ArtifactBody(file: GatewayFile, artifact: ArtifactKind, text: FileTe
             framed,
             onFailure = { webFailure = it },
             prewrapped = true,
+            keepWheel = true,
         )
         return
     }
     when (artifact) {
-        ArtifactKind.Html -> WidgetWebView(text.text, theme, file.name, framed, onFailure = { webFailure = it })
-        ArtifactKind.Svg -> WidgetWebView(remember(text.text) { svgWidgetHtml(text.text) }, theme, file.name, framed, onFailure = { webFailure = it })
+        ArtifactKind.Html -> WidgetWebView(text.text, theme, file.name, framed, onFailure = { webFailure = it }, keepWheel = true)
+        ArtifactKind.Svg -> WidgetWebView(remember(text.text) { svgWidgetHtml(text.text) }, theme, file.name, framed, onFailure = { webFailure = it }, keepWheel = true)
         ArtifactKind.Mermaid -> Unit
     }
 }

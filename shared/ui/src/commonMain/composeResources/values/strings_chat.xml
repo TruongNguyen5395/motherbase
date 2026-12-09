@@ -108,7 +108,7 @@
 
     <!-- HTML widgets in a reply -->
     <string name="chat_widget_not_html">This file isn’t HTML text.</string>
-    <string name="chat_widget_too_big">This widget is over the 512 KB preview limit.</string>
+    <string name="chat_widget_too_big">This widget is over the %1$s preview limit.</string>
     <string name="chat_widget_empty">This widget is empty.</string>
     <string name="chat_widget_slow">The widget took too long to load.</string>
     <string name="chat_widget_unreadable">Couldn’t read this widget.</string>

@@ -32,7 +32,7 @@ import org.jetbrains.compose.resources.stringResource
 
 /** Untrusted widget HTML gets no gateway origin, cookies, storage, native bridge or network. */
 @Composable
-internal actual fun WidgetWebView(html: String, theme: WidgetTheme, name: String, modifier: Modifier, onFailure: (String) -> Unit, prewrapped: Boolean) {
+internal actual fun WidgetWebView(html: String, theme: WidgetTheme, name: String, modifier: Modifier, onFailure: (String) -> Unit, prewrapped: Boolean, keepWheel: Boolean) {
     val context = LocalContext.current
     val failure = rememberUpdatedState(onFailure)
     val supported = remember { supportsWidgetIsolation(WebView.getCurrentWebViewPackage()?.versionName) }

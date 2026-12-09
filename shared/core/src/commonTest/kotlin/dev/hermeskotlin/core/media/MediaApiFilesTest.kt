@@ -231,4 +231,41 @@ class MediaApiFilesTest {
         assertEquals(true, head.binary)
         assertEquals(75_000_000L, head.byteSize)
     }
+
+    @Test
+    fun readFullTextDecodesUtf8DocumentAndEnforcesMaxBytes() = runTest {
+        val html = "<!doctype html><meta charset=\"utf-8\"><p>Tóm tắt dữ liệu</p>"
+        val htmlBytes = html.encodeToByteArray()
+        val api = MediaApi(createHttpClient(MockEngine { request ->
+            when (request.url.parameters["path"]) {
+                "/opt/diagram.html" -> respond(
+                    htmlBytes,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentLength, htmlBytes.size.toString()),
+                )
+                "/opt/huge.html" -> respond(
+                    "x".repeat(2_000),
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentLength, "2000"),
+                )
+                else -> respond(byteArrayOf(0x00, 0x01, 0x02), HttpStatusCode.OK)
+            }
+        }))
+
+        val full = assertIs<ApiResult.Success<FileText>>(
+            api.readFullText(url, "/opt/diagram.html", profile = "default", maxBytes = 1_024, language = "html"),
+        ).value
+        assertEquals(html, full.text)
+        assertEquals(htmlBytes.size.toLong(), full.byteSize)
+        assertEquals(false, full.truncated)
+        assertEquals(false, full.binary)
+        assertEquals("html", full.language)
+
+        val tooBig = assertIs<ApiResult.Failed>(api.readFullText(url, "/opt/huge.html", maxBytes = 1_024))
+        assertEquals(413, tooBig.status)
+
+        val binary = assertIs<ApiResult.Success<FileText>>(api.readFullText(url, "/opt/bin.html", maxBytes = 1_024)).value
+        assertEquals(true, binary.binary)
+        assertEquals("", binary.text)
+    }
 }

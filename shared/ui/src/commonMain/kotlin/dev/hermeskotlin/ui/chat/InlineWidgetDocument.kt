@@ -32,9 +32,34 @@ internal fun supportsWidgetIsolation(version: String?): Boolean =
 internal fun widgetFile(item: ReplyMedia): GatewayFile? =
     if (item.preview) GatewayFile.fromLink(item.source)?.takeIf { it.extension in setOf("html", "htm") } else null
 
-internal fun widgetProblem(file: FileText): FileProblem? = when {
+/** Maximum UTF-8 byte size rendered in-app for visual artifacts (HTML, SVG, Mermaid). */
+internal const val MAX_WIDGET_BYTES = 16 * 1024 * 1024
+
+/** UTF-8 byte length of [text] without allocating a temporary `ByteArray`. */
+internal fun utf8ByteSize(text: String): Long {
+    var bytes = 0L
+    var i = 0
+    val len = text.length
+    while (i < len) {
+        val c = text[i].code
+        when {
+            c < 0x80 -> bytes += 1
+            c < 0x800 -> bytes += 2
+            c in 0xD800..0xDBFF && i + 1 < len && text[i + 1].code in 0xDC00..0xDFFF -> {
+                bytes += 4
+                i++
+            }
+            else -> bytes += 3
+        }
+        i++
+    }
+    return bytes
+}
+
+internal fun widgetProblem(file: FileText, maxBytes: Int = MAX_WIDGET_BYTES): FileProblem? = when {
     file.binary -> FileProblem.WidgetNotHtml
-    file.truncated || file.byteSize > 512 * 1024 || file.text.encodeToByteArray().size > 512 * 1024 -> FileProblem.WidgetTooBig
+    file.byteSize > maxBytes || utf8ByteSize(file.text) > maxBytes -> FileProblem.WidgetTooBig(maxBytes.toLong())
+    file.truncated -> FileProblem.WidgetUnreadable
     file.text.isBlank() -> FileProblem.WidgetEmpty
     else -> null
 }
@@ -131,17 +156,33 @@ internal fun widgetKeepsDrag(report: WidgetReport, x: Float, y: Float, dx: Float
     else -> !report.atBottom
 }
 
+/** Single-pass HTML attribute escaping for `srcdoc`, avoiding repeated multi-MB string copies. */
+private fun escapeHtmlAttribute(text: String): String {
+    val out = StringBuilder(text.length + (text.length ushr 4))
+    for (i in text.indices) {
+        when (val c = text[i]) {
+            '&' -> out.append("&amp;")
+            '"' -> out.append("&quot;")
+            '<' -> out.append("&lt;")
+            '>' -> out.append("&gt;")
+            else -> out.append(c)
+        }
+    }
+    return out.toString()
+}
+
 /** A separate, opaque-origin document: HTML cannot escape srcdoc into the app-owned wrapper. */
 internal fun widgetDocument(html: String, theme: WidgetTheme, font: String): String {
-    val prelude = "<meta http-equiv=\"Content-Security-Policy\" content=\"frame-src 'none'\">" +
+    val prelude = "<meta charset=\"utf-8\">" +
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"frame-src 'none'\">" +
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" + REPORT_SCRIPT +
         "<style>@font-face{font-family:Herald;src:url(data:font/ttf;base64,$font)}" +
         ":root{color-scheme:${if (theme.dark) "dark" else "light"};--foreground:${theme.foreground};" +
         "--muted-foreground:${theme.muted};--accent:${theme.accent};--border:${theme.border};--card:${theme.card}}" +
         "html,body{margin:0;padding:0;background:transparent;color:var(--foreground);" +
         "font-family:Herald,sans-serif;font-size:${theme.fontSize}px}</style>"
-    val content = ("<!doctype html>" + prelude + html).replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
-    return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+    val content = escapeHtmlAttribute("<!doctype html>" + prelude + html)
+    return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; " +
         "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
         "frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\">" +
