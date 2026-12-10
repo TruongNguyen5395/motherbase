@@ -4114,6 +4114,8 @@ internal fun List<ChannelChatLine>.discardedAfterLine(promptKey: String): Int {
     return subList(nextPrompt, size).count { it.fromUser || (!it.notice && it.event == null) }
 }
 
+private const val RPC_METHOD_NOT_FOUND = -32601
+
 internal suspend fun branchSessionFromLine(
     sessionsApi: SessionsApi,
     gatewayUrl: GatewayUrl,
@@ -4163,7 +4165,7 @@ internal suspend fun branchSessionFromLine(
     val result = try {
         client.request(if (keepCount == null) "session.branch_whole" else "session.branch", params) as? JsonObject
     } catch (e: RpcException) {
-        if (e.code != JsonRpcClient.METHOD_NOT_FOUND) throw e
+        if (e.code != RPC_METHOD_NOT_FOUND) throw e
         client.request("session.branch", params) as? JsonObject
     }
     val stored = result.str("stored_session_id") ?: return null
