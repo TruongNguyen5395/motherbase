@@ -14,7 +14,13 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.imageio.ImageIO
 
 /** An approval a notification's button answers: [request] in the chat [sessionId]. */
-internal data class NoticeAnswer(val sessionId: String?, val request: InputRequest.Approval, val choice: ApprovalChoice)
+internal data class NoticeAnswer(
+    val sessionId: String?,
+    val request: InputRequest.Approval,
+    val choice: ApprovalChoice,
+    val profile: String? = null,
+    val hasProfile: Boolean = false,
+)
 
 /**
  * Windows' own notifications for an installed Herald: they stay in the Action Center, name Herald with its icon, and
@@ -70,8 +76,8 @@ internal object WindowsToasts {
             ""
         } else {
             "<actions>" +
-                button(approveLabel, answerLink(NoticeAnswer(notice.sessionId, approval, ApprovalChoice.Once))) +
-                button(denyLabel, answerLink(NoticeAnswer(notice.sessionId, approval, ApprovalChoice.Deny))) +
+                button(approveLabel, answerLink(NoticeAnswer(notice.sessionId, approval, ApprovalChoice.Once, notice.profile, notice.hasProfile))) +
+                button(denyLabel, answerLink(NoticeAnswer(notice.sessionId, approval, ApprovalChoice.Deny, notice.profile, notice.hasProfile))) +
                 "</actions>"
         }
         val xml = "<toast activationType=\"protocol\" launch=\"${attr(open)}\">" +

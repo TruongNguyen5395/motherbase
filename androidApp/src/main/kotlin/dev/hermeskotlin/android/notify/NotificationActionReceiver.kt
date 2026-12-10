@@ -12,6 +12,7 @@ import dev.hermeskotlin.core.chat.ChatSession
 import dev.hermeskotlin.core.chat.InputAnswers
 import dev.hermeskotlin.core.chat.InputRequest
 import dev.hermeskotlin.core.chat.SessionWatcher
+import dev.hermeskotlin.core.chat.TranscriptRows
 import dev.hermeskotlin.core.chat.TurnOutcome
 import dev.hermeskotlin.core.inbox.InboxStore
 import dev.hermeskotlin.core.inbox.markNoticeRead
@@ -138,9 +139,10 @@ class NotificationActionReceiver : BroadcastReceiver(), KoinComponent {
         val reply = relay.phoneTurnEnds(chat, sent) ?: return
         if (reply.outcome == TurnOutcome.Interrupted || settings.settings.value?.notifyReplies == false) return
         val failed = reply.outcome == TurnOutcome.Error
+        if (!failed && (reply.silent || TranscriptRows.isSilence(reply.text))) return
         val text = (if (failed) reply.error ?: reply.text else reply.text).ifBlank { notifications.finished }
         // Notifications are posted from the main thread, as the notifiers do.
-        withContext(Dispatchers.Main) { notifications.postReply(storedId, chat.state.value.title, text, failed) }
+        withContext(Dispatchers.Main) { notifications.postReply(storedId, chat.state.value.title, text, failed, profile = chat.profile, hasProfile = true) }
     }
 
     private suspend fun answer(requestId: String, result: (InputRequest) -> kotlinx.serialization.json.JsonObject?) {

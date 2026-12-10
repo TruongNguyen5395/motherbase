@@ -25,13 +25,21 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.buildJsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SessionWatcherTest {
 
     /** A live row: stored id, status, title. Runtime ids are `rt-<stored id>` unless given. */
-    private data class Row(val key: String, val status: String, val title: String = "Chat $key", val runtime: String = "rt-$key")
+    private data class Row(
+        val key: String,
+        val status: String,
+        val title: String = "Chat $key",
+        val runtime: String = "rt-$key",
+        val source: String? = null,
+        val profile: String? = null,
+    )
 
     /** What the fake gateway lists as live, and what `session.activate` hands back as open requests. */
     private val live = MutableStateFlow(listOf<Row>())
@@ -57,7 +65,12 @@ class SessionWatcherTest {
                 val sid = call.param("session_id").orEmpty()
                 when (call.method) {
                     "session.active_list" -> live.value.joinToString(",", """{"sessions":[""", "]}") {
-                        """{"id":"${it.runtime}","session_key":"${it.key}","status":"${it.status}","title":"${it.title}"}"""
+                        buildString {
+                            append("""{"id":"${it.runtime}","session_key":"${it.key}","status":"${it.status}","title":"${it.title}"""")
+                            it.source?.let { s -> append(""","source":"$s"""") }
+                            it.profile?.let { p -> append(""","profile":"$p"""") }
+                            append("}")
+                        }
                     }
                     "session.activate" -> {
                         val result = """{"session_id":"$sid","running":$activateRunning,"open_requests":$openRequests}"""
@@ -362,5 +375,54 @@ class SessionWatcherTest {
         live.value = listOf(Row("a", "working"))
         val watcher = setup().watcher
         assertEquals(WatchedTurnEnd("a", "Chat a", "", TurnOutcome.Complete, null), watcher.turnEnds.first())
+    }
+
+    @Test
+    fun backgroundCronAndInternalSessionsAreNeverAttached() = runTest {
+        live.value = listOf(
+            Row("local-cron", "working", title = "", source = "cron"),
+            Row("cron_job_1", "working", title = ""),
+            Row("sub-1", "working", title = "", source = "tool"),
+            Row("kb-1", "working", title = "", source = "kanban"),
+            Row("one-1", "working", title = "", source = "oneshot"),
+            Row("chat-1", "working", title = "Real chat", source = "local"),
+        )
+        val watcher = setup().watcher
+        val chats = watcher.chats.first { it.isNotEmpty() }
+        advanceTimeBy(10_001)
+        runCurrent()
+
+        assertEquals(setOf("chat-1"), chats.keys)
+        assertEquals(listOf("rt-chat-1"), sentMethods("session.activate").map { it["params"]!!.jsonObject["session_id"]!!.jsonPrimitive.content })
+        assertTrue(chats.getValue("chat-1").hasProfile)
+        assertNull(chats.getValue("chat-1").profile)
+    }
+
+    @Test
+    fun watchedTurnEndCarriesLaunchAndExplicitProfiles() = runTest {
+        live.value = listOf(
+            Row("launch-chat", "working", title = "Main", source = "local"),
+            Row("work-chat", "working", title = "Work", source = "gui", profile = "work"),
+        )
+        val watcher = setup().watcher
+        watcher.chats.first { it.size == 2 }
+
+        val firstEnd = async { watcher.turnEnds.first() }
+        runCurrent()
+        sockets.last().push(event("message.complete", "rt-launch-chat", """{"text":"Done.","status":"complete"}"""))
+        val launchEnd = firstEnd.await()
+        assertEquals("launch-chat", launchEnd.storedId)
+        assertTrue(launchEnd.hasProfile)
+        assertNull(launchEnd.profile)
+
+        val secondEnd = async { watcher.turnEnds.first() }
+        runCurrent()
+        sockets.last().push(event("message.complete", "rt-work-chat", """{"text":"Ready.","status":"complete"}"""))
+        val workEnd = secondEnd.await()
+        assertEquals("work-chat", workEnd.storedId)
+        assertTrue(workEnd.hasProfile)
+        assertEquals("work", workEnd.profile)
+
+        assertFalse(WatchedTurnEnd("legacy", "Old", "Hi", TurnOutcome.Complete, null).hasProfile)
     }
 }

@@ -264,4 +264,35 @@ class ChatReducerTest {
         assertEquals("ok", assertIs<ChatMessage.Assistant>(state.messages[1]).tools.single().summary)
         assertEquals(null, state.correctedReplyKey)
     }
+
+    @Test
+    fun liveSilentReplyDropsEmptyBubbleAndHidesTokenWhenToolsRan() {
+        val noTools = ChatState(messages = listOf(ChatMessage.User("u", "check"))).apply(
+            event("message.start"),
+            event("message.delta", """{"text":"[SILENT]"}"""),
+            event("message.complete", """{"text":"[SILENT]","status":"complete"}"""),
+        )
+        assertFalse(noTools.running)
+        assertEquals(1, noTools.messages.size)
+        assertIs<ChatMessage.User>(noTools.messages.single())
+
+        val withTools = ChatState(messages = listOf(ChatMessage.User("u", "check"))).apply(
+            event("message.start"),
+            event("tool.start", """{"tool_id":"t1","name":"terminal","context":"fetch"}"""),
+            event("tool.complete", """{"tool_id":"t1","name":"terminal","summary":"ok"}"""),
+            event("message.complete", """{"text":"[SILENT]","status":"complete"}"""),
+        )
+        val reply = assertIs<ChatMessage.Assistant>(withTools.messages.last())
+        assertEquals("", reply.text)
+        assertTrue(reply.silent)
+        assertEquals(1, reply.tools.size)
+
+        val failed = ChatState().apply(
+            event("message.start"),
+            event("message.complete", """{"text":"[SILENT]","status":"error","error":"boom"}"""),
+        )
+        val errReply = assertIs<ChatMessage.Assistant>(failed.messages.single())
+        assertFalse(errReply.silent)
+        assertEquals("boom", errReply.error)
+    }
 }

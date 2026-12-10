@@ -84,4 +84,27 @@ class DesktopNotifierTest {
         val waiting = running().copy(inputRequests = listOf(question))
         assertTrue(noticesFor(running(), waiting, focused = false, prefs.copy(notifyRequests = false), mutableSetOf()).isEmpty())
     }
+
+    @Test
+    fun silentAndStaleRepliesDoNotNotifyAndProfilePropagates() {
+        assertTrue(noticesFor(running(), done("[SILENT]"), focused = false, prefs, mutableSetOf()).isEmpty())
+        assertTrue(noticesFor(running(), done("NO_REPLY"), focused = false, prefs, mutableSetOf()).isEmpty())
+
+        val silentWithTools = running().copy(
+            running = false,
+            messages = listOf(ChatMessage.Assistant("a1", text = "", outcome = TurnOutcome.Complete, silent = true)),
+        )
+        assertTrue(noticesFor(running(), silentWithTools, focused = false, prefs, mutableSetOf()).isEmpty())
+
+        val earlier = ChatMessage.Assistant("a0", text = "Earlier reply", streaming = false, outcome = TurnOutcome.Complete)
+        val prevWithEarlier = running().copy(messages = listOf(earlier))
+        val afterDroppedSilent = prevWithEarlier.copy(running = false)
+        assertTrue(noticesFor(prevWithEarlier, afterDroppedSilent, focused = false, prefs, mutableSetOf()).isEmpty())
+
+        val failedSilent = noticesFor(running(), done("[SILENT]", TurnOutcome.Error), focused = false, prefs, mutableSetOf())
+        assertEquals("<failed>", failedSilent.single().title)
+
+        val scoped = noticesFor(running(), done("Ready"), focused = false, prefs, mutableSetOf(), words, profile = null, hasProfile = true)
+        assertEquals(listOf(DesktopNotice("Release", "Ready", "s1", "Release", profile = null, hasProfile = true)), scoped)
+    }
 }

@@ -2,6 +2,7 @@ package dev.hermeskotlin.android.notify
 
 import dev.hermeskotlin.core.chat.ChatHost
 import dev.hermeskotlin.core.chat.SessionWatcher
+import dev.hermeskotlin.core.chat.TranscriptRows
 import dev.hermeskotlin.core.chat.TurnOutcome
 import dev.hermeskotlin.core.phone.ringsForAnswers
 import dev.hermeskotlin.core.sessions.ActiveSessions
@@ -90,7 +91,7 @@ class WatchNotifier(
                         for (chat in waiting) {
                             for (request in chat.requests) {
                                 if (request.id in takenDown) continue
-                                if (request.id !in notified && notifications.postRequest(chat.storedId, chat.title.ifBlank { null }, request, prefs.ringsForAnswers, prefs.phoneRingsTalk)) notified.add(request.id)
+                                if (request.id !in notified && notifications.postRequest(chat.storedId, chat.title.ifBlank { null }, request, prefs.ringsForAnswers, prefs.phoneRingsTalk, profile = chat.profile, hasProfile = chat.hasProfile)) notified.add(request.id)
                             }
                         }
                     }
@@ -113,8 +114,9 @@ class WatchNotifier(
                 // A room member's turn: its reply is the room's line, which RoomNotifier tells.
                 if (rooms.isRoomTurn(end.title)) return@collect
                 val failed = end.outcome == TurnOutcome.Error
+                if (!failed && TranscriptRows.isSilence(end.text)) return@collect
                 val text = (if (failed) end.error ?: end.text else end.text).ifBlank { notifications.finished }
-                notifications.postReply(end.storedId, end.title.ifBlank { null }, text, failed)
+                notifications.postReply(end.storedId, end.title.ifBlank { null }, text, failed, profile = end.profile, hasProfile = end.hasProfile)
             }
         }
     }

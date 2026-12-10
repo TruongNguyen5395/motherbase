@@ -62,8 +62,19 @@ enum class LiveStatus {
     }
 }
 
-/** One live session: its runtime id on the gateway, what it's doing, and its title (blank before it has one). */
-data class LiveSession(val runtimeId: String, val status: LiveStatus, val title: String = "")
+/**
+ * One live session: its runtime id on the gateway, what it's doing, its title (blank before it has one),
+ * its gateway [source] (e.g. `"cron"`, `"local"`, `"gui"`, null on older gateways), and the [profile] it
+ * belongs to when known ([hasProfile] true with `profile == null` means the gateway's launch profile).
+ */
+data class LiveSession(
+    val runtimeId: String,
+    val status: LiveStatus,
+    val title: String = "",
+    val source: String? = null,
+    val profile: String? = null,
+    val hasProfile: Boolean = false,
+)
 
 /** The gateway's live sessions by stored session id, as asked at [askedAtMillis] (epoch ms; 0 before any answer). */
 data class LiveSessions(val rows: Map<String, LiveSession> = emptyMap(), val askedAtMillis: Long = 0) {
@@ -145,7 +156,19 @@ class ActiveSessions(
             val obj = runCatching { row.jsonObject }.getOrNull() ?: return@mapNotNull null
             val key = obj.string("session_key")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val runtimeId = obj.string("id")?.takeIf { it.isNotBlank() } ?: key
-            key to LiveSession(runtimeId, LiveStatus.parse(obj.string("status")), obj.string("title").orEmpty())
+            val source = obj.string("source")?.takeIf { it.isNotBlank() }
+            val explicitProfile = obj.string("profile")?.takeIf { it.isNotBlank() }
+            // Authority-backed gateways (Hermes 1.0+) populate `source` and scope an unqualified
+            // `session.active_list` call to the launch profile; legacy gateways omit `source` and span profiles.
+            val hasProfile = explicitProfile != null || source != null
+            key to LiveSession(
+                runtimeId = runtimeId,
+                status = LiveStatus.parse(obj.string("status")),
+                title = obj.string("title").orEmpty(),
+                source = source,
+                profile = explicitProfile,
+                hasProfile = hasProfile,
+            )
         }.toMap()
 
     private companion object {

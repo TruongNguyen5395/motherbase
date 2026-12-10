@@ -11,6 +11,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ActiveSessionsTest {
@@ -146,5 +148,37 @@ class ActiveSessionsTest {
 
         gateway.transport.serverClose(1006, "gone")
         assertEquals(LiveSessions(), active.live.first { it.statuses.isEmpty() })
+    }
+
+    @Test
+    fun sourceAndProfileMetadataAreParsedForAuthorityAndLegacyRows() = runTest {
+        val gateway = connect(backgroundScope)
+        gateway.answer = """{"sessions":[
+            {"id":"s-cron","session_key":"s-cron","status":"working","title":"","source":"cron"},
+            {"id":"s-local","session_key":"s-local","status":"working","title":"Main","source":"local"},
+            {"id":"s-sec","session_key":"s-sec","status":"working","title":"Work","source":"gui","profile":"work"},
+            {"id":"rt-legacy","session_key":"s-legacy","status":"working","title":"Old"}
+        ]}"""
+        val live = active(gateway).live.first { it.rows.size == 4 }
+
+        val cron = live.rows.getValue("s-cron")
+        assertEquals("cron", cron.source)
+        assertTrue(cron.hasProfile)
+        assertNull(cron.profile)
+
+        val local = live.rows.getValue("s-local")
+        assertEquals("local", local.source)
+        assertTrue(local.hasProfile)
+        assertNull(local.profile)
+
+        val secondary = live.rows.getValue("s-sec")
+        assertEquals("gui", secondary.source)
+        assertTrue(secondary.hasProfile)
+        assertEquals("work", secondary.profile)
+
+        val legacy = live.rows.getValue("s-legacy")
+        assertNull(legacy.source)
+        assertFalse(legacy.hasProfile)
+        assertNull(legacy.profile)
     }
 }

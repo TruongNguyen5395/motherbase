@@ -732,6 +732,24 @@ class AppViewModelTest {
     }
 
     @Test
+    fun aNotificationWithExplicitLaunchProfileDoesNotFallBackToSelectedProfile() = runTest {
+        gateways.save(home)
+        signedIn(home)
+        ProfileStore(store).set(home.gatewayUrl, "work")
+        val app = viewModel()
+        val initial = app.awaitChat(home)
+        assertEquals("work", initial.target.profile)
+
+        links.open("s-launch", "Main chat", profile = null, hasProfile = true)
+        val launchChat = app.route.first { it is Route.Chat && it.target.storedSessionId == "s-launch" } as Route.Chat
+        assertNull(launchChat.target.profile)
+
+        links.open("s-other", "Other", profile = "ops")
+        val opsChat = app.route.first { it is Route.Chat && it.target.storedSessionId == "s-other" } as Route.Chat
+        assertEquals("ops", opsChat.target.profile)
+    }
+
+    @Test
     fun aReportChatOfAnotherGatewayOpensNothing() = runTest {
         gateways.save(home)
         signedIn(home)

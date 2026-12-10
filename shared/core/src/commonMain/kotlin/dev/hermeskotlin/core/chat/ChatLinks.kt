@@ -9,12 +9,16 @@ import kotlinx.coroutines.flow.update
  * A chat to open, asked for from outside the app's screens: the stored session [storedSessionId], or with
  * none a new chat with [draft] in its composer. With [bot] it is that bot's permanent chat:
  * [storedSessionId] is where it was last seen, or null to look it up (a shortcut, a `hermes://bot/` link).
+ * When [hasProfile] is true, [profile] names the owning Hermes profile (`null` for the gateway's launch profile)
+ * and must not fall back to whichever profile is currently selected in the UI.
  */
 data class ChatLink(
     val storedSessionId: String?,
     val title: String?,
     val draft: ComposeDraft? = null,
     val bot: String? = null,
+    val profile: String? = null,
+    val hasProfile: Boolean = false,
 )
 
 /**
@@ -56,8 +60,13 @@ class ChatLinks {
     private val _pending = MutableStateFlow<ChatLink?>(null)
     val pending: StateFlow<ChatLink?> = _pending.asStateFlow()
 
-    fun open(storedSessionId: String, title: String?) {
-        _pending.value = ChatLink(storedSessionId, title)
+    fun open(
+        storedSessionId: String,
+        title: String?,
+        profile: String? = null,
+        hasProfile: Boolean = profile != null,
+    ) {
+        _pending.value = ChatLink(storedSessionId, title, profile = profile, hasProfile = hasProfile)
     }
 
     /** Opens [bot]'s permanent chat, known to be [storedSessionId] when given. */

@@ -129,6 +129,8 @@ sealed interface ChatMessage {
          * (live events carry no time). Null while it streams.
          */
         val timestamp: Double? = null,
+        /** True when the turn ended with an intentional-silence control token (e.g. `[SILENT]`, `NO_REPLY`). */
+        val silent: Boolean = false,
     ) : ChatMessage
 
     /**

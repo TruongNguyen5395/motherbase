@@ -3,6 +3,7 @@ package dev.hermeskotlin.android.pebble
 import android.content.Context
 import android.util.Log
 import dev.hermeskotlin.android.notify.ChatNotifications
+import dev.hermeskotlin.core.chat.TranscriptRows
 import dev.hermeskotlin.core.settings.AppSettings
 import dev.hermeskotlin.core.settings.SettingsStore
 import dev.hermeskotlin.core.wear.WatchOutbox
@@ -55,6 +56,7 @@ class PebbleOutbox(
         if (!(settings.settings.value ?: AppSettings()).notifyReplies) return
         val failed = update.phase == ReplyPhase.Failed
         val text = if (failed) update.error ?: update.text else update.text
+        if (!failed && TranscriptRows.isSilence(text)) return
         // Notifications are posted from the main thread, as the notifiers do.
         scope.launch(Dispatchers.Main) { notifications.postReply(chat, update.title, text, failed) }
     }

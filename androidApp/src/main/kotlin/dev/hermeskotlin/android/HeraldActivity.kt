@@ -172,18 +172,21 @@ class HeraldActivity : FragmentActivity() {
         val room = intent.getStringExtra(ChatNotifications.EXTRA_OPEN_ROOM)
         val sessionId = intent.getStringExtra(ChatNotifications.EXTRA_OPEN_SESSION)
         val title = intent.getStringExtra(ChatNotifications.EXTRA_OPEN_TITLE)
+        val hasProfile = intent.hasExtra(ChatNotifications.EXTRA_OPEN_PROFILE)
+        val profile = intent.getStringExtra(ChatNotifications.EXTRA_OPEN_PROFILE)?.takeIf { it.isNotBlank() }
         val link = intent.data?.let { AppLink.parse(it.toString()) }
         val inbox = intent.getStringExtra(ChatNotifications.EXTRA_OPEN_INBOX)
         when {
             inbox != null -> inboxLinks.open(inbox)
             room != null -> roomLinks.open(room, title)
             bot != null -> links.openBot(bot, title, sessionId)
-            sessionId != null -> links.open(sessionId, title)
+            sessionId != null -> links.open(sessionId, title, profile = profile, hasProfile = hasProfile)
             link != null -> links.follow(link)
             else -> return
         }
         // Handled once: a recreated activity must not jump back to it.
         intent.removeExtra(ChatNotifications.EXTRA_OPEN_SESSION)
+        intent.removeExtra(ChatNotifications.EXTRA_OPEN_PROFILE)
         intent.removeExtra(ChatNotifications.EXTRA_OPEN_BOT)
         intent.removeExtra(ChatNotifications.EXTRA_OPEN_ROOM)
         intent.removeExtra(ChatNotifications.EXTRA_OPEN_INBOX)

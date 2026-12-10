@@ -26,6 +26,7 @@ import dev.hermeskotlin.android.HeraldActivity
 import dev.hermeskotlin.android.R
 import dev.hermeskotlin.core.chat.ApprovalChoice
 import dev.hermeskotlin.core.chat.InputRequest
+import dev.hermeskotlin.core.chat.TranscriptRows
 import dev.hermeskotlin.core.chat.choicesAway
 import dev.hermeskotlin.core.connection.ConnectionState
 import dev.hermeskotlin.core.inbox.InboxNotice
@@ -134,6 +135,8 @@ class ChatNotifications(
         val request: InputRequest?,
         val talk: Boolean = false,
         val agent: AgentCall? = null,
+        val profile: String? = null,
+        val hasProfile: Boolean = profile != null,
     ) {
         /** The ring-out's token: Android matches it by identity, and request ids come back as copies from intents. */
         internal val timer = Any()
@@ -284,10 +287,12 @@ class ChatNotifications(
         ring: Boolean = false,
         talk: Boolean = false,
         quiet: Boolean = false,
+        profile: String? = null,
+        hasProfile: Boolean = profile != null,
     ): Boolean {
         val rings = ring && !voiceOn() && !quietNow() && (request is InputRequest.Approval || request is InputRequest.Clarify) && synchronized(rang) { request.id !in rang }
-        if (rings) return postCall(Ringing(request.id, storedSessionId, title, request, talk))
-        val builder = base(CHANNEL_REQUESTS, storedSessionId, title)
+        if (rings) return postCall(Ringing(request.id, storedSessionId, title, request, talk, profile = profile, hasProfile = hasProfile))
+        val builder = base(CHANNEL_REQUESTS, storedSessionId, title, profile, hasProfile)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setSubText(title)
@@ -491,7 +496,7 @@ class ChatNotifications(
             return
         }
         val call = stopRinging(requestId) ?: return
-        call.request?.let { postRequest(call.storedSessionId, call.title, it) }
+        call.request?.let { postRequest(call.storedSessionId, call.title, it, profile = call.profile, hasProfile = call.hasProfile) }
         call.agent?.end(CallOutcome.Declined)
     }
 
@@ -505,7 +510,7 @@ class ChatNotifications(
             return
         }
         val call = stopRinging(requestId) ?: return
-        call.request?.let { postRequest(call.storedSessionId, call.title, it, quiet = true) }
+        call.request?.let { postRequest(call.storedSessionId, call.title, it, quiet = true, profile = call.profile, hasProfile = call.hasProfile) }
         call.agent?.let { agent ->
             call.storedSessionId?.let { openers.put(it, agent.reason) }
             agent.end(CallOutcome.Answered)
@@ -519,7 +524,7 @@ class ChatNotifications(
             return
         }
         val call = stopRinging(requestId) ?: return
-        call.request?.let { postRequest(call.storedSessionId, call.title, it) }
+        call.request?.let { postRequest(call.storedSessionId, call.title, it, profile = call.profile, hasProfile = call.hasProfile) }
         call.agent?.end(CallOutcome.Declined)
     }
 
@@ -563,6 +568,7 @@ class ChatNotifications(
             .apply {
                 if (call.storedSessionId != null) {
                     putExtra(EXTRA_OPEN_SESSION, call.storedSessionId).putExtra(EXTRA_OPEN_TITLE, call.title)
+                    if (call.hasProfile) putExtra(EXTRA_OPEN_PROFILE, call.profile.orEmpty())
                     addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
             }
@@ -572,11 +578,19 @@ class ChatNotifications(
     fun answer(requestId: String): Intent? = _ringing.value[requestId]?.let(::answerIntent)
 
     /** A finished turn, with an inline Reply that sends the next prompt to the same chat. */
-    fun postReply(storedSessionId: String, title: String?, text: String, failed: Boolean) {
+    fun postReply(
+        storedSessionId: String,
+        title: String?,
+        text: String,
+        failed: Boolean,
+        profile: String? = null,
+        hasProfile: Boolean = profile != null,
+    ) {
+        if (!failed && TranscriptRows.isSilence(text)) return
         val preview = text.toPlainText().take(MAX_PREVIEW)
             .ifBlank { if (failed) str(R.string.notification_turn_failed_text) else str(R.string.notification_done) }
         val input = RemoteInput.Builder(NotificationActionReceiver.KEY_TEXT).setLabel(str(R.string.notification_message_hermes)).build()
-        val notification = base(CHANNEL_REPLIES, storedSessionId, title)
+        val notification = base(CHANNEL_REPLIES, storedSessionId, title, profile, hasProfile)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentTitle(
                 if (failed) str(R.string.notification_turn_failed) else title?.takeIf { it.isNotBlank() } ?: str(R.string.notification_hermes_replied),
@@ -850,10 +864,16 @@ class ChatNotifications(
     }
 
     /** Tapping it opens Herald on [storedSessionId]'s chat, when the notification is about one. */
-    private fun base(channel: String, storedSessionId: String? = null, title: String? = null) = NotificationCompat.Builder(context, channel)
+    private fun base(
+        channel: String,
+        storedSessionId: String? = null,
+        title: String? = null,
+        profile: String? = null,
+        hasProfile: Boolean = profile != null,
+    ) = NotificationCompat.Builder(context, channel)
         .setSmallIcon(R.drawable.ic_notification)
         .setColor(ContextCompat.getColor(context, R.color.notification_accent))
-        .setContentIntent(openApp(storedSessionId, title))
+        .setContentIntent(openApp(storedSessionId, title, profile, hasProfile))
         .setAutoCancel(true)
 
     @SuppressLint("MissingPermission") // canPost checks it.
@@ -862,16 +882,22 @@ class ChatNotifications(
         return canPost
     }
 
-    private fun openApp(storedSessionId: String?, title: String?): PendingIntent {
+    private fun openApp(
+        storedSessionId: String?,
+        title: String?,
+        profile: String? = null,
+        hasProfile: Boolean = profile != null,
+    ): PendingIntent {
         val intent = appIntent()
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         if (storedSessionId != null) {
             intent.putExtra(EXTRA_OPEN_SESSION, storedSessionId).putExtra(EXTRA_OPEN_TITLE, title)
+            if (hasProfile) intent.putExtra(EXTRA_OPEN_PROFILE, profile.orEmpty())
             // Delivered to the running activity (onNewIntent) rather than just bringing its task forward.
             intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         // One per chat: a shared request code would let the latest chat's extras overwrite the others'.
-        val requestCode = storedSessionId?.hashCode() ?: 0
+        val requestCode = if (storedSessionId == null) 0 else if (hasProfile) "${profile.orEmpty()}:$storedSessionId".hashCode() else storedSessionId.hashCode()
         return PendingIntent.getActivity(context, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
@@ -907,9 +933,10 @@ class ChatNotifications(
         /** On the launch intent of a room's notification: the hosted room's id (its name in [EXTRA_OPEN_TITLE]). */
         const val EXTRA_OPEN_ROOM = "open_room"
 
-        /** On the launch intent of a notification about a chat: that chat's stored session id, and its title. */
+        /** On the launch intent of a notification about a chat: that chat's stored session id, its title, and optionally its owning profile (`""` for launch profile). */
         const val EXTRA_OPEN_SESSION = "open_session_id"
         const val EXTRA_OPEN_TITLE = "open_session_title"
+        const val EXTRA_OPEN_PROFILE = "open_session_profile"
 
         /** On the launch intent of a bot's notification or shortcut: the bot's profile. */
         const val EXTRA_OPEN_BOT = "open_bot"

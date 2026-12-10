@@ -5,6 +5,7 @@ import dev.hermeskotlin.core.chat.ChatHost
 import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.ChatSession
 import dev.hermeskotlin.core.chat.ChatState
+import dev.hermeskotlin.core.chat.TranscriptRows
 import dev.hermeskotlin.core.chat.TurnOutcome
 import dev.hermeskotlin.core.connection.ConnectionState
 import dev.hermeskotlin.core.connection.GatewayConnection
@@ -95,7 +96,7 @@ class ChatNotifier(
                     notified.clear()
                 } else if (prefs.notifyRequests) {
                     for (request in state.inputRequests) {
-                        if (request.id !in notified && notifications.postRequest(state.storedSessionId, state.title, request, prefs.ringsForAnswers, prefs.phoneRingsTalk)) {
+                        if (request.id !in notified && notifications.postRequest(state.storedSessionId, state.title, request, prefs.ringsForAnswers, prefs.phoneRingsTalk, profile = session.profile, hasProfile = true)) {
                             notified.add(request.id)
                         }
                     }
@@ -107,19 +108,23 @@ class ChatNotifier(
                 }
 
                 val storedId = state.storedSessionId
+                val prev = previous
                 if (storedId != null) {
-                    if (state.running && previous?.running == false) notifications.cancelReply(storedId)
-                    if (previous?.running == true && !state.running && !visible && prefs.notifyReplies) {
+                    if (state.running && prev?.running == false) notifications.cancelReply(storedId)
+                    if (prev?.running == true && !state.running && !visible && prefs.notifyReplies) {
                         val reply = state.messages.lastOrNull() as? ChatMessage.Assistant
-                        if (reply != null && reply.outcome != TurnOutcome.Interrupted) {
+                        val stale = reply != null && prev.messages.any { it is ChatMessage.Assistant && it.key == reply.key && !it.streaming }
+                        if (reply != null && !stale && reply.outcome != TurnOutcome.Interrupted) {
                             val failed = reply.outcome == TurnOutcome.Error
-                            val text = if (failed) reply.error ?: reply.text else reply.text
-                            // A bot's chat is the bot talking: its face and name, not "Bot Chat".
-                            val bot = bots.botWithChat(storedId)
-                            if (bot != null && !failed) {
-                                notifications.postBotMessage(bot, bots.picture(bot), storedId, text)
-                            } else {
-                                notifications.postReply(storedId, bot?.label ?: state.title, text, failed)
+                            if (failed || (!reply.silent && !TranscriptRows.isSilence(reply.text))) {
+                                val text = if (failed) reply.error ?: reply.text else reply.text
+                                // A bot's chat is the bot talking: its face and name, not "Bot Chat".
+                                val bot = bots.botWithChat(storedId)
+                                if (bot != null && !failed) {
+                                    notifications.postBotMessage(bot, bots.picture(bot), storedId, text)
+                                } else {
+                                    notifications.postReply(storedId, bot?.label ?: state.title, text, failed, profile = session.profile, hasProfile = true)
+                                }
                             }
                         }
                     }

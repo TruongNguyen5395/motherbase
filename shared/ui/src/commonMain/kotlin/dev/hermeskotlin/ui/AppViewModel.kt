@@ -210,18 +210,27 @@ class AppViewModel(
                         openDefaultCall()
                         return@collect
                     }
-                    val open = (_route.value as? Route.Chat)?.target?.storedSessionId
+                    val route = _route.value as? Route.Chat
+                    val open = route?.target?.storedSessionId
+                    val openProfile = route?.target?.profile
                     val bot = link.bot
                     val stored = link.storedSessionId
+                    val targetProfile = if (link.hasProfile) link.profile else currentProfile()
                     when {
                         bot != null -> openBotLink(bot, link.title, stored, link.draft, stored?.let { lastLook(it, profile = bot) })
                         stored == null -> newChat(link.draft)
-                        open != stored -> openSession(stored, link.title ?: getString(Res.string.app_chat_fallback_title), lastLook(stored, currentProfile()))
+                        open != stored || (link.hasProfile && openProfile != link.profile) -> openSession(
+                            sessionId = stored,
+                            title = link.title ?: getString(Res.string.app_chat_fallback_title),
+                            readUpTo = lastLook(stored, targetProfile),
+                            profile = link.profile,
+                            fallbackToCurrentProfile = !link.hasProfile,
+                        )
                         // Usually the notification is for the chat left open: the reply came in while away.
                         // It stays open, with the line placed from the last look.
-                        else -> (_route.value as? Route.Chat)?.let { route ->
-                            val readUpTo = lastLook(stored, route.target.profile)
-                            _route.value = Route.Chat(route.target.copy(readUpTo = readUpTo))
+                        else -> route?.let {
+                            val readUpTo = lastLook(stored, it.target.profile)
+                            _route.value = Route.Chat(it.target.copy(readUpTo = readUpTo))
                         }
                     }
                 }

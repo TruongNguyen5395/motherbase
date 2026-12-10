@@ -5,6 +5,7 @@ import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.ChatSession
 import dev.hermeskotlin.core.chat.ChatState
 import dev.hermeskotlin.core.chat.InputRequest
+import dev.hermeskotlin.core.chat.TranscriptRows
 import dev.hermeskotlin.core.chat.TurnOutcome
 import dev.hermeskotlin.core.settings.AppSettings
 import dev.hermeskotlin.core.settings.SettingsStore
@@ -26,6 +27,8 @@ data class DesktopNotice(
     val sessionId: String?,
     val chatTitle: String?,
     val request: InputRequest? = null,
+    val profile: String? = null,
+    val hasProfile: Boolean = false,
 )
 
 /** A notification's own words, in the system's language: read once, before the chat is followed. */
@@ -61,6 +64,8 @@ internal fun noticesFor(
     prefs: AppSettings,
     notified: MutableSet<String>,
     words: NoticeWords,
+    profile: String? = null,
+    hasProfile: Boolean = false,
 ): List<DesktopNotice> {
     val notices = mutableListOf<DesktopNotice>()
     val chat = state.title?.takeIf { it.isNotBlank() }
@@ -70,20 +75,27 @@ internal fun noticesFor(
         notified.addAll(state.inputRequests.map { it.id })
     } else if (prefs.notifyRequests) {
         for (request in state.inputRequests) {
-            if (notified.add(request.id)) notices += DesktopNotice(requestTitle(request, chat, words), requestBody(request), state.storedSessionId, chat, request)
+            if (notified.add(request.id)) {
+                notices += DesktopNotice(requestTitle(request, chat, words), requestBody(request), state.storedSessionId, chat, request, profile, hasProfile)
+            }
         }
     }
     if (previous?.running == true && !state.running && !focused && prefs.notifyReplies) {
         val reply = state.messages.lastOrNull() as? ChatMessage.Assistant
-        if (reply != null && reply.outcome != TurnOutcome.Interrupted) {
+        val stale = reply != null && previous.messages.any { it is ChatMessage.Assistant && it.key == reply.key && !it.streaming }
+        if (reply != null && !stale && reply.outcome != TurnOutcome.Interrupted) {
             val failed = reply.outcome == TurnOutcome.Error
-            val text = (if (failed) reply.error ?: reply.text else reply.text).trim()
-            notices += DesktopNotice(
-                title = if (failed) words.replyFailed else chat ?: words.replied,
-                body = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(BODY_LIMIT) ?: words.replyIn,
-                sessionId = state.storedSessionId,
-                chatTitle = chat,
-            )
+            if (failed || (!reply.silent && !TranscriptRows.isSilence(reply.text))) {
+                val text = (if (failed) reply.error ?: reply.text else reply.text).trim()
+                notices += DesktopNotice(
+                    title = if (failed) words.replyFailed else chat ?: words.replied,
+                    body = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(BODY_LIMIT) ?: words.replyIn,
+                    sessionId = state.storedSessionId,
+                    chatTitle = chat,
+                    profile = profile,
+                    hasProfile = hasProfile,
+                )
+            }
         }
     }
     return notices
@@ -125,7 +137,7 @@ class DesktopNotifier(
         val words = NoticeWords.load()
         combine(session.state, focused, settings.settings) { state, focused, prefs -> Triple(state, focused, prefs ?: AppSettings()) }
             .collect { (state, focused, prefs) ->
-                noticesFor(previous, state, focused, prefs, notified, words).forEach(post)
+                noticesFor(previous, state, focused, prefs, notified, words, profile = session.profile, hasProfile = true).forEach(post)
                 previous = state
             }
     }

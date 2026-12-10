@@ -208,7 +208,7 @@ fun main(args: Array<String>) {
                     return
                 }
                 show()
-                answer.sessionId?.let { links.open(it, title = null) }
+                answer.sessionId?.let { links.open(it, title = null, profile = answer.profile, hasProfile = answer.hasProfile) }
                 return
             }
             if (handleQuickEntryLink(link) { quickOpen = true; quickRaise++ }) return
@@ -292,7 +292,7 @@ fun main(args: Array<String>) {
             // A double-click on the icon, or a click on a notification: the window, at that notification's chat.
             onAction = {
                 show()
-                lastNotice?.sessionId?.let { links.open(it, lastNotice?.chatTitle) }
+                lastNotice?.sessionId?.let { links.open(it, lastNotice?.chatTitle, profile = lastNotice?.profile, hasProfile = lastNotice?.hasProfile == true) }
                 lastNotice = null
             },
             menu = {

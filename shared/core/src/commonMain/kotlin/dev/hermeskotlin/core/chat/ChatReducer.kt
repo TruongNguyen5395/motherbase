@@ -242,10 +242,12 @@ private fun ChatState.complete(payload: JsonObject?, now: Double?): ChatState {
     val index = messages.openReplyIndex().takeIf { it >= 0 }
         ?: if (finalText.isBlank() && error == null && warning == null) return endTurn(messages, finalUsage) else messages.size
     val base = messages.getOrNull(index) as? ChatMessage.Assistant ?: ChatMessage.Assistant(key = "live-$keySeq")
+    // Prefer what streamed (it includes interim segments); fall back to the final text for
+    // non-streaming providers or when we joined after the deltas.
+    val rawText = base.text.ifBlank { finalText }
+    val silent = outcome != TurnOutcome.Error && TranscriptRows.isSilence(rawText)
     val reply = base.copy(
-        // Prefer what streamed (it includes interim segments); fall back to the final text for
-        // non-streaming providers or when we joined after the deltas.
-        text = base.text.ifBlank { finalText },
+        text = if (silent) "" else rawText,
         reasoning = base.reasoning.ifBlank { finalReasoning },
         tools = base.tools.map { it.copy(running = false) },
         streaming = false,
@@ -254,9 +256,10 @@ private fun ChatState.complete(payload: JsonObject?, now: Double?): ChatState {
         usage = finalUsage?.let { end -> turnStartUsage?.let { end - it } }?.takeIf { it.any },
         warning = warning,
         timestamp = now ?: base.timestamp,
+        silent = silent,
     )
-    // A turn that ended with nothing to show (e.g. interrupted at once) leaves no bubble, unless it failed or warns.
-    val empty = reply.text.isBlank() && reply.reasoning.isBlank() && reply.tools.isEmpty() && reply.error == null && warning == null
+    // A turn that ended with nothing to show (e.g. interrupted at once, or intentional silence with no tools) leaves no bubble, unless it failed or warns.
+    val empty = reply.text.isBlank() && (reply.reasoning.isBlank() || silent) && reply.tools.isEmpty() && reply.error == null && warning == null
     val updated = messages.toMutableList().apply {
         when {
             index == size -> if (!empty) add(reply)
@@ -430,6 +433,7 @@ fun historyToMessages(rows: List<SessionMessage>, liveSessionId: String? = null,
                         tools = tools,
                         repliedTo = replyingTo,
                         timestamp = row.timestamp,
+                        silent = silent,
                     )
                 }
             }

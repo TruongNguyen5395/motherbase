@@ -2,8 +2,10 @@ package dev.hermeskotlin.core.chat
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ChatLinksTest {
 
@@ -75,5 +77,24 @@ class ChatLinksTest {
 
         links.consume(assertNotNull(links.pending.value))
         assertNull(links.pending.value)
+    }
+
+    @Test
+    fun openPreservesExplicitLaunchAndSecondaryProfiles() {
+        val links = ChatLinks()
+        links.open("s1", "Default", profile = null, hasProfile = true)
+        val launch = assertNotNull(links.pending.value)
+        assertNull(launch.profile)
+        assertTrue(launch.hasProfile)
+
+        links.open("s2", "Work", profile = "work")
+        val secondary = assertNotNull(links.pending.value)
+        assertEquals("work", secondary.profile)
+        assertTrue(secondary.hasProfile)
+
+        links.open("s3", "Legacy")
+        val legacy = assertNotNull(links.pending.value)
+        assertNull(legacy.profile)
+        assertFalse(legacy.hasProfile)
     }
 }

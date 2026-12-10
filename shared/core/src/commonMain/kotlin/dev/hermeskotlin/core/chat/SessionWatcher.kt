@@ -45,10 +45,20 @@ data class WatchedChat(
     val title: String,
     val requests: List<InputRequest> = emptyList(),
     internal val arrivals: Map<String, Long> = emptyMap(),
+    val profile: String? = null,
+    val hasProfile: Boolean = false,
 )
 
 /** A watched chat's turn ended: its reply's [text], or [error] when it failed. */
-data class WatchedTurnEnd(val storedId: String, val title: String, val text: String, val outcome: TurnOutcome, val error: String?)
+data class WatchedTurnEnd(
+    val storedId: String,
+    val title: String,
+    val text: String,
+    val outcome: TurnOutcome,
+    val error: String?,
+    val profile: String? = null,
+    val hasProfile: Boolean = false,
+)
 
 /**
  * Follows the chats running on the gateway that this phone doesn't have open, so their approvals,
@@ -184,7 +194,7 @@ class SessionWatcher(
             val openId = host.session.value?.state?.value?.storedSessionId
             val side = host.sideChats.value
             for ((storedId, row) in live.rows) {
-                if (!row.status.running || storedId == openId || storedId in side || row.title == BotsApi.BOT_CHAT_TITLE) continue
+                if (!row.status.running || storedId == openId || storedId in side || row.title == BotsApi.BOT_CHAT_TITLE || isBackgroundSource(storedId, row.source)) continue
                 // Compressing a chat goes on in a new stored session on the same runtime: the same chat, renamed.
                 _chats.value.values.firstOrNull { it.runtimeId == row.runtimeId && it.storedId != storedId }?.let { old ->
                     _chats.update { all -> all[old.storedId]?.let { all - old.storedId + (storedId to it.copy(storedId = storedId)) } ?: all }
@@ -214,8 +224,15 @@ class SessionWatcher(
         // Known before the call, so a request sent while it attaches already finds its chat. One watched on an
         // earlier socket keeps its requests until the reply says which still wait.
         _chats.update { all ->
-            val chat = all[storedId]?.let { it.copy(runtimeId = row.runtimeId, title = row.title.ifBlank { it.title }) }
-            all + (storedId to (chat ?: WatchedChat(storedId, row.runtimeId, row.title)))
+            val chat = all[storedId]?.let {
+                it.copy(
+                    runtimeId = row.runtimeId,
+                    title = row.title.ifBlank { it.title },
+                    profile = if (row.hasProfile) row.profile else it.profile,
+                    hasProfile = it.hasProfile || row.hasProfile,
+                )
+            }
+            all + (storedId to (chat ?: WatchedChat(storedId, row.runtimeId, row.title, profile = row.profile, hasProfile = row.hasProfile)))
         }
         val result = try {
             client.request(
@@ -239,6 +256,9 @@ class SessionWatcher(
             return Attach.Failed
         }
         val runtimeId = result.string("session_id") ?: row.runtimeId
+        // An authority-backed resume without a `profile` param always attaches to the launch profile.
+        val hasProfile = row.hasProfile || "authority_epoch" in result
+        val profile = row.profile
         // Requests asked before this socket was attached: the gateway keeps them open and hands them over.
         val open = result["open_requests"].asObjectList().mapNotNull { snapshot ->
             InputRequest.parse(
@@ -254,7 +274,13 @@ class SessionWatcher(
             // new; one from an earlier socket that the reply leaves out was answered while that socket was down.
             val heard = chat.requests.filter { request -> (chat.arrivals[request.id] ?: 0) >= since && open.none { it.id == request.id } }
             val requests = open + heard
-            all + (storedId to chat.copy(runtimeId = runtimeId, requests = requests, arrivals = requests.associate { it.id to (chat.arrivals[it.id] ?: now) }))
+            all + (storedId to chat.copy(
+                runtimeId = runtimeId,
+                requests = requests,
+                arrivals = requests.associate { it.id to (chat.arrivals[it.id] ?: now) },
+                profile = if (hasProfile) profile else chat.profile,
+                hasProfile = chat.hasProfile || hasProfile,
+            ))
         }
         val running = result.boolean("running") == true
         attention.watched(runtimeId, storedId, running, open)
@@ -263,8 +289,19 @@ class SessionWatcher(
         // The list showed it running, but the turn ended before the attach: its end never reaches this socket.
         // The reply's text isn't at hand, so it's told without it.
         else if (row.status.running) {
-            val title = _chats.value[storedId]?.title ?: row.title
-            _turnEnds.emit(WatchedTurnEnd(storedId, title, "", TurnOutcome.Complete, null))
+            val current = _chats.value[storedId]
+            val title = current?.title ?: row.title
+            _turnEnds.emit(
+                WatchedTurnEnd(
+                    storedId = storedId,
+                    title = title,
+                    text = "",
+                    outcome = TurnOutcome.Complete,
+                    error = null,
+                    profile = current?.profile ?: profile,
+                    hasProfile = current?.hasProfile ?: hasProfile,
+                ),
+            )
         }
         return Attach.Done
     }
@@ -299,8 +336,18 @@ class SessionWatcher(
                     else -> TurnOutcome.Complete
                 }
                 val error = payload.string("error") ?: payload.string("failure_reason")
-                val title = _chats.value[chat.storedId]?.title ?: chat.title
-                _turnEnds.emit(WatchedTurnEnd(chat.storedId, title, payload.string("text").orEmpty(), outcome, error))
+                val current = _chats.value[chat.storedId] ?: chat
+                _turnEnds.emit(
+                    WatchedTurnEnd(
+                        storedId = chat.storedId,
+                        title = current.title,
+                        text = payload.string("text").orEmpty(),
+                        outcome = outcome,
+                        error = error,
+                        profile = current.profile,
+                        hasProfile = current.hasProfile,
+                    ),
+                )
             }
         }
     }
@@ -323,6 +370,9 @@ class SessionWatcher(
         }
     }
 
+    private fun isBackgroundSource(storedId: String, source: String?): Boolean =
+        source?.lowercase() in BACKGROUND_SOURCES || storedId.startsWith(CRON_SESSION_PREFIX)
+
     private fun connectedClient(): JsonRpcClient? = (connection.state.value as? ConnectionState.Connected)?.client
 
     private enum class Attach { Done, Failed, Unsupported }
@@ -331,6 +381,10 @@ class SessionWatcher(
         /** Chats attached on one socket at most. With no way to detach, each stays until the socket closes. */
         const val MAX_WATCHED = 10
         const val METHOD_NOT_FOUND = -32601
+
+        /** Automated / internal sources (scheduled cron runs, kanban, subagent tool runs) notify on their own surfaces, never as chat replies. */
+        val BACKGROUND_SOURCES = setOf("cron", "kanban", "tool", "oneshot")
+        const val CRON_SESSION_PREFIX = "cron_"
 
         /** Connecting or retrying: no socket, but one is on its way. */
         val BETWEEN_SOCKETS = Any()
