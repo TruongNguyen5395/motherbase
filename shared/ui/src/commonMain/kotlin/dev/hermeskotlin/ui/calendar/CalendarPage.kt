@@ -3,6 +3,10 @@ package dev.hermeskotlin.ui.calendar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -52,15 +57,22 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag as semanticsTestTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.ArrowRight
@@ -138,6 +150,7 @@ import dev.hermeskotlin.designsystem.components.DropdownMenu
 import dev.hermeskotlin.designsystem.components.IconButton
 import dev.hermeskotlin.designsystem.components.LocalOpenModals
 import dev.hermeskotlin.designsystem.components.MenuChoice
+import dev.hermeskotlin.designsystem.components.ResizeHorizontalPointer
 import dev.hermeskotlin.designsystem.components.Spinner
 import dev.hermeskotlin.designsystem.components.VerticalScrollbar
 import dev.hermeskotlin.designsystem.components.handCursor
@@ -162,6 +175,7 @@ import dev.hermeskotlin.ui.chat.ModelConfirmDialog
 import dev.hermeskotlin.ui.chat.ModelSheet
 import dev.hermeskotlin.ui.chat.ScheduleProposalContent
 import dev.hermeskotlin.ui.chat.rememberAttachmentPicker
+import dev.hermeskotlin.ui.LocalAppSettings
 import dev.hermeskotlin.ui.clearOfWindowControls
 import dev.hermeskotlin.ui.components.EmptyState
 import dev.hermeskotlin.ui.isDesktop
@@ -235,6 +249,12 @@ import kotlinx.serialization.json.JsonObject
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import kotlin.math.roundToInt
+
+private val DEFAULT_CALENDAR_RAIL_WIDTH = 360.dp
+private val MIN_CALENDAR_RAIL_WIDTH = 320.dp
+private val MIN_CALENDAR_CENTER_WIDTH = 360.dp
+private val CALENDAR_RAIL_EDGE_GRIP = 8.dp
 
 internal enum class CalendarRightTab {
     TASKS,
@@ -447,6 +467,9 @@ internal fun CalendarPage(
             onResetAgentSession = viewModel::resetAgentSession,
             onOpenAgentFullscreen = viewModel::openAgentFullscreen,
             onAnswerAgentRequest = viewModel::answerAgentRequest,
+            onRegenerateAgentMessage = viewModel::regenerateAgentMessage,
+            onBranchAgentMessage = viewModel::branchAgentMessage,
+            onStopAgentSubagent = viewModel::stopAgentSubagent,
             onRemoveAttachment = viewModel::removeAttachment,
             onRefreshModels = viewModel::loadModels,
             onSelectModel = viewModel::selectModel,
@@ -538,6 +561,9 @@ internal fun CalendarPageContent(
     onResetAgentSession: () -> Unit = {},
     onOpenAgentFullscreen: () -> Unit = {},
     onAnswerAgentRequest: (InputRequest, JsonObject) -> Unit = { _, _ -> },
+    onRegenerateAgentMessage: (String) -> Unit = {},
+    onBranchAgentMessage: (String) -> Unit = {},
+    onStopAgentSubagent: (String) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onRefreshModels: (Boolean) -> Unit = {},
     onSelectModel: (ModelOption, Boolean) -> Unit = { _, _ -> },
@@ -684,6 +710,16 @@ internal fun CalendarPageContent(
             val wideRight = maxWidth >= 1120.dp
             val compactToolbar = maxWidth < 640.dp
             val rootMaxHeight = maxHeight
+            val density = LocalDensity.current
+            val persistedRailWidth = LocalAppSettings.current.calendarRailWidth.dp
+            var localRailWidth by remember(persistedRailWidth) { mutableStateOf(persistedRailWidth) }
+            var draggedRailWidth by remember { mutableStateOf<Dp?>(null) }
+            val leftRailUsed = if (wideLeft && leftRailDockedOpen) 249.dp else 0.dp
+            val maxRightRail = maxOf(MIN_CALENDAR_RAIL_WIDTH, maxWidth - leftRailUsed - MIN_CALENDAR_CENTER_WIDTH)
+            val effectiveRightRailWidth = (draggedRailWidth ?: localRailWidth).coerceIn(MIN_CALENDAR_RAIL_WIDTH, maxRightRail)
+            val latestMaxRightRail by rememberUpdatedState(maxRightRail)
+            val latestEffectiveRightRailWidth by rememberUpdatedState(effectiveRightRailWidth)
+            val latestOnUpdateSettings by rememberUpdatedState(onUpdateSettings)
             val agentCurrentlyVisible = rightTab == CalendarRightTab.AGENT &&
                 if (wideRight) rightRailDockedOpen else rightSheetOpen
 
@@ -752,7 +788,8 @@ internal fun CalendarPageContent(
                     return@BoxWithConstraints
                 }
 
-                Row(Modifier.weight(1f).fillMaxWidth()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                Row(Modifier.fillMaxSize()) {
                     if (wideLeft && leftRailDockedOpen) {
                         CalendarLeftRail(
                             accountsCount = state.accounts.size,
@@ -932,10 +969,53 @@ internal fun CalendarPageContent(
                             onRestageProposal = onRestageProposal,
                             onDeleteProposal = onDeleteProposal,
                             onAnswerRequest = onAnswerAgentRequest,
+                            onRegenerateAgentMessage = onRegenerateAgentMessage,
+                            onBranchAgentMessage = onBranchAgentMessage,
+                            onStopAgentSubagent = onStopAgentSubagent,
                             defaultProposalsExpanded = true,
-                            modifier = Modifier.width(360.dp).fillMaxHeight(),
+                            modifier = Modifier.width(effectiveRightRailWidth).fillMaxHeight(),
                         )
                     }
+                }
+                if (wideRight && rightRailDockedOpen && isDesktop) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .zIndex(1f)
+                            .offset(x = -(effectiveRightRailWidth - CALENDAR_RAIL_EDGE_GRIP / 2))
+                            .width(CALENDAR_RAIL_EDGE_GRIP)
+                            .fillMaxHeight()
+                            .pointerHoverIcon(ResizeHorizontalPointer)
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        localRailWidth = DEFAULT_CALENDAR_RAIL_WIDTH
+                                        latestOnUpdateSettings {
+                                            it.copy(calendarRailWidth = DEFAULT_CALENDAR_RAIL_WIDTH.value.roundToInt())
+                                        }
+                                    },
+                                )
+                            }
+                            .draggable(
+                                state = rememberDraggableState { delta ->
+                                    val cur = draggedRailWidth ?: latestEffectiveRightRailWidth
+                                    draggedRailWidth = (cur - with(density) { delta.toDp() })
+                                        .coerceIn(MIN_CALENDAR_RAIL_WIDTH, latestMaxRightRail)
+                                },
+                                orientation = Orientation.Horizontal,
+                                onDragStarted = { draggedRailWidth = latestEffectiveRightRailWidth },
+                                onDragStopped = {
+                                    val committed = draggedRailWidth
+                                    draggedRailWidth = null
+                                    if (committed != null) {
+                                        localRailWidth = committed
+                                        latestOnUpdateSettings { it.copy(calendarRailWidth = committed.value.roundToInt()) }
+                                    }
+                                },
+                            )
+                            .clearAndSetSemantics { semanticsTestTag = "calendar_right_rail_resize_handle" },
+                    )
+                }
                 }
             }
 
@@ -1014,6 +1094,9 @@ internal fun CalendarPageContent(
                         onRestageProposal = onRestageProposal,
                         onDeleteProposal = onDeleteProposal,
                         onAnswerRequest = onAnswerAgentRequest,
+                        onRegenerateAgentMessage = onRegenerateAgentMessage,
+                        onBranchAgentMessage = onBranchAgentMessage,
+                        onStopAgentSubagent = onStopAgentSubagent,
                         defaultProposalsExpanded = false,
                         modifier = Modifier.fillMaxWidth().height(sheetHeight).testTag("calendar_right_sheet_content"),
                     )
@@ -1595,6 +1678,9 @@ private fun CalendarRightPanel(
     onRestageProposal: (String) -> Unit,
     onDeleteProposal: (String) -> Unit,
     onAnswerRequest: (InputRequest, JsonObject) -> Unit,
+    onRegenerateAgentMessage: (String) -> Unit = {},
+    onBranchAgentMessage: (String) -> Unit = {},
+    onStopAgentSubagent: (String) -> Unit = {},
     defaultProposalsExpanded: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -1661,6 +1747,9 @@ private fun CalendarRightPanel(
                 onRestageProposal = onRestageProposal,
                 onDeleteProposal = onDeleteProposal,
                 onAnswerRequest = onAnswerRequest,
+                onRegenerateAgentMessage = onRegenerateAgentMessage,
+                onBranchAgentMessage = onBranchAgentMessage,
+                onStopAgentSubagent = onStopAgentSubagent,
                 defaultProposalsExpanded = defaultProposalsExpanded,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
@@ -1887,6 +1976,9 @@ private fun CalendarAgentPanel(
     onRestageProposal: (String) -> Unit,
     onDeleteProposal: (String) -> Unit,
     onAnswerRequest: (InputRequest, JsonObject) -> Unit,
+    onRegenerateAgentMessage: (String) -> Unit = {},
+    onBranchAgentMessage: (String) -> Unit = {},
+    onStopAgentSubagent: (String) -> Unit = {},
     defaultProposalsExpanded: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -2088,6 +2180,10 @@ private fun CalendarAgentPanel(
             onOpenFullscreen = if (state.agentChannel != null) onOpenAgentFullscreen else null,
             onSelectInteraction = onAskAgent,
             onFillInteraction = { text -> promptState.setTextAndPlaceCursorAtEnd(text) },
+            subagents = state.agentChatState.subagents,
+            onStopSubagent = onStopAgentSubagent,
+            onRegenerateMessage = onRegenerateAgentMessage,
+            onBranchMessage = onBranchAgentMessage,
             appliedProposalStatuses = state.proposalStatuses,
             updatedProposals = state.updatedProposals,
             deletedProposalIds = state.deletedProposalIds,

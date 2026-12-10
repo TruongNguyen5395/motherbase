@@ -282,4 +282,42 @@ class InboxApiTest {
         triggerConflict = true
         assertFailsWith<CronTriggerConflictException> { api.triggerCronAsync("j1", "work") }
     }
+
+    @Test
+    fun sessionAuthorityUsesPluginRpcDispatchInsteadOfCommandDispatch() = runTest {
+        val methods = mutableListOf<String>()
+        val fake = FakeGateway(backgroundScope)
+        fake.ready = {
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"""
+        }
+        fake.answer = { call ->
+            methods += call.method
+            when (call.method) {
+                "plugin.motherbase-inbox.dispatch" -> {
+                    val arg = call.param("arg").orEmpty()
+                    val out = when {
+                        arg.startsWith("list") -> """{"ok":true,"items":[]}"""
+                        arg.startsWith("cron_runs") -> """{"ok":true,"runs":[],"read":[],"dismissed":[],"since":100,"unread":0,"has_more":false}"""
+                        else -> """{"ok":false,"error":"unexpected"}"""
+                    }
+                    """{"type":"plugin","output":${JsonPrimitive(out)}}"""
+                }
+                "plugin.herald-push.dispatch" -> {
+                    val out = """{"ok":true,"version":"0.7.2","watching":true}"""
+                    """{"type":"plugin","output":${JsonPrimitive(out)}}"""
+                }
+                "command.dispatch" -> "error:4001:not_found"
+                else -> "{}"
+            }
+        }
+        val push = PushApi(fake.start())
+        val api = InboxApi(push, Keys)
+
+        assertEquals(emptyList(), api.actionItems())
+        assertEquals(0, api.gatewayCronRuns()?.unread)
+        assertEquals("0.7.2", push.info()?.version)
+        assertTrue("plugin.motherbase-inbox.dispatch" in methods)
+        assertTrue("plugin.herald-push.dispatch" in methods)
+        assertFalse("command.dispatch" in methods)
+    }
 }

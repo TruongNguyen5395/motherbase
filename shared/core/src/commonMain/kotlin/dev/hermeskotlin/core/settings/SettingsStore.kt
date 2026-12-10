@@ -219,6 +219,12 @@ data class AppSettings(
     val railWidth: Int = 420,
     /** Desktop: the Dispatch right inspector rail's width in dp, as its edge was last dragged to. */
     val dispatchRailWidth: Int = 460,
+    /** Desktop: the Calendar right panel's width in dp, as its edge was last dragged to. */
+    val calendarRailWidth: Int = 360,
+    /** Last explicitly picked Calendar view mode key (`day`, `three_days`, `four_days`, `week`, `month`, `schedule`). */
+    val calendarViewMode: String? = null,
+    /** Last picked Project detail grouping in Dispatch (`workstream`, `status`, `matrix`). */
+    val dispatchFocusGrouping: String = "workstream",
 )
 
 /** The Pebble's prompts until they're edited. */

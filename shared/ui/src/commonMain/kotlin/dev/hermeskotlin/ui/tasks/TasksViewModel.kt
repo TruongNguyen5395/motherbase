@@ -20,6 +20,7 @@ import dev.hermeskotlin.core.calendar.formatClock24
 import dev.hermeskotlin.core.calendar.plusDays
 import dev.hermeskotlin.core.chat.AttachmentKind
 import dev.hermeskotlin.core.chat.AttentionTracker
+import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.ChatState
 import dev.hermeskotlin.core.chat.GeneratedImage
 import dev.hermeskotlin.core.chat.IMAGE_GENERATE_TOOL
@@ -28,14 +29,20 @@ import dev.hermeskotlin.core.chat.InputRequest
 import dev.hermeskotlin.core.chat.OutgoingAttachment
 import dev.hermeskotlin.core.chat.ReplyInteraction
 import dev.hermeskotlin.core.chat.ShownAttachment
+import dev.hermeskotlin.core.chat.SubagentStatus
+import dev.hermeskotlin.core.chat.ToolActivity
+import dev.hermeskotlin.core.chat.TranscriptEvent
 import dev.hermeskotlin.core.chat.attachToSession
 import dev.hermeskotlin.core.chat.detachSessionImages
+import dev.hermeskotlin.core.chat.historyToMessages
+import dev.hermeskotlin.core.chat.reduce
 import dev.hermeskotlin.core.chat.splitAttachmentRefs
 import dev.hermeskotlin.core.chat.storedToolName
 import dev.hermeskotlin.core.chat.formatActionCardReply
 import dev.hermeskotlin.core.chat.formatActionCardSummary
 import dev.hermeskotlin.core.connection.ConnectionState
 import dev.hermeskotlin.core.connection.GatewayConnection
+import dev.hermeskotlin.core.gateway.GatewayUrl
 import dev.hermeskotlin.core.gateway.SavedGateway
 import dev.hermeskotlin.core.models.ModelOption
 import dev.hermeskotlin.core.models.ModelsApi
@@ -56,6 +63,7 @@ import dev.hermeskotlin.core.rpc.ServerRequest
 import dev.hermeskotlin.core.sessions.SeenStore
 import dev.hermeskotlin.core.sessions.SessionMessage
 import dev.hermeskotlin.core.sessions.SessionsApi
+import dev.hermeskotlin.core.settings.SettingsStore
 import dev.hermeskotlin.core.tasks.ApproveTaskRequest
 import dev.hermeskotlin.core.tasks.CreateProjectRequest
 import dev.hermeskotlin.core.tasks.CreateTaskRequest
@@ -92,6 +100,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -102,6 +112,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -132,6 +143,13 @@ data class ChannelChatLine(
     val attachments: List<ShownAttachment> = emptyList(),
     val interaction: ReplyInteraction? = null,
     val generatedImages: List<GeneratedImage> = emptyList(),
+    val timestamp: Double? = null,
+    val reasoning: String = "",
+    val tools: List<ToolActivity> = emptyList(),
+    val rowId: Long? = null,
+    val sentText: String? = null,
+    val notice: Boolean = false,
+    val event: TranscriptEvent? = null,
 )
 
 data class TasksUiState(
@@ -287,15 +305,21 @@ class TasksViewModel(
     private val roomSeenStore: RoomSeenStore? = null,
     private val attentionTracker: AttentionTracker? = null,
     private val calendarApi: CalendarApi? = null,
+    private val settingsStore: SettingsStore? = null,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(TasksUiState())
+    private val _state = MutableStateFlow(
+        TasksUiState(
+            focusGrouping = TaskFocusGrouping.fromKey(settingsStore?.settings?.value?.dispatchFocusGrouping),
+        ),
+    )
     val state: StateFlow<TasksUiState> = _state.asStateFlow()
 
     private val _events = Channel<TasksNavEvent>(Channel.BUFFERED)
     val events: Flow<TasksNavEvent> = _events.receiveAsFlow()
 
     private var boundGateway: SavedGateway? = null
+    private var userPickedFocusGrouping: Boolean = false
     private var activeRuntimeSessionId: String? = null
     private var activeRuntimeChannelId: String? = null
     private val runningTaskSessions = LinkedHashMap<String, String>()
@@ -390,10 +414,18 @@ class TasksViewModel(
         viewModelScope.launch {
             proposalCoordinator.pendingConflict.collect { c -> _state.update { it.copy(pendingProposalConflict = c) } }
         }
+        if (settingsStore != null) {
+            viewModelScope.launch {
+                val loaded = settingsStore.settings.filterNotNull().first()
+                if (!userPickedFocusGrouping) {
+                    _state.update { it.copy(focusGrouping = TaskFocusGrouping.fromKey(loaded.dispatchFocusGrouping)) }
+                }
+            }
+        }
         if (dispatchStore != null) {
             viewModelScope.launch {
                 dispatchStore.pendingJump.collect { jump ->
-                    if (jump != null && boundGateway?.gatewayUrl == jump.gateway) {
+                    if (jump != null && pageVisible && boundGateway?.gatewayUrl == jump.gateway) {
                         handleExternalJump(jump)
                     }
                 }
@@ -411,7 +443,11 @@ class TasksViewModel(
     }
 
     fun bind(gateway: SavedGateway) {
-        val pendingForGateway = dispatchStore?.pendingJump?.value?.takeIf { it.gateway == gateway.gatewayUrl }
+        val pendingForGateway = if (pageVisible) {
+            dispatchStore?.pendingJump?.value?.takeIf { it.gateway == gateway.gatewayUrl }
+        } else {
+            null
+        }
         if (boundGateway == gateway && _state.value.config != null) {
             if (pendingForGateway != null) handleExternalJump(pendingForGateway)
             return
@@ -478,7 +514,12 @@ class TasksViewModel(
             refreshCheckinEligibility()
             maybeRunAutoCheckin()
             val gw = boundGateway
-            if (gw != null && !_state.value.loading && !fetchingBoard && refreshJob?.isActive != true && _state.value.tasks.isNotEmpty()) {
+            val pendingJump = gw?.let { g ->
+                dispatchStore?.pendingJump?.value?.takeIf { it.gateway == g.gatewayUrl }
+            }
+            if (pendingJump != null) {
+                handleExternalJump(pendingJump)
+            } else if (gw != null && !_state.value.loading && !fetchingBoard && refreshJob?.isActive != true && _state.value.tasks.isNotEmpty()) {
                 viewModelScope.launch {
                     refreshBoardSilently(gw)
                     val sel = _state.value.selectedTask
@@ -914,7 +955,9 @@ class TasksViewModel(
     }
 
     fun setFocusGrouping(grouping: TaskFocusGrouping) {
+        userPickedFocusGrouping = true
         _state.update { it.copy(focusGrouping = grouping) }
+        settingsStore?.update { it.copy(dispatchFocusGrouping = grouping.wireKey) }
     }
 
     fun toggleProjectExpanded(projectKey: String) {
@@ -1177,6 +1220,7 @@ class TasksViewModel(
             text = visibleText,
             fromUser = true,
             attachments = attachments.map { it.toShown() },
+            timestamp = nowMs() / 1000.0,
         )
         _state.update { cur ->
             cur.copy(
@@ -1186,6 +1230,7 @@ class TasksViewModel(
                 channelError = null,
                 channelAttachments = emptyList(),
                 channelMessages = cur.channelMessages + optimisticLine,
+                channelChatState = cur.channelChatState.copy(messages = emptyList(), subagents = emptyList(), running = false),
                 channelTurnRunning = true,
                 channelTurnStatus = null,
                 checkinDueSlot = if (checkinSlotToAck != null) null else cur.checkinDueSlot,
@@ -1715,8 +1760,8 @@ class TasksViewModel(
         gateway: SavedGateway,
         channel: TaskChannel,
     ): Pair<List<ChannelChatLine>, String?> =
-        when (val res = sessionsApi.messages(gateway.gatewayUrl, channel.id, limit = 40, profile = channel.profile)) {
-            is ApiResult.Success -> parseSessionChatLines(res.value.messages, channel.profile) to null
+        when (val res = sessionsApi.messages(gateway.gatewayUrl, channel.id, limit = 80, profile = channel.profile)) {
+            is ApiResult.Success -> parseSessionChatLines(res.value.messages, channel.profile, liveSessionId = channel.id) to null
             is ApiResult.Failed -> emptyList<ChannelChatLine>() to res.message
             is ApiResult.Unavailable -> emptyList<ChannelChatLine>() to res.message
             is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited -> {
@@ -1769,6 +1814,7 @@ class TasksViewModel(
                             fromUser = msg.fromUser,
                             profile = msg.profile,
                             attachments = shownAttachments,
+                            timestamp = msg.createdAt,
                         )
                     }
                 parsed to null
@@ -2235,6 +2281,7 @@ class TasksViewModel(
             text = visibleText,
             fromUser = true,
             attachments = attachments.map { it.toShown() },
+            timestamp = nowMs() / 1000.0,
         )
         _state.update { cur ->
             val sameChat = cur.selectedTaskId == task.id
@@ -2247,6 +2294,7 @@ class TasksViewModel(
                 channelError = null,
                 channelAttachments = emptyList(),
                 channelMessages = if (sameChat) cur.channelMessages + optimisticLine else cur.channelMessages,
+                channelChatState = if (sameChat) cur.channelChatState.copy(messages = emptyList(), subagents = emptyList(), running = false) else cur.channelChatState,
                 channelTurnRunning = if (sameChat) true else cur.channelTurnRunning,
                 channelTurnStatus = if (sameChat) null else cur.channelTurnStatus,
                 localReadAtByTaskId = cur.localReadAtByTaskId + (task.id to watermark),
@@ -2516,7 +2564,9 @@ class TasksViewModel(
                                     speaker = null,
                                     text = outboundText,
                                     fromUser = true,
+                                    timestamp = nowMs() / 1000.0,
                                 ),
+                                channelChatState = cur.channelChatState.copy(messages = emptyList(), subagents = emptyList(), running = false),
                                 channelTurnRunning = true,
                                 channelTurnStatus = null,
                             )
@@ -2845,14 +2895,185 @@ class TasksViewModel(
             } else {
                 cur.channelMessages
             }
+            val baseChatState = cur.channelChatState.withChannelInfo(info)
+            val nextChatState = if (inflightText.isNotBlank() && baseChatState.messages.none { it is ChatMessage.Assistant && it.streaming }) {
+                baseChatState.copy(
+                    messages = listOf(ChatMessage.Assistant(key = "inflight-${channel.id}", text = inflightText, streaming = true)),
+                    running = true,
+                )
+            } else {
+                baseChatState
+            }
             cur.copy(
-                channelChatState = cur.channelChatState.withChannelInfo(info),
+                channelChatState = nextChatState,
                 channelTurnRunning = running || openRequests.isNotEmpty(),
                 channelInputRequests = openRequests,
                 channelMessages = nextMsgs,
             )
         }
         loadModels(withPrices = false)
+    }
+
+    fun regenerateChannelMessage(lineKey: String) {
+        val gateway = boundGateway ?: return
+        val cur = _state.value
+        val channel = cur.activeChannel ?: return
+        if (channel.isRoom || cur.channelTurnRunning || cur.sendingToChannel) return
+        val prompt = cur.channelMessages.regenerateTargetFor(lineKey) ?: return
+        val rowId = prompt.rowId ?: return
+        val sentText = prompt.sentText?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val promptIndex = cur.channelMessages.indexOfFirst { it.key == prompt.key }
+        if (promptIndex < 0) return
+        val client = (connection.state.value as? ConnectionState.Connected)?.client ?: run {
+            _state.update { it.copy(channelError = "Gateway not connected.") }
+            return
+        }
+        val previousMessages = cur.channelMessages
+        val rerunKey = "rerun-${Uuid.random()}"
+        val isCoordinator = cur.coordinatorOpen
+        val targetTask = cur.selectedTask
+        val targetIdx = cur.activeChannelIdx
+        val nowSec = nowMs() / 1000.0
+        _state.update { state ->
+            state.copy(
+                channelError = null,
+                sendingToChannel = true,
+                channelTurnRunning = true,
+                channelTurnStatus = "Thinking…",
+                channelInputRequests = emptyList(),
+                channelChatState = state.channelChatState.copy(messages = emptyList(), subagents = emptyList(), running = false),
+                channelMessages = state.channelMessages.take(promptIndex) + ChannelChatLine(
+                    key = rerunKey,
+                    speaker = null,
+                    text = sentText,
+                    fromUser = true,
+                    profile = channel.profile,
+                    timestamp = nowSec,
+                    rowId = rowId,
+                    sentText = sentText,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            try {
+                if (activeRuntimeSessionId == null || activeRuntimeChannelId != channel.id) {
+                    attachSessionChannel(channel)
+                }
+                val runtimeId = activeRuntimeSessionId ?: channel.id
+                if (targetTask != null) {
+                    runningTaskSessions[runtimeId] = targetTask.id
+                    markTaskTurnStarted(targetTask.id, channel.id)
+                }
+                lastStreamEventAtMs = nowMs()
+                val result = client.request(
+                    "prompt.submit",
+                    buildJsonObject {
+                        put("session_id", runtimeId)
+                        put("text", sentText)
+                        put("truncate_before_row_id", rowId)
+                        put("confirm_truncate", true)
+                        put("confirm_empty_truncate", true)
+                    },
+                ) as? JsonObject
+                val newRowId = (result?.get("user_row_id") as? JsonPrimitive)?.longOrNull ?: rowId
+                _state.update { state ->
+                    state.copy(
+                        sendingToChannel = false,
+                        channelMessages = state.channelMessages.map {
+                            if (it.key == rerunKey) it.copy(rowId = newRowId) else it
+                        },
+                    )
+                }
+                if (isCoordinator) {
+                    startTurnFallbackPoll(gateway, channel = channel)
+                } else if (targetTask != null) {
+                    startTurnFallbackPoll(gateway, channel = channel, task = targetTask, channelIdx = targetIdx)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state ->
+                    state.copy(
+                        sendingToChannel = false,
+                        channelTurnRunning = false,
+                        channelTurnStatus = null,
+                        channelMessages = previousMessages,
+                        channelError = e.message ?: "Failed to regenerate reply.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun branchChannelMessage(lineKey: String) {
+        val gateway = boundGateway ?: return
+        val cur = _state.value
+        val channel = cur.activeChannel ?: return
+        if (channel.isRoom) return
+        val client = (connection.state.value as? ConnectionState.Connected)?.client ?: run {
+            _state.update { it.copy(actionFeedback = "Gateway not connected.") }
+            return
+        }
+        val isLastLine = cur.channelMessages.lastOrNull { it.fromUser || (!it.notice && it.event == null) }?.key == lineKey
+        viewModelScope.launch {
+            try {
+                if (activeRuntimeSessionId == null || activeRuntimeChannelId != channel.id) {
+                    attachSessionChannel(channel)
+                }
+                val runtimeId = activeRuntimeSessionId ?: channel.id
+                val branched = branchSessionFromLine(
+                    sessionsApi = sessionsApi,
+                    gatewayUrl = gateway.gatewayUrl,
+                    client = client,
+                    sessionId = channel.id,
+                    runtimeId = runtimeId,
+                    profile = channel.profile,
+                    lineKey = lineKey,
+                    isLastLine = isLastLine,
+                )
+                if (branched != null) {
+                    val (storedId, title) = branched
+                    _events.send(TasksNavEvent.OpenSession(storedId, title ?: channel.label, channel.profile))
+                } else {
+                    _state.update { it.copy(actionFeedback = "Could not branch from this message.") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(actionFeedback = e.message ?: "Failed to branch chat.") }
+            }
+        }
+    }
+
+    fun stopChannelSubagent(subagentId: String) {
+        val client = (connection.state.value as? ConnectionState.Connected)?.client ?: return
+        val runtimeId = activeRuntimeSessionId ?: return
+        viewModelScope.launch {
+            try {
+                val result = client.request(
+                    "subagent.interrupt",
+                    buildJsonObject {
+                        put("session_id", runtimeId)
+                        put("subagent_id", subagentId)
+                    },
+                ) as? JsonObject
+                if (result.bool("found") == false) {
+                    _state.update { cur ->
+                        cur.copy(
+                            channelChatState = cur.channelChatState.copy(
+                                subagents = cur.channelChatState.subagents.map {
+                                    if (it.id == subagentId && it.status.live) it.copy(status = SubagentStatus.Interrupted) else it
+                                },
+                            ),
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort interrupt; next event or refresh settles status.
+            }
+        }
     }
 
     private fun handleGatewayEvent(event: GatewayEvent) {
@@ -2885,6 +3106,7 @@ class TasksViewModel(
                         channelTurnRunning = false,
                         channelTurnStatus = null,
                         channelInputRequests = emptyList(),
+                        channelChatState = cur.channelChatState.copy(messages = emptyList(), subagents = emptyList(), running = false),
                         channelMessages = cur.channelMessages.map { if (it.streaming) it.copy(streaming = false) else it },
                     )
                 }
@@ -2919,7 +3141,7 @@ class TasksViewModel(
             return
         }
         val evSid = event.sessionId
-        if (evSid != null && event.type in setOf("message.start", "thinking.delta", "tool.start", "tool.complete", "tool.result")) {
+        if (evSid != null && event.type in setOf("message.start", "thinking.delta", "reasoning.delta", "tool.start", "tool.complete", "tool.result")) {
             val owningTaskId = runningTaskSessions[evSid] ?: resolveOwningTaskId(evSid)
             if (owningTaskId != null) {
                 markTaskTurnStarted(owningTaskId, evSid)
@@ -2927,10 +3149,29 @@ class TasksViewModel(
         }
         val runtimeId = activeRuntimeSessionId ?: return
         if (externalContextOnly || evSid != runtimeId) return
+        val nowSec = nowMs() / 1000.0
         when (event.type) {
             "message.start" -> {
                 lastStreamEventAtMs = nowMs()
-                _state.update { it.copy(channelTurnRunning = true, channelError = null, channelTurnStatus = it.channelTurnStatus ?: "Thinking…") }
+                _state.update { cur ->
+                    val baseChat = if (cur.channelChatState.running) cur.channelChatState else cur.channelChatState.copy(messages = emptyList(), subagents = emptyList())
+                    val updated = applyChannelStreamEvent(
+                        chatState = baseChat,
+                        messages = cur.channelMessages,
+                        event = event,
+                        speaker = cur.activeChannel?.profile ?: "Hermes",
+                        profile = cur.activeChannel?.profile,
+                        keyPrefix = "stream-${cur.selectedTaskId ?: "coord"}",
+                        nowSeconds = nowSec,
+                    )
+                    cur.copy(
+                        channelChatState = updated.chatState,
+                        channelMessages = updated.messages,
+                        channelTurnRunning = true,
+                        channelError = null,
+                        channelTurnStatus = cur.channelTurnStatus ?: "Thinking…",
+                    )
+                }
             }
             "thinking.delta" -> {
                 lastStreamEventAtMs = nowMs()
@@ -2938,7 +3179,41 @@ class TasksViewModel(
                     _state.update { it.copy(channelTurnRunning = true, channelTurnStatus = frame) }
                 }
             }
-            "tool.start", "tool.complete", "tool.result" -> {
+            "reasoning.delta", "reasoning.available" -> {
+                lastStreamEventAtMs = nowMs()
+                _state.update { cur ->
+                    val updated = applyChannelStreamEvent(
+                        chatState = cur.channelChatState,
+                        messages = cur.channelMessages,
+                        event = event,
+                        speaker = cur.activeChannel?.profile ?: "Hermes",
+                        profile = cur.activeChannel?.profile,
+                        keyPrefix = "stream-${cur.selectedTaskId ?: "coord"}",
+                        nowSeconds = nowSec,
+                    )
+                    cur.copy(
+                        channelChatState = updated.chatState,
+                        channelMessages = updated.messages,
+                        channelTurnRunning = true,
+                    )
+                }
+            }
+            "subagent.spawn_requested", "subagent.start", "subagent.progress", "subagent.thinking", "subagent.tool", "subagent.complete" -> {
+                lastStreamEventAtMs = nowMs()
+                _state.update { cur ->
+                    val updated = applyChannelStreamEvent(
+                        chatState = cur.channelChatState,
+                        messages = cur.channelMessages,
+                        event = event,
+                        speaker = cur.activeChannel?.profile ?: "Hermes",
+                        profile = cur.activeChannel?.profile,
+                        keyPrefix = "stream-${cur.selectedTaskId ?: "coord"}",
+                        nowSeconds = nowSec,
+                    )
+                    cur.copy(channelChatState = updated.chatState, channelMessages = updated.messages)
+                }
+            }
+            "tool.start", "tool.complete", "tool.result", "tool.output_risk" -> {
                 lastStreamEventAtMs = nowMs()
                 val toolName = payload.str("name") ?: payload.str("tool") ?: "tool"
                 val toolArgs = payload?.get("arguments") ?: payload?.get("args")
@@ -2954,15 +3229,31 @@ class TasksViewModel(
                     null
                 }
                 _state.update { cur ->
+                    val speaker = cur.activeChannel?.profile ?: "Hermes"
+                    val keyPrefix = "stream-${cur.selectedTaskId ?: "coord"}"
+                    val streamUpdated = if (event.type != "tool.result") {
+                        applyChannelStreamEvent(
+                            chatState = cur.channelChatState,
+                            messages = cur.channelMessages,
+                            event = event,
+                            speaker = speaker,
+                            profile = cur.activeChannel?.profile,
+                            keyPrefix = keyPrefix,
+                            nowSeconds = nowSec,
+                        )
+                    } else {
+                        ChannelStreamUpdate(cur.channelChatState, cur.channelMessages)
+                    }
                     val nextMsgs = mergeChannelToolUpdate(
-                        messages = cur.channelMessages,
-                        speaker = cur.activeChannel?.profile ?: "Hermes",
+                        messages = streamUpdated.messages,
+                        speaker = speaker,
                         profile = cur.activeChannel?.profile,
-                        keyPrefix = "stream-${cur.selectedTaskId ?: "coord"}",
+                        keyPrefix = keyPrefix,
                         interaction = interaction,
                         generatedImage = generatedImage,
                     )
                     cur.copy(
+                        channelChatState = streamUpdated.chatState,
                         channelTurnRunning = true,
                         channelTurnStatus = if (event.type == "tool.start") toolName else cur.channelTurnStatus,
                         channelMessages = nextMsgs,
@@ -2978,24 +3269,22 @@ class TasksViewModel(
                 val chunk = payload.str("text") ?: return
                 if (chunk.isEmpty()) return
                 lastStreamEventAtMs = nowMs()
-                val botLabel = _state.value.activeChannel?.profile ?: "Hermes"
-                val added = if (event.type == "message.interim") "$chunk\n\n" else chunk
                 _state.update { cur ->
-                    val msgs = cur.channelMessages
-                    val last = msgs.lastOrNull()
-                    val next = if (last != null && !last.fromUser && last.streaming) {
-                        msgs.dropLast(1) + last.copy(text = last.text + added)
-                    } else {
-                        msgs + ChannelChatLine(
-                            key = "stream-${cur.selectedTaskId ?: "coord"}-${msgs.size}",
-                            speaker = botLabel,
-                            text = added,
-                            fromUser = false,
-                            profile = cur.activeChannel?.profile,
-                            streaming = true,
-                        )
-                    }
-                    cur.copy(channelMessages = next, channelTurnRunning = true, channelTurnStatus = null)
+                    val updated = applyChannelStreamEvent(
+                        chatState = cur.channelChatState,
+                        messages = cur.channelMessages,
+                        event = event,
+                        speaker = cur.activeChannel?.profile ?: "Hermes",
+                        profile = cur.activeChannel?.profile,
+                        keyPrefix = "stream-${cur.selectedTaskId ?: "coord"}",
+                        nowSeconds = nowSec,
+                    )
+                    cur.copy(
+                        channelChatState = updated.chatState,
+                        channelMessages = updated.messages,
+                        channelTurnRunning = true,
+                        channelTurnStatus = null,
+                    )
                 }
             }
             "request.cancel" -> {
@@ -3696,57 +3985,190 @@ internal fun parseSessionChatLines(
     allMessages: List<SessionMessage>,
     profile: String?,
     limit: Int = 30,
+    liveSessionId: String? = null,
 ): List<ChannelChatLine> {
     val botLabel = profile ?: "Hermes"
-    val toolResults = allMessages
-        .filter { it.role == "tool" && !it.toolCallId.isNullOrBlank() }
-        .associate { it.toolCallId!! to it.content }
-    return allMessages
-        .filterNot { it.isHidden || it.role == "tool" || it.role == "system" }
+    return historyToMessages(allMessages, liveSessionId = liveSessionId)
         .mapNotNull { msg ->
-            val raw = msg.text.trim()
-            val key = "sess-${msg.id ?: raw.hashCode()}"
-            val isUser = msg.role == "user"
-            val (refs, cleanText) = if (isUser) splitAttachmentRefs(raw, key) else emptyList<ShownAttachment>() to raw
-            val attachments = if (isUser) {
-                List(msg.imageCount) { ShownAttachment("$key-img$it", "Image", AttachmentKind.Image) } + refs
-            } else {
-                emptyList()
-            }
-            val interaction = if (!isUser) {
-                msg.storedToolCalls.asReversed().firstNotNullOfOrNull { call ->
-                    ReplyInteraction.from(call.name, call.arguments, toolResults[call.id])
-                }
-            } else {
-                null
-            }
-            val generatedImages = if (!isUser) {
-                msg.storedToolCalls.mapNotNull { call ->
-                    if (storedToolName(call.name, call.arguments) == IMAGE_GENERATE_TOOL) {
-                        GeneratedImage.from(toolResults[call.id])
-                    } else {
-                        null
-                    }
-                }.distinctBy { it.source }
-            } else {
-                emptyList()
-            }
-            if (cleanText.isEmpty() && attachments.isEmpty() && interaction == null && generatedImages.isEmpty()) {
-                null
-            } else {
-                ChannelChatLine(
-                    key = key,
-                    speaker = if (isUser) null else botLabel,
-                    text = cleanText,
-                    fromUser = isUser,
+            when (msg) {
+                is ChatMessage.User -> ChannelChatLine(
+                    key = msg.key,
+                    speaker = null,
+                    text = msg.text,
+                    fromUser = true,
                     profile = profile,
-                    attachments = attachments,
-                    interaction = interaction,
-                    generatedImages = generatedImages,
+                    attachments = msg.attachments,
+                    timestamp = msg.timestamp,
+                    rowId = msg.rowId,
+                    sentText = msg.sentText,
                 )
+                is ChatMessage.Assistant -> {
+                    val interaction = msg.tools.asReversed().firstNotNullOfOrNull { it.interaction }
+                    val generatedImages = msg.tools.mapNotNull { it.generatedImage }.distinctBy { it.source }
+                    if (msg.text.isEmpty() && msg.reasoning.isEmpty() && msg.tools.isEmpty() && interaction == null && generatedImages.isEmpty()) {
+                        null
+                    } else {
+                        ChannelChatLine(
+                            key = msg.key,
+                            speaker = botLabel,
+                            text = msg.text,
+                            fromUser = false,
+                            profile = profile,
+                            interaction = interaction,
+                            generatedImages = generatedImages,
+                            timestamp = msg.timestamp,
+                            reasoning = msg.reasoning,
+                            tools = msg.tools,
+                        )
+                    }
+                }
+                is ChatMessage.Notice -> ChannelChatLine(
+                    key = msg.key,
+                    speaker = null,
+                    text = msg.text,
+                    fromUser = false,
+                    profile = profile,
+                    notice = true,
+                )
+                is ChatMessage.Event -> ChannelChatLine(
+                    key = msg.key,
+                    speaker = null,
+                    text = "",
+                    fromUser = false,
+                    profile = profile,
+                    timestamp = msg.timestamp,
+                    event = msg.event,
+                )
+                is ChatMessage.Command -> null
             }
         }
         .takeLast(limit)
+}
+
+internal data class ChannelStreamUpdate(
+    val chatState: ChatState,
+    val messages: List<ChannelChatLine>,
+)
+
+internal fun applyChannelStreamEvent(
+    chatState: ChatState,
+    messages: List<ChannelChatLine>,
+    event: GatewayEvent,
+    speaker: String,
+    profile: String?,
+    keyPrefix: String,
+    nowSeconds: Double,
+): ChannelStreamUpdate {
+    val reduced = chatState.reduce(event, now = nowSeconds)
+    val liveReply = reduced.messages.lastOrNull { it is ChatMessage.Assistant && it.streaming } as? ChatMessage.Assistant
+        ?: return ChannelStreamUpdate(reduced, messages)
+    val interaction = liveReply.tools.asReversed().firstNotNullOfOrNull { it.interaction }
+    val generatedImages = liveReply.tools.mapNotNull { it.generatedImage }.distinctBy { it.source }
+    val hasContent = liveReply.text.isNotEmpty() || liveReply.reasoning.isNotEmpty() || liveReply.tools.isNotEmpty() ||
+        interaction != null || generatedImages.isNotEmpty()
+    if (!hasContent) return ChannelStreamUpdate(reduced, messages)
+
+    val last = messages.lastOrNull()
+    val updatedMessages = if (last != null && !last.fromUser && last.streaming) {
+        messages.dropLast(1) + last.copy(
+            text = liveReply.text.ifEmpty { last.text },
+            reasoning = liveReply.reasoning.ifEmpty { last.reasoning },
+            tools = liveReply.tools.ifEmpty { last.tools },
+            interaction = interaction ?: last.interaction,
+            generatedImages = (last.generatedImages + generatedImages).distinctBy { it.source },
+        )
+    } else {
+        messages + ChannelChatLine(
+            key = "$keyPrefix-${messages.size}",
+            speaker = speaker,
+            text = liveReply.text,
+            fromUser = false,
+            profile = profile,
+            streaming = true,
+            interaction = interaction,
+            generatedImages = generatedImages,
+            reasoning = liveReply.reasoning,
+            tools = liveReply.tools,
+        )
+    }
+    return ChannelStreamUpdate(reduced, updatedMessages)
+}
+
+private val STORED_ROW_KEY = Regex("""^row-(\d+)(?:-\d+)?$""")
+
+internal fun storedChannelRowId(key: String): Long? = STORED_ROW_KEY.matchEntire(key)?.groupValues?.get(1)?.toLongOrNull()
+
+internal fun List<ChannelChatLine>.regenerateTargetFor(replyKey: String): ChannelChatLine? {
+    val index = indexOfFirst { it.key == replyKey }
+    if (index < 0) return null
+    val reply = get(index)
+    if (reply.fromUser || reply.notice || reply.event != null || reply.streaming) return null
+    val prompt = subList(0, index).lastOrNull { it.fromUser } ?: return null
+    return prompt.takeIf { it.rowId != null && !it.sentText.isNullOrBlank() }
+}
+
+internal fun List<ChannelChatLine>.discardedAfterLine(promptKey: String): Int {
+    val index = indexOfFirst { it.key == promptKey }
+    if (index < 0) return 0
+    val nextPrompt = (index + 1 until size).firstOrNull { get(it).fromUser } ?: return 0
+    return subList(nextPrompt, size).count { it.fromUser || (!it.notice && it.event == null) }
+}
+
+internal suspend fun branchSessionFromLine(
+    sessionsApi: SessionsApi,
+    gatewayUrl: GatewayUrl,
+    client: JsonRpcClient,
+    sessionId: String,
+    runtimeId: String,
+    profile: String?,
+    lineKey: String,
+    isLastLine: Boolean,
+): Pair<String, String?>? {
+    val keepCount: Int? = if (isLastLine) {
+        null
+    } else {
+        val pageSize = 500
+        val allRows = ArrayList<SessionMessage>()
+        var offset = 0
+        var loaded = true
+        for (page in 0 until 20) {
+            when (val res = sessionsApi.messages(gatewayUrl, sessionId, limit = pageSize, profile = profile, offset = offset)) {
+                is ApiResult.Success -> {
+                    val batch = res.value.messages
+                    if (batch.isEmpty()) break
+                    allRows.addAll(0, batch)
+                    offset += batch.size
+                    if (batch.size < pageSize) break
+                }
+                else -> {
+                    loaded = false
+                    break
+                }
+            }
+        }
+        if (!loaded || allRows.isEmpty()) return null
+        val messages = historyToMessages(allRows, liveSessionId = sessionId)
+        val index = messages.indexOfFirst { it.key == lineKey }
+        if (index < 0) return null
+        val next = messages.drop(index + 1).firstNotNullOfOrNull { message ->
+            storedChannelRowId(((message as? ChatMessage.Event)?.event as? TranscriptEvent.SystemMessages)?.firstKey ?: message.key)
+        }
+        val end = next?.let { id -> allRows.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: allRows.size
+        allRows.take(end).count { (it.role == "user" || it.role == "assistant") && it.text.isNotBlank() }
+    }
+    val params = buildJsonObject {
+        put("session_id", runtimeId)
+        keepCount?.let { put("count", it) }
+    }
+    val result = try {
+        client.request(if (keepCount == null) "session.branch_whole" else "session.branch", params) as? JsonObject
+    } catch (e: RpcException) {
+        if (e.code != JsonRpcClient.METHOD_NOT_FOUND) throw e
+        client.request("session.branch", params) as? JsonObject
+    }
+    val stored = result.str("stored_session_id") ?: return null
+    val title = result.str("title")?.takeIf { it.isNotBlank() }
+    return stored to title
 }
 
 internal fun mergeChannelToolUpdate(

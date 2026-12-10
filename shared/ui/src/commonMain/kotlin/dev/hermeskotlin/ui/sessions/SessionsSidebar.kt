@@ -331,6 +331,8 @@ fun SessionsSidebar(
     profile: String?,
     selectedId: String?,
     visible: Boolean,
+    /** Currently active chat session id even while a center workspace page (Dispatch, Calendar, Inbox) overlays it. */
+    openChatId: String? = selectedId,
     /** Opens a chat, with how far it had been read when it has new messages since (null otherwise). */
     onOpenSession: (session: SessionSummary, readUpTo: Double?) -> Unit,
     /** A new chat, in the project the list shows when one is picked (Home among them); null when none is. */
@@ -1176,7 +1178,9 @@ fun SessionsSidebar(
                             calendarAgent = calendarAgent,
                             attentionFilter = attentionFilter,
                             selectedId = selectedId,
+                            openChatId = openChatId,
                             selectedRunning = selectedRunning,
+                            retainer = viewModel.activeAttentionRetainer,
                             nowSeconds = bots.nowSeconds(),
                             showActiveOverview = showActiveOverview,
                             reorderingThreads = reorderingThreads && attentionFilter == AttentionFilter.All,
@@ -2922,7 +2926,7 @@ internal fun SessionListSwipeRow(
     ) { swipeActions ->
         SessionRow(
             displaySession,
-            selected = actionSession.id == selectedId,
+            selected = selectedId != null && actionSession.isChat(selectedId),
             showSnippet = showSnippets,
             status = statuses[actionSession.id],
             draft = actionSession.id in drafts,

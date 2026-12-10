@@ -343,7 +343,9 @@ class SessionsViewModel(
         if (!shown) return@flatMapLatest emptyFlow()
         combine(_state, waiting, seen, running) { state, waiting, seen, running ->
             (state.sessions + state.searchResults.orEmpty() + state.projectSessions.orEmpty()).mapNotNull { session ->
-                RowStatus(waiting[session.id], seen?.isUnread(session) == true, running[session.id] == true)
+                val sessionWaiting = waiting[session.id] ?: session.lineageIds?.firstNotNullOfOrNull { waiting[it] }
+                val sessionRunning = running[session.id] == true || session.lineageIds?.any { running[it] == true } == true
+                RowStatus(sessionWaiting, seen?.isUnread(session) == true, sessionRunning)
                     .takeIf { it.needsAttention || it.running }?.let { session.id to it }
             }.toMap()
         }
@@ -363,6 +365,9 @@ class SessionsViewModel(
 
     /** Cached recent session & thread slices keyed by profile name, for multi-expand and instant agent switching. */
     val agentBranches: StateFlow<Map<String, AgentBranchState>> = _agentBranches.asStateFlow()
+
+    /** Retains finished running items in Active & Needs You across sidebar filter/search transitions until seen and left. */
+    internal val activeAttentionRetainer = ActiveAttentionRetainer()
 
     private val branchJobs = HashMap<String, Job>()
     private var extraExpandedAgents: Set<String> = emptySet()
@@ -525,6 +530,7 @@ class SessionsViewModel(
             branchJobs.clear()
             extraExpandedAgents = emptySet()
             _agentBranches.value = emptyMap()
+            activeAttentionRetainer.clear()
             viewModelScope.launch {
                 (auth.me(gateway.gatewayUrl) as? ApiResult.Success)?.let { _user.value = it.value }
             }

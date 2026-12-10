@@ -439,8 +439,25 @@ class PushApi(private val connection: GatewayConnection) {
     private suspend fun output(arg: String): String? = output(PLUGIN_COMMAND, arg)
 
     private suspend fun output(command: String, arg: String): String? {
+        val rpc = client()
+        if (rpc.sessionAuthority) {
+            val reply = try {
+                rpc.request(
+                    "plugin.$command.dispatch",
+                    buildJsonObject {
+                        put("arg", arg)
+                    },
+                )
+            } catch (e: RpcException) {
+                // -32601: plugin (or its Hermes 1.0 RPC handler) isn't loaded on this gateway.
+                if (e.code == METHOD_NOT_FOUND) return null
+                throw e
+            }
+            val obj = reply as? JsonObject ?: return null
+            return (obj["output"] as? JsonPrimitive)?.contentOrNull
+        }
         val reply = try {
-            client().request(
+            rpc.request(
                 "command.dispatch",
                 buildJsonObject {
                     put("name", command)
@@ -480,6 +497,7 @@ class PushApi(private val connection: GatewayConnection) {
         /** The oldest plugin that lists, orders and removes phones; older ones work without the list. */
         const val PHONE_LIST_PLUGIN_VERSION = "0.3.1"
         private const val NOT_A_COMMAND = 4018
+        private const val METHOD_NOT_FOUND = -32601
         private const val INSTALL_TIMEOUT_MS = 180_000L
         private const val BRIEF_ERROR_CHARS = 160
 

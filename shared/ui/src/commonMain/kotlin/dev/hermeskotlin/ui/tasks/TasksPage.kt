@@ -322,6 +322,9 @@ internal data class TasksBoardActions(
     val onClearCompletedFilters: () -> Unit = {},
     val onReopenTask: (String) -> Unit = {},
     val onConfirmCloseTask: (String) -> Unit = {},
+    val onRegenerateMessage: (String) -> Unit = {},
+    val onBranchMessage: (String) -> Unit = {},
+    val onStopSubagent: (String) -> Unit = {},
 )
 
 private val DEFAULT_DISPATCH_RAIL_WIDTH = 460.dp
@@ -526,6 +529,9 @@ internal fun TasksPage(
             onClearCompletedFilters = viewModel::clearCompletedFilters,
             onReopenTask = viewModel::reopenTask,
             onConfirmCloseTask = viewModel::confirmCloseTask,
+            onRegenerateMessage = viewModel::regenerateChannelMessage,
+            onBranchMessage = viewModel::branchChannelMessage,
+            onStopSubagent = viewModel::stopChannelSubagent,
         )
     }
 
@@ -710,6 +716,9 @@ internal fun TasksBoardContent(
                     onUpdateProposal = actions.onUpdateProposal,
                     onRestageProposal = actions.onRestageProposal,
                     onDeleteProposal = actions.onDeleteProposal,
+                    onRegenerateMessage = actions.onRegenerateMessage,
+                    onBranchMessage = actions.onBranchMessage,
+                    onStopSubagent = actions.onStopSubagent,
                 )
             } else if (selected != null) {
                 val inspectorProjects = remember(state.projects, state.completedProjects) {
@@ -783,6 +792,9 @@ internal fun TasksBoardContent(
                     onOpenScheduleBlock = { blk -> actions.onOpenScheduleBlock(selected, blk) },
                     onDeleteTimeBlock = actions.onDeleteTimeBlock,
                     onOpenCalendar = actions.onOpenCalendar,
+                    onRegenerateMessage = actions.onRegenerateMessage,
+                    onBranchMessage = actions.onBranchMessage,
+                    onStopSubagent = actions.onStopSubagent,
                 )
             }
         },
@@ -2677,6 +2689,9 @@ private fun CoordinatorInspector(
     onUpdateProposal: (String, UpdateProposalRequest) -> Unit = { _, _ -> },
     onRestageProposal: (String) -> Unit = {},
     onDeleteProposal: (String) -> Unit = {},
+    onRegenerateMessage: (String) -> Unit = {},
+    onBranchMessage: (String) -> Unit = {},
+    onStopSubagent: (String) -> Unit = {},
 ) {
     val steerState = rememberTextFieldState("")
     val quickScroll = rememberScrollState()
@@ -2767,6 +2782,10 @@ private fun CoordinatorInspector(
             onOpenFullscreen = if (activeChannel != null) onOpenFullscreen else null,
             onSelectInteraction = onSendToCoordinator,
             onFillInteraction = { text -> steerState.setTextAndPlaceCursorAtEnd(text) },
+            subagents = channelChatState.subagents,
+            onStopSubagent = onStopSubagent,
+            onRegenerateMessage = onRegenerateMessage,
+            onBranchMessage = onBranchMessage,
             appliedProposalStatuses = appliedProposalStatuses,
             updatedProposals = updatedProposals,
             deletedProposalIds = deletedProposalIds,
@@ -2912,6 +2931,9 @@ private fun TaskDetailInspector(
     onOpenScheduleBlock: (DispatchTimeBlock?) -> Unit = {},
     onDeleteTimeBlock: (String) -> Unit = {},
     onOpenCalendar: (() -> Unit)? = null,
+    onRegenerateMessage: (String) -> Unit = {},
+    onBranchMessage: (String) -> Unit = {},
+    onStopSubagent: (String) -> Unit = {},
 ) {
     val steerState = rememberTextFieldState("")
     LaunchedEffect(task.id) { steerState.clearText() }
@@ -3196,6 +3218,10 @@ private fun TaskDetailInspector(
                 onOpenFullscreen = activeChannel?.let { ch -> { onOpenFullscreen(ch) } },
                 onSelectInteraction = onSendToChannel,
                 onFillInteraction = { text -> steerState.setTextAndPlaceCursorAtEnd(text) },
+                subagents = channelChatState.subagents,
+                onStopSubagent = onStopSubagent,
+                onRegenerateMessage = onRegenerateMessage,
+                onBranchMessage = onBranchMessage,
                 appliedProposalStatuses = appliedProposalStatuses,
                 updatedProposals = updatedProposals,
                 deletedProposalIds = deletedProposalIds,

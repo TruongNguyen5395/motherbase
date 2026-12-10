@@ -455,4 +455,95 @@ class UnifiedAgentSidebarTest {
         assertTrue(headerToDirectGap >= 4.5f, "expected >= 5dp gap below agent header, got $headerToDirectGap")
         assertTrue(directToPinnedGap >= 1.5f, "expected >= 2dp gap between child rows, got $directToPinnedGap")
     }
+
+    @Test
+    fun sliceAgentSessionsKeepsOpenChatAndCompressedLineageWithoutStaleDraftEviction() {
+        val bot = Bot(name = "coder", canonicalSession = BotSession(id = "canon-1"))
+        val sessions = (1..8).map { i ->
+            SessionSummary(
+                id = "rec-$i",
+                title = "Recent $i",
+                lastActive = 900.0 - i,
+                lineageIds = if (i == 8) listOf("rec-8-old") else null,
+            )
+        }
+        // 1. Compressed lineage match keeps rec-8 visible when selectedId holds prior id.
+        val lineageSlice = sliceAgentSessions(
+            bot = bot,
+            threads = emptyList(),
+            allRows = sessions,
+            dispatchSessions = emptyMap(),
+            calendarAgent = null,
+            statuses = emptyMap(),
+            drafts = setOf("rec-5", "rec-6", "rec-7"),
+            selectedId = "rec-8-old",
+            attentionFilter = AttentionFilter.All,
+            recentExpanded = false,
+        )
+        assertTrue(lineageSlice.shownRecent.any { it.id == "rec-8" })
+        // Stale drafts (rec-5..rec-7) must NOT steal top recent slots from rec-1..rec-3.
+        assertEquals(listOf("rec-1", "rec-2", "rec-3", "rec-8"), lineageSlice.shownRecent.map { it.id })
+
+        // 2. While a workspace page (Dispatch/Inbox) overlays the chat (selectedId = null), openChatId keeps working chat visible.
+        val overlaySlice = sliceAgentSessions(
+            bot = bot,
+            threads = emptyList(),
+            allRows = sessions,
+            dispatchSessions = emptyMap(),
+            calendarAgent = null,
+            statuses = emptyMap(),
+            drafts = setOf("rec-5", "rec-6"),
+            selectedId = null,
+            attentionFilter = AttentionFilter.All,
+            recentExpanded = false,
+            openChatId = "rec-7",
+        )
+        assertTrue(overlaySlice.shownRecent.any { it.id == "rec-7" })
+        assertEquals(listOf("rec-1", "rec-2", "rec-3", "rec-7"), overlaySlice.shownRecent.map { it.id })
+    }
+
+    @Test
+    fun activeAttentionRetainerKeepsFinishedTaskUntilViewedAndLeft() {
+        val retainer = ActiveAttentionRetainer()
+        val bot = Bot(name = "coder", displayName = "Coder", canonicalSession = BotSession(id = "c-coder"))
+        val runningTask = ActiveAttentionItem.Dispatch(
+            entry = DispatchSessionEntry("d-run", "t-1", "Build pipeline", profile = "coder"),
+            bot = bot,
+            waiting = null,
+            running = true,
+        )
+
+        // 1. Running while user is on another session.
+        val step1 = retainer.reconcile(listOf(runningTask), viewedSessionId = "other-1")
+        assertEquals(1, step1.size)
+        assertFalse(step1.first().isCompletedItem)
+
+        // 2. Finishes in background: retained as completed & unseen.
+        val step2 = retainer.reconcile(emptyList(), viewedSessionId = "other-1")
+        assertEquals(1, step2.size)
+        assertTrue(step2.first().isCompletedItem)
+        assertEquals("dispatch:d-run", step2.first().key)
+
+        // 3. Switching to yet another session does NOT dismiss unseen item.
+        val step3 = retainer.reconcile(emptyList(), viewedSessionId = "other-2")
+        assertEquals(1, step3.size)
+        assertTrue(step3.first().isCompletedItem)
+
+        // 4. User clicks/opens the finished session: marked seen, stays visible while viewing it.
+        val step4 = retainer.reconcile(emptyList(), viewedSessionId = "d-run")
+        assertEquals(1, step4.size)
+        assertTrue(step4.first().isCompletedItem)
+
+        // 5. User navigates away to another session: now dismissed.
+        val step5 = retainer.reconcile(emptyList(), viewedSessionId = "other-3")
+        assertTrue(step5.isEmpty())
+
+        // 6. Task that finishes while user is already viewing it stays until user leaves.
+        retainer.reconcile(listOf(runningTask), viewedSessionId = "d-run")
+        val step6Done = retainer.reconcile(emptyList(), viewedSessionId = "d-run")
+        assertEquals(1, step6Done.size)
+        assertTrue(step6Done.first().isCompletedItem)
+        val step6Left = retainer.reconcile(emptyList(), viewedSessionId = null)
+        assertTrue(step6Left.isEmpty())
+    }
 }

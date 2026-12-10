@@ -743,6 +743,7 @@ private fun Home(route: Route.Chat, app: AppViewModel, onOpenGateways: () -> Uni
                 profile = chatsProfile,
                 // A page in the chat's place: no chat is showing, so none is marked.
                 selectedId = openSessionId.takeIf { mainPage.content == null },
+                openChatId = openSessionId,
                 visible = sidebar.isOpen,
                 onOpenSession = { session, readUpTo ->
                     val targetProfile = session.profile?.let { owner ->

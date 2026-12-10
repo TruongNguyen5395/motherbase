@@ -52,6 +52,7 @@ class CalendarPageUiTest {
         waitForIdle()
 
         onAllNodesWithText("November 2026")[0].assertIsDisplayed()
+        onNodeWithTag("calendar_right_rail_resize_handle").assertExists()
         onNodeWithText("Work Primary").assertIsDisplayed()
         onNodeWithText("MotherBase").assertIsDisplayed()
         onNodeWithText("Company Offsite").assertIsDisplayed()

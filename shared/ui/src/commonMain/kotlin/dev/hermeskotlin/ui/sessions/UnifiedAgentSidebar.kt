@@ -1,5 +1,15 @@
 package dev.hermeskotlin.ui.sessions
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,12 +54,14 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.Archive
 import com.composables.icons.lucide.Blocks
 import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.ChartColumn
+import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Ellipsis
@@ -99,6 +111,8 @@ import dev.hermeskotlin.designsystem.radiusMedium
 import dev.hermeskotlin.designsystem.radiusSmall
 import dev.hermeskotlin.designsystem.rememberHoverIndication
 import dev.hermeskotlin.designsystem.stroke
+import dev.hermeskotlin.designsystem.success
+import dev.hermeskotlin.designsystem.successSoft
 import dev.hermeskotlin.designsystem.surface
 import dev.hermeskotlin.designsystem.surface2
 import dev.hermeskotlin.designsystem.text
@@ -152,6 +166,10 @@ internal fun orderAgentsForSidebar(bots: List<Bot>, coordinatorProfile: String?)
 /** An active or attention-needed item across any agent or room, surfaced in the top overview strip. */
 internal sealed interface ActiveAttentionItem {
     val key: String
+    val isRunningItem: Boolean get() = false
+    val isCompletedItem: Boolean get() = false
+    fun asCompleted(): ActiveAttentionItem? = null
+    fun matchesViewedSession(sessionId: String?): Boolean = false
 
     data class BotNeedsYou(val item: NeedsYou) : ActiveAttentionItem {
         override val key: String get() = "needs:${item.bot.name}"
@@ -162,15 +180,30 @@ internal sealed interface ActiveAttentionItem {
         val bot: Bot?,
         val waiting: Waiting?,
         val running: Boolean,
+        val completed: Boolean = false,
     ) : ActiveAttentionItem {
         override val key: String get() = "dispatch:${entry.sessionId}"
+        override val isRunningItem: Boolean get() = running && waiting == null && !completed
+        override val isCompletedItem: Boolean get() = completed
+        override fun asCompleted(): ActiveAttentionItem = copy(waiting = null, running = false, completed = true)
+        override fun matchesViewedSession(sessionId: String?): Boolean = sessionId != null && entry.sessionId == sessionId
     }
 
     data class BotWorking(
         val bot: Bot,
         val sessionId: String?,
+        val completed: Boolean = false,
     ) : ActiveAttentionItem {
         override val key: String get() = "working:${bot.name}"
+        override val isRunningItem: Boolean get() = !completed
+        override val isCompletedItem: Boolean get() = completed
+        override fun asCompleted(): ActiveAttentionItem = copy(completed = true)
+        override fun matchesViewedSession(sessionId: String?): Boolean =
+            sessionId != null && (
+                this.sessionId == sessionId ||
+                    bot.canonicalSession?.isChat(sessionId) == true ||
+                    bot.workerSession?.isChat(sessionId) == true
+                )
     }
 
     data class BranchSession(
@@ -179,8 +212,13 @@ internal sealed interface ActiveAttentionItem {
         val session: SessionSummary,
         val waiting: Waiting?,
         val running: Boolean,
+        val completed: Boolean = false,
     ) : ActiveAttentionItem {
         override val key: String get() = "branch:$agentName:${session.id}"
+        override val isRunningItem: Boolean get() = running && waiting == null && !completed
+        override val isCompletedItem: Boolean get() = completed
+        override fun asCompleted(): ActiveAttentionItem = copy(waiting = null, running = false, completed = true)
+        override fun matchesViewedSession(sessionId: String?): Boolean = sessionId != null && session.isChat(sessionId)
     }
 
     data class DesktopRoomNeedsYou(val room: DesktopRoom) : ActiveAttentionItem {
@@ -192,6 +230,69 @@ internal sealed interface ActiveAttentionItem {
         val dispatchEntry: DispatchRoomEntry?,
     ) : ActiveAttentionItem {
         override val key: String get() = "room:${room.roomId}"
+    }
+}
+
+/**
+ * Retains finished running items in the Active & Needs You strip until the user opens the finished
+ * session (`seen`) and subsequently navigates away to another session or workspace page.
+ */
+internal class ActiveAttentionRetainer(private val maxRetained: Int = 20) {
+    private data class RetainedEntry(
+        val item: ActiveAttentionItem,
+        val seen: Boolean,
+    )
+
+    private val trackedRunning = LinkedHashMap<String, ActiveAttentionItem>()
+    private val retained = LinkedHashMap<String, RetainedEntry>()
+
+    fun clear() {
+        trackedRunning.clear()
+        retained.clear()
+    }
+
+    fun reconcile(
+        liveItems: List<ActiveAttentionItem>,
+        viewedSessionId: String?,
+    ): List<ActiveAttentionItem> {
+        val activeKeys = HashSet<String>(liveItems.size)
+        for (item in liveItems) {
+            activeKeys += item.key
+            retained.remove(item.key)
+            if (item.isRunningItem) {
+                trackedRunning[item.key] = item
+            } else {
+                trackedRunning.remove(item.key)
+            }
+        }
+
+        val finishedKeys = trackedRunning.keys.filter { it !in activeKeys }
+        for (key in finishedKeys) {
+            val prev = trackedRunning.remove(key) ?: continue
+            val done = prev.asCompleted() ?: continue
+            retained[key] = RetainedEntry(
+                item = done,
+                seen = done.matchesViewedSession(viewedSessionId),
+            )
+        }
+
+        val toRemove = ArrayList<String>()
+        for ((key, entry) in retained) {
+            if (entry.item.matchesViewedSession(viewedSessionId)) {
+                if (!entry.seen) retained[key] = entry.copy(seen = true)
+            } else if (entry.seen) {
+                toRemove += key
+            }
+        }
+        for (key in toRemove) retained.remove(key)
+
+        while (retained.size > maxRetained) {
+            val oldest = retained.keys.firstOrNull() ?: break
+            retained.remove(oldest)
+        }
+
+        if (retained.isEmpty()) return liveItems
+        return liveItems + retained.values.map { it.item }
     }
 }
 
@@ -268,13 +369,14 @@ internal fun buildActiveAttentionItems(
     // 6. Any other running or waiting session in cached agent branches
     for ((agentName, branch) in agentBranches) {
         for (session in branch.sessions) {
-            if (session.id in seenSessions) continue
-            val w = liveWaiting[session.id]
-            val r = liveRunning[session.id] == true
+            if (session.id in seenSessions || session.lineageIds?.any { it in seenSessions } == true) continue
+            val w = liveWaiting[session.id] ?: session.lineageIds?.firstNotNullOfOrNull { liveWaiting[it] }
+            val r = liveRunning[session.id] == true || session.lineageIds?.any { liveRunning[it] == true } == true
             if (w == null && !r) continue
             val item = ActiveAttentionItem.BranchSession(agentName, botByName[agentName], session, w, r)
             if (w != null) waitingItems += item else runningItems += item
             seenSessions += session.id
+            session.lineageIds?.let { seenSessions.addAll(it) }
         }
     }
 
@@ -313,6 +415,8 @@ internal fun sliceAgentSessions(
     selectedId: String?,
     attentionFilter: AttentionFilter,
     recentExpanded: Boolean,
+    openChatId: String? = selectedId,
+    selectedRunning: Boolean = false,
 ): AgentSessionsSlice {
     val canonicalIds = setOfNotNull(bot.canonicalSession?.id, bot.canonicalSession?.openId)
     val rawSections = threadSections(
@@ -335,7 +439,19 @@ internal fun sliceAgentSessions(
     val shownRecent = if (!canCap) {
         restAll
     } else {
-        val mustKeep = restAll.filter { it.id == selectedId || rowTone(statuses[it.id], it.id in drafts) != RowTone.Idle }
+        // Keep the open/selected chat (including compressed lineage) and live running/waiting/unread chats,
+        // without letting stale drafts steal recent slots from active working sessions.
+        val mustKeep = restAll.filter { s ->
+            val st = statuses[s.id]
+            val isSelected = selectedId != null && s.isChat(selectedId)
+            val isOpen = openChatId != null && s.isChat(openChatId)
+            isSelected ||
+                isOpen ||
+                (isSelected && selectedRunning) ||
+                st?.running == true ||
+                st?.waiting != null ||
+                st?.unread == true
+        }
         val keptIds = mustKeep.mapTo(HashSet()) { it.id }
         val top = restAll.filter { it.id !in keptIds }.take((DEFAULT_AGENT_RECENT_CAP - mustKeep.size).coerceAtLeast(0))
         val visibleIds = keptIds + top.map { it.id }
@@ -393,6 +509,8 @@ internal fun UnifiedAgentSidebar(
     nowSeconds: Double,
     showActiveOverview: Boolean,
     reorderingThreads: Boolean,
+    openChatId: String? = selectedId,
+    retainer: ActiveAttentionRetainer? = null,
     troubles: Map<String, BotTrouble>,
     failingRoutines: Map<String, CronJob>,
     needsYou: List<NeedsYou>,
@@ -441,7 +559,10 @@ internal fun UnifiedAgentSidebar(
     val roomFaces = remember(botsState.all, avatars) { BotFaces(botsState.all, avatars) }
     val desktopRooms = botsState.desktopRooms
 
-    val activeItems = remember(
+    val effectiveLiveRunning = remember(liveRunning, selectedId, selectedRunning) {
+        if (selectedRunning && selectedId != null) liveRunning + (selectedId to true) else liveRunning
+    }
+    val rawActiveItems = remember(
         showActiveOverview,
         botsState.all,
         needsYou,
@@ -451,7 +572,7 @@ internal fun UnifiedAgentSidebar(
         desktopRooms,
         unreadRooms,
         liveWaiting,
-        liveRunning,
+        effectiveLiveRunning,
         agentBranches,
         nowSeconds,
         launchProfile,
@@ -466,10 +587,23 @@ internal fun UnifiedAgentSidebar(
             desktopRooms = desktopRooms,
             unreadRooms = unreadRooms,
             liveWaiting = liveWaiting,
-            liveRunning = liveRunning,
+            liveRunning = effectiveLiveRunning,
             agentBranches = agentBranches,
             nowSeconds = nowSeconds,
             launchProfile = launchProfile,
+        )
+    }
+    val fallbackRetainer = remember { ActiveAttentionRetainer() }
+    val effectiveRetainer = retainer ?: fallbackRetainer
+    val activeItems = remember(showActiveOverview, rawActiveItems, selectedId, effectiveRetainer) {
+        if (!showActiveOverview) emptyList()
+        else effectiveRetainer.reconcile(rawActiveItems, viewedSessionId = selectedId)
+    }
+    val listPlacementSpec = remember {
+        spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+            visibilityThreshold = IntOffset.VisibilityThreshold,
         )
     }
 
@@ -524,13 +658,19 @@ internal fun UnifiedAgentSidebar(
                 selectedId = selectedId,
                 attentionFilter = activeAttentionFilter,
                 recentExpanded = bot.name in recentExpandedAgents,
+                openChatId = openChatId,
+                selectedRunning = selectedRunning,
             )
         } else {
             val branch = agentBranches[bot.name] ?: AgentBranchState()
             branchLoading = branch.loading
             branchError = branch.error
             rowStatuses = branch.sessions.mapNotNull { s ->
-                RowStatus(liveWaiting[s.id], s.unread, liveRunning[s.id] == true)
+                val sessionWaiting = liveWaiting[s.id] ?: s.lineageIds?.firstNotNullOfOrNull { liveWaiting[it] }
+                val sessionRunning = (selectedId != null && s.isChat(selectedId) && selectedRunning) ||
+                    liveRunning[s.id] == true ||
+                    s.lineageIds?.any { liveRunning[it] == true } == true
+                RowStatus(sessionWaiting, s.unread, sessionRunning)
                     .takeIf { it.needsAttention || it.running }?.let { s.id to it }
             }.toMap()
             rowDrafts = emptySet()
@@ -546,11 +686,13 @@ internal fun UnifiedAgentSidebar(
                 selectedId = selectedId,
                 attentionFilter = activeAttentionFilter,
                 recentExpanded = bot.name in recentExpandedAgents,
+                openChatId = openChatId,
+                selectedRunning = selectedRunning,
             )
         }
 
         val chat = bot.canonicalSession
-        val canonicalSelected = selectedId != null && chat != null && (selectedId == chat.id || selectedId == chat.openId)
+        val canonicalSelected = selectedId != null && chat != null && chat.isChat(selectedId)
         val canonicalIds = listOfNotNull(chat?.openId, chat?.id)
         val botUnread = bot.name in botsState.unread
         val directWaiting = heldUpByBot[bot.name] ?: canonicalIds.firstNotNullOfOrNull { liveWaiting[it] }
@@ -575,13 +717,14 @@ internal fun UnifiedAgentSidebar(
         }
 
         val hasSelectedChild = canonicalSelected || (selectedId != null && slice.sections.let { sec ->
-            sec.threads.any { it.session.id == selectedId || it.thread.sessionId == selectedId } ||
-                sec.dispatch.any { it.session.id == selectedId } ||
-                sec.calendar?.id == selectedId ||
-                sec.others.any { it.id == selectedId }
+            sec.threads.any { it.session.isChat(selectedId) || it.thread.sessionId == selectedId } ||
+                sec.dispatch.any { it.session.isChat(selectedId) } ||
+                sec.calendar?.isChat(selectedId) == true ||
+                sec.others.any { it.isChat(selectedId) }
         })
 
         item(key = "agent:${bot.name}") {
+            Box(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
             AgentHeaderRow(
                 bot = bot,
                 picture = avatars[bot.name]?.takeIf { dev.hermeskotlin.core.bots.showsPicture(bot, it) },
@@ -611,13 +754,14 @@ internal fun UnifiedAgentSidebar(
                 onStartOver = { startOverTarget = bot },
                 onDelete = { deleteTarget = bot },
             )
+            }
         }
 
         if (!isExpanded) return@agentBlock
 
         if (activeAttentionFilter != AttentionFilter.All) {
             item(key = "agent:${bot.name}:active-filter") {
-                AgentIndentBox {
+                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                     ActiveFilterBanner(
                         filter = activeAttentionFilter,
                         onClear = { applyFilter(AttentionFilter.All) },
@@ -633,7 +777,7 @@ internal fun UnifiedAgentSidebar(
         }
         if (showDirectChat) {
             item(key = "agent:${bot.name}:direct", contentType = SessionRowType) {
-                AgentIndentBox {
+                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                     DirectBotChatRow(
                         bot = bot,
                         selected = canonicalSelected,
@@ -693,10 +837,10 @@ internal fun UnifiedAgentSidebar(
                     key = { "agent:${bot.name}:thread:${it.thread.id}" },
                     contentType = { SessionRowType },
                 ) { row ->
-                    AgentIndentBox {
+                    AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                         SessionRow(
                             row.session.copy(title = row.thread.name),
-                            selected = row.session.id == selectedId || row.thread.sessionId == selectedId,
+                            selected = selectedId != null && (row.session.isChat(selectedId) || row.thread.sessionId == selectedId),
                             showSnippet = false,
                             status = rowStatuses[row.session.id],
                             draft = row.session.id in rowDrafts,
@@ -718,7 +862,7 @@ internal fun UnifiedAgentSidebar(
                 key = { "agent:${bot.name}:pinned:${it.id}" },
                 contentType = { SessionRowType },
             ) { s ->
-                AgentIndentBox {
+                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                     SessionListSwipeRow(
                         displaySession = s,
                         actionSession = s,
@@ -745,7 +889,7 @@ internal fun UnifiedAgentSidebar(
         val hasAnchors = showDirectChat || slice.shownThreads.isNotEmpty() || slice.pinned.isNotEmpty()
         if (hasAnchors && slice.shownRecent.isNotEmpty()) {
             item(key = "agent:${bot.name}:divider") {
-                AgentIndentBox {
+                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -764,7 +908,7 @@ internal fun UnifiedAgentSidebar(
                 key = { "agent:${bot.name}:recent:${it.id}" },
                 contentType = { SessionRowType },
             ) { s ->
-                AgentIndentBox {
+                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                     SessionListSwipeRow(
                         displaySession = s,
                         actionSession = s,
@@ -832,40 +976,52 @@ internal fun UnifiedAgentSidebar(
         ) {
             item(key = "top") { top() }
 
-            if (activeItems.isNotEmpty()) {
-                item(key = "active-overview-label", contentType = SectionLabelType) {
+            item(key = "active-overview-label", contentType = SectionLabelType) {
+                AnimatedVisibility(
+                    visible = activeItems.isNotEmpty(),
+                    enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(240)) + fadeIn(tween(200)),
+                    exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(220)) + fadeOut(tween(160)),
+                ) {
                     SectionHeader(stringResource(Res.string.sessions_active_overview), top = 4.dp)
                 }
-                items(activeItems, key = { "active:${it.key}" }) { item ->
-                    ActiveAttentionRow(
-                        item = item,
-                        avatars = avatars,
-                        roomFaces = roomFaces,
-                        onClick = {
-                            when (item) {
-                                is ActiveAttentionItem.BotNeedsYou -> {
-                                    if (item.item is NeedsYou.Routine) botActions.openRoutineJob(item.item.bot, item.item.job)
-                                    else botActions.open(item.item.bot)
-                                }
-                                is ActiveAttentionItem.Dispatch -> onOpenActiveDispatch(item.entry)
-                                is ActiveAttentionItem.BotWorking -> botActions.open(item.bot)
-                                is ActiveAttentionItem.BranchSession -> onOpenActiveBranchSession(item.agentName, item.session)
-                                is ActiveAttentionItem.DesktopRoomNeedsYou -> onOpenDesktopRoom(item.room)
-                                is ActiveAttentionItem.RoomAttention -> onOpenRoom(item.room)
+            }
+            items(activeItems, key = { "active:${it.key}" }) { item ->
+                ActiveAttentionRow(
+                    item = item,
+                    avatars = avatars,
+                    roomFaces = roomFaces,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(220),
+                        placementSpec = listPlacementSpec,
+                        fadeOutSpec = tween(180),
+                    ),
+                    onClick = {
+                        when (item) {
+                            is ActiveAttentionItem.BotNeedsYou -> {
+                                if (item.item is NeedsYou.Routine) botActions.openRoutineJob(item.item.bot, item.item.job)
+                                else botActions.open(item.item.bot)
                             }
-                        },
-                    )
-                }
+                            is ActiveAttentionItem.Dispatch -> onOpenActiveDispatch(item.entry)
+                            is ActiveAttentionItem.BotWorking -> botActions.open(item.bot)
+                            is ActiveAttentionItem.BranchSession -> onOpenActiveBranchSession(item.agentName, item.session)
+                            is ActiveAttentionItem.DesktopRoomNeedsYou -> onOpenDesktopRoom(item.room)
+                            is ActiveAttentionItem.RoomAttention -> onOpenRoom(item.room)
+                        }
+                    },
+                )
             }
 
             item(key = "agents-label", contentType = SectionLabelType) {
-                SectionHeader(stringResource(Res.string.sessions_agents_section), top = if (activeItems.isEmpty()) 0.dp else 6.dp) {
-                    IconButton(
-                        Lucide.Plus,
-                        contentDescription = stringResource(Res.string.bots_new_bot),
-                        onClick = botActions::create,
-                        tint = Theme[colors][textTertiary],
-                    )
+                val agentsTop by animateDpAsState(if (activeItems.isEmpty()) 0.dp else 6.dp, animationSpec = tween(220))
+                Box(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                    SectionHeader(stringResource(Res.string.sessions_agents_section), top = agentsTop) {
+                        IconButton(
+                            Lucide.Plus,
+                            contentDescription = stringResource(Res.string.bots_new_bot),
+                            onClick = botActions::create,
+                            tint = Theme[colors][textTertiary],
+                        )
+                    }
                 }
             }
 
@@ -972,9 +1128,12 @@ internal fun UnifiedAgentSidebar(
 }
 
 @Composable
-private fun AgentIndentBox(content: @Composable () -> Unit) {
+private fun AgentIndentBox(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     val rowGap = if (isDesktop) 1.dp else 2.dp
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 12.dp)) {
+    Row(modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 12.dp)) {
         Box(
             Modifier
                 .width(1.dp)
@@ -1360,8 +1519,10 @@ private fun ActiveAttentionRow(
     avatars: Map<String, ByteArray>,
     roomFaces: BotFaces,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(Theme[radii][radiusMedium])
+    val isCompleted = item.isCompletedItem
     val isAttention = when (item) {
         is ActiveAttentionItem.BotNeedsYou -> true
         is ActiveAttentionItem.Dispatch -> item.waiting != null
@@ -1369,8 +1530,16 @@ private fun ActiveAttentionRow(
         is ActiveAttentionItem.DesktopRoomNeedsYou -> true
         is ActiveAttentionItem.BotWorking, is ActiveAttentionItem.RoomAttention -> false
     }
-    val rowBg = if (isAttention) Theme[colors][warningSoft] else Theme[colors][surface]
-    val rowBorder = if (isAttention) Theme[colors][warning].copy(alpha = 0.35f) else Theme[colors][stroke]
+    val rowBg = when {
+        isAttention -> Theme[colors][warningSoft]
+        isCompleted -> Theme[colors][successSoft]
+        else -> Theme[colors][surface]
+    }
+    val rowBorder = when {
+        isAttention -> Theme[colors][warning].copy(alpha = 0.35f)
+        isCompleted -> Theme[colors][success].copy(alpha = 0.35f)
+        else -> Theme[colors][stroke]
+    }
 
     val title: String
     val subtitle: String
@@ -1387,7 +1556,11 @@ private fun ActiveAttentionRow(
         is ActiveAttentionItem.Dispatch -> {
             bot = item.bot
             title = item.entry.taskTitle.ifBlank { item.entry.sessionId }
-            subtitle = item.waiting?.label ?: stringResource(Res.string.sessions_status_running)
+            subtitle = when {
+                item.waiting != null -> item.waiting.label
+                item.completed -> stringResource(Res.string.tasks_status_done)
+                else -> stringResource(Res.string.sessions_status_running)
+            }
             ownerBadge = item.bot?.label ?: item.entry.profile
         }
         is ActiveAttentionItem.BotWorking -> {
@@ -1395,13 +1568,17 @@ private fun ActiveAttentionRow(
             title = item.bot.workerSession?.title?.takeIf { it.isNotBlank() }
                 ?: item.bot.canonicalSession?.title?.takeIf { it.isNotBlank() }
                 ?: item.bot.label
-            subtitle = stringResource(Res.string.bots_working)
+            subtitle = if (item.completed) stringResource(Res.string.tasks_status_done) else stringResource(Res.string.bots_working)
             ownerBadge = item.bot.label
         }
         is ActiveAttentionItem.BranchSession -> {
             bot = item.bot
             title = item.session.displayTitle
-            subtitle = item.waiting?.label ?: stringResource(Res.string.sessions_status_running)
+            subtitle = when {
+                item.waiting != null -> item.waiting.label
+                item.completed -> stringResource(Res.string.tasks_status_done)
+                else -> stringResource(Res.string.sessions_status_running)
+            }
             ownerBadge = item.bot?.label ?: item.agentName
         }
         is ActiveAttentionItem.DesktopRoomNeedsYou -> {
@@ -1419,7 +1596,7 @@ private fun ActiveAttentionRow(
     }
 
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .testTag("active_item_${item.key}")
             .padding(vertical = 2.dp)
@@ -1463,13 +1640,26 @@ private fun ActiveAttentionRow(
             Text(
                 subtitle,
                 style = Theme[typography][caption].copy(fontSize = 11.5.sp),
-                color = if (isAttention) Theme[colors][warning] else Theme[colors][accentText],
+                color = when {
+                    isAttention -> Theme[colors][warning]
+                    isCompleted -> Theme[colors][success]
+                    else -> Theme[colors][accentText]
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (!isAttention && item !is ActiveAttentionItem.RoomAttention) {
-            Spinner(Modifier.size(12.dp), color = Theme[colors][accentText])
+        when {
+            isCompleted -> UnstyledIcon(
+                Lucide.Check,
+                contentDescription = null,
+                tint = Theme[colors][success],
+                modifier = Modifier.size(13.dp),
+            )
+            !isAttention && item !is ActiveAttentionItem.RoomAttention -> Spinner(
+                Modifier.size(12.dp),
+                color = Theme[colors][accentText],
+            )
         }
     }
 }

@@ -21,7 +21,20 @@ internal const val STANDALONE_WORKSTREAM_KEY = "__standalone__"
 
 enum class TasksBoardViewMode { PROJECTS, MATRIX, COMPLETED }
 
-enum class TaskFocusGrouping { WORKSTREAM, STATUS, MATRIX }
+enum class TaskFocusGrouping(val wireKey: String) {
+    WORKSTREAM("workstream"),
+    STATUS("status"),
+    MATRIX("matrix"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): TaskFocusGrouping = when (raw?.trim()?.lowercase()) {
+            "status" -> STATUS
+            "matrix" -> MATRIX
+            else -> WORKSTREAM
+        }
+    }
+}
 
 /** Unread and blocking-input attention signals for task indicators. */
 enum class TaskReplyBadge(val rank: Int) {

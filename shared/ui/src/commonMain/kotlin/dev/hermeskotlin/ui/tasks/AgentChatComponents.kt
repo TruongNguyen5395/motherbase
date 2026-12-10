@@ -1,8 +1,12 @@
 package dev.hermeskotlin.ui.tasks
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
@@ -27,11 +32,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.onFocusChanged
@@ -49,6 +57,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ExternalLink
+import com.composables.icons.lucide.GitBranch
+import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageSquare
 import com.composables.icons.lucide.RefreshCw
@@ -60,7 +70,10 @@ import dev.hermeskotlin.core.bots.Bot
 import dev.hermeskotlin.core.calendar.ScheduleProposal
 import dev.hermeskotlin.core.calendar.UpdateProposalRequest
 import dev.hermeskotlin.core.chat.ChatState
+import dev.hermeskotlin.core.chat.INTERACTIVE_REPLY_TOOLS
+import dev.hermeskotlin.core.chat.MESSAGE_AGENT_TOOL
 import dev.hermeskotlin.core.chat.OutgoingAttachment
+import dev.hermeskotlin.core.chat.Subagent
 import dev.hermeskotlin.core.chat.asMedia
 import dev.hermeskotlin.core.chat.extractReplyMedia
 import dev.hermeskotlin.core.chat.linkFileUris
@@ -74,6 +87,10 @@ import dev.hermeskotlin.designsystem.body
 import dev.hermeskotlin.designsystem.bodySmall
 import dev.hermeskotlin.designsystem.caption
 import dev.hermeskotlin.designsystem.colors
+import dev.hermeskotlin.designsystem.components.Button
+import dev.hermeskotlin.designsystem.components.ButtonVariant
+import dev.hermeskotlin.designsystem.components.CopyButton
+import dev.hermeskotlin.designsystem.components.Dialog
 import dev.hermeskotlin.designsystem.components.IconButton
 import dev.hermeskotlin.designsystem.components.LocalFileLinks
 import dev.hermeskotlin.designsystem.components.MarkdownText
@@ -102,31 +119,44 @@ import dev.hermeskotlin.designsystem.textTertiary
 import dev.hermeskotlin.designsystem.typography
 import dev.hermeskotlin.designsystem.userBubble
 import dev.hermeskotlin.designsystem.warning
+import dev.hermeskotlin.ui.CopyableOnDesktop
+import dev.hermeskotlin.ui.LocalAppSettings
 import dev.hermeskotlin.ui.bots.BotAvatar
+import dev.hermeskotlin.ui.bots.BotFaces
+import dev.hermeskotlin.ui.bots.LocalBotFaces
 import dev.hermeskotlin.ui.chat.AttachButton
 import dev.hermeskotlin.ui.chat.AttachmentPicker
 import dev.hermeskotlin.ui.chat.ComposerKey
 import dev.hermeskotlin.ui.chat.ComposerTextInput
 import dev.hermeskotlin.ui.chat.ComposerTray
+import dev.hermeskotlin.ui.chat.DelegationCard
 import dev.hermeskotlin.ui.chat.DictationButton
 import dev.hermeskotlin.ui.chat.DockShadow
 import dev.hermeskotlin.ui.chat.FileProblem
+import dev.hermeskotlin.ui.chat.LiveSteps
 import dev.hermeskotlin.ui.chat.LocalMediaLoader
 import dev.hermeskotlin.ui.chat.LocalMediaStreamer
 import dev.hermeskotlin.ui.chat.LocalModelPillBounds
 import dev.hermeskotlin.ui.chat.LocalOpenImage
+import dev.hermeskotlin.ui.chat.LocalSubagents
 import dev.hermeskotlin.ui.chat.LocalWidgetFiles
 import dev.hermeskotlin.ui.chat.MediaByteSink
 import dev.hermeskotlin.ui.chat.MediaProgress
+import dev.hermeskotlin.ui.chat.MessageTimeLabel
+import dev.hermeskotlin.ui.chat.MessagedLine
 import dev.hermeskotlin.ui.chat.ModelPickerState
 import dev.hermeskotlin.ui.chat.ModelPill
 import dev.hermeskotlin.ui.chat.ModelSelection
+import dev.hermeskotlin.ui.chat.Reasoning
 import dev.hermeskotlin.ui.chat.ReplyInteractionCard
 import dev.hermeskotlin.ui.chat.ReplyMediaList
 import dev.hermeskotlin.ui.chat.SendButton
 import dev.hermeskotlin.ui.chat.SendIcon
 import dev.hermeskotlin.ui.chat.SentAttachments
 import dev.hermeskotlin.ui.chat.Snug
+import dev.hermeskotlin.ui.chat.SubagentContext
+import dev.hermeskotlin.ui.chat.Tools
+import dev.hermeskotlin.ui.chat.TranscriptEventRow
 import dev.hermeskotlin.ui.chat.ViewerImage
 import dev.hermeskotlin.ui.chat.bubbleGlow
 import dev.hermeskotlin.ui.chat.composerKey
@@ -139,15 +169,24 @@ import dev.hermeskotlin.ui.imeVisible
 import dev.hermeskotlin.ui.isDesktop
 import dev.hermeskotlin.ui.pet.PetAvatar
 import dev.hermeskotlin.ui.resources.Res
+import dev.hermeskotlin.ui.resources.chat_branch
+import dev.hermeskotlin.ui.resources.chat_branch_here
+import dev.hermeskotlin.ui.resources.chat_change_branch_message
+import dev.hermeskotlin.ui.resources.chat_change_branch_title
 import dev.hermeskotlin.ui.resources.chat_change_model
+import dev.hermeskotlin.ui.resources.chat_change_regenerate_message
+import dev.hermeskotlin.ui.resources.chat_change_regenerate_title
 import dev.hermeskotlin.ui.resources.chat_model_title
+import dev.hermeskotlin.ui.resources.chat_regenerate
 import dev.hermeskotlin.ui.resources.chat_thinking
+import dev.hermeskotlin.ui.resources.common_cancel
 import dev.hermeskotlin.ui.resources.tasks_chat_empty
 import dev.hermeskotlin.ui.resources.tasks_chat_log
 import dev.hermeskotlin.ui.resources.tasks_no_channel
 import dev.hermeskotlin.ui.resources.tasks_open_fullscreen
 import dev.hermeskotlin.ui.resources.tasks_quick_steer_hint
 import dev.hermeskotlin.ui.voice.DictationState
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 
 /** Floating circular bot/pet launcher button used by Dispatch Coordinator and Calendar Agent. */
@@ -226,6 +265,8 @@ internal fun AgentFloatingTrigger(
     }
 }
 
+private enum class ChannelMessageAction { Branch, Regenerate }
+
 @Composable
 internal fun TaskChannelLog(
     activeChannel: TaskChannel?,
@@ -245,6 +286,10 @@ internal fun TaskChannelLog(
     onOpenFullscreen: (() -> Unit)?,
     onSelectInteraction: ((String) -> Unit)? = null,
     onFillInteraction: ((String) -> Unit)? = null,
+    subagents: List<Subagent> = emptyList(),
+    onStopSubagent: (String) -> Unit = {},
+    onRegenerateMessage: ((String) -> Unit)? = null,
+    onBranchMessage: ((String) -> Unit)? = null,
     appliedProposalStatuses: Map<String, String> = emptyMap(),
     updatedProposals: Map<String, ScheduleProposal> = emptyMap(),
     deletedProposalIds: Set<String> = emptySet(),
@@ -258,9 +303,15 @@ internal fun TaskChannelLog(
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
-    val lastTextLen = messages.lastOrNull()?.text?.length ?: 0
-    val lastGeneratedCount = messages.lastOrNull()?.generatedImages?.size ?: 0
+    val lastLine = messages.lastOrNull()
+    val lastTextLen = lastLine?.text?.length ?: 0
+    val lastReasoningLen = lastLine?.reasoning?.length ?: 0
+    val lastToolsCount = lastLine?.tools?.size ?: 0
+    val lastGeneratedCount = lastLine?.generatedImages?.size ?: 0
     val botByName = remember(bots) { bots.associateBy { it.name } }
+    val botFaces = remember(bots, botAvatars) { BotFaces(bots, botAvatars) }
+    val subagentContext = remember(subagents, onStopSubagent) { SubagentContext(subagents, onStopSubagent) }
+    val settings = LocalAppSettings.current
     val mediaHandler = LocalChannelMediaHandler.current
     val gatewayUrl = LocalChannelGateway.current
     val unservable = remember(messages) {
@@ -270,11 +321,37 @@ internal fun TaskChannelLog(
             .filter { it.echoes.isNotEmpty() }
             .toList()
     }
-    LaunchedEffect(activeChannel?.id, messages.size, lastTextLen, lastGeneratedCount, turnRunning) {
+    val lastAssistantKey = remember(messages) {
+        messages.lastOrNull { !it.fromUser && !it.notice && it.event == null && !it.streaming }?.key
+    }
+    val lastUserKey = remember(messages) {
+        messages.lastOrNull { it.fromUser }?.key
+    }
+    val sessionMutationsAllowed = activeChannel != null && !activeChannel.isRoom && !turnRunning
+    var pendingAction by remember(activeChannel?.id) { mutableStateOf<Pair<ChannelMessageAction, String>?>(null) }
+    var shownAction by remember { mutableStateOf<Pair<ChannelMessageAction, String>?>(null) }
+    var actionDiscarded by remember { mutableIntStateOf(0) }
+    if (pendingAction != null) {
+        shownAction = pendingAction
+        val (act, key) = pendingAction!!
+        actionDiscarded = if (act == ChannelMessageAction.Regenerate) {
+            messages.regenerateTargetFor(key)?.let { messages.discardedAfterLine(it.key) } ?: 0
+        } else {
+            0
+        }
+    }
+    LaunchedEffect(sessionMutationsAllowed) {
+        if (!sessionMutationsAllowed) pendingAction = null
+    }
+
+    LaunchedEffect(activeChannel?.id, messages.size, lastTextLen, lastReasoningLen, lastToolsCount, lastGeneratedCount, turnRunning) {
         if (messages.isNotEmpty() || turnRunning) {
             scrollState.animateScrollTo(scrollState.maxValue)
         }
     }
+
+    val regenerateLabel = stringResource(Res.string.chat_regenerate)
+    val branchLabel = stringResource(Res.string.chat_branch_here)
 
     Column(modifier) {
         if (showHeader) {
@@ -318,189 +395,340 @@ internal fun TaskChannelLog(
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .scrollbar(scrollState)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            CompositionLocalProvider(
+                LocalSubagents provides subagentContext,
+                LocalBotFaces provides botFaces,
             ) {
-                when {
-                    activeChannel == null && emptyText == null && messages.isEmpty() && !turnRunning -> {
-                        val hintShape = RoundedCornerShape(Theme[radii][radiusLarge])
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(hintShape)
-                                .background(Theme[colors][surface])
-                                .border(1.dp, Theme[colors][stroke], hintShape)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            UnstyledIcon(Lucide.MessageSquare, contentDescription = null, tint = Theme[colors][accentText], modifier = Modifier.size(15.dp))
-                            Text(
-                                stringResource(Res.string.tasks_no_channel),
-                                style = Theme[typography][bodySmall],
-                                color = Theme[colors][textSecondary],
-                            )
-                        }
-                    }
-                    loading && messages.isEmpty() && !turnRunning -> Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Spinner(Modifier.size(14.dp))
-                        Text(stringResource(Res.string.tasks_chat_log), style = Theme[typography][bodySmall], color = Theme[colors][textTertiary])
-                    }
-                    error != null && messages.isEmpty() && !turnRunning -> {
-                        val errShape = RoundedCornerShape(Theme[radii][radiusLarge])
-                        Text(
-                            error,
-                            style = Theme[typography][bodySmall],
-                            color = Theme[colors][danger],
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(errShape)
-                                .background(Theme[colors][surface])
-                                .border(1.dp, Theme[colors][danger], errShape)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        )
-                    }
-                    messages.isEmpty() && !turnRunning -> Text(
-                        emptyText ?: stringResource(Res.string.tasks_chat_empty),
-                        style = Theme[typography][bodySmall],
-                        color = Theme[colors][textTertiary],
-                    )
-                    else -> Unit
-                }
-
-                messages.forEach { line ->
-                    if (line.fromUser) {
-                        val bubbleShape = userBubbleShape()
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (line.attachments.isNotEmpty()) {
-                                Box(Modifier.fillMaxWidth(0.86f).wrapContentWidth(Alignment.End)) {
-                                    ProvideLineMediaLocals(mediaHandler, gatewayUrl, activeChannel, line.profile) {
-                                        SentAttachments(line.attachments)
-                                    }
-                                }
-                            }
-                            if (line.text.isNotBlank()) {
-                                Box(Modifier.fillMaxWidth(0.86f).wrapContentWidth(Alignment.End)) {
-                                    Text(
-                                        line.text,
-                                        style = Theme[typography][bodySmall],
-                                        color = Theme[colors][onUserBubble],
-                                        modifier = Modifier
-                                            .glow(bubbleShape, bubbleGlow(Theme[colors][userBubble]))
-                                            .clip(bubbleShape)
-                                            .background(Theme[colors][userBubble], bubbleShape)
-                                            .padding(horizontal = 13.dp, vertical = 8.dp),
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        val speakerName = line.speaker?.trim()?.takeIf { it.isNotEmpty() }
-                        val speakerBot = speakerName?.let { name ->
-                            botByName[name] ?: Bot(name = name, isDefault = name.equals(Bot.DEFAULT, ignoreCase = true))
-                        }
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (speakerBot != null) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (petSprite != null &&
-                                        (coordinatorBotName == null || speakerBot.name.equals(coordinatorBotName, ignoreCase = true))
-                                    ) {
-                                        PetAvatar(
-                                            sprite = petSprite,
-                                            state = petState,
-                                            size = 20.dp,
-                                        )
-                                    } else {
-                                        BotAvatar(
-                                            bot = speakerBot,
-                                            picture = botAvatars[speakerBot.name],
-                                            size = 20.dp,
-                                        )
-                                    }
-                                    Text(
-                                        "@${speakerBot.name}",
-                                        style = Theme[typography][caption].copy(fontWeight = FontWeight.SemiBold),
-                                        color = Theme[colors][accentText],
-                                    )
-                                }
-                            }
-                            val (text, media) = remember(line.text, line.generatedImages, unservable) {
-                                extractReplyMedia(line.text, line.generatedImages + unservable)
-                            }
-                            ProvideLineMediaLocals(mediaHandler, gatewayUrl, activeChannel, line.profile) {
-                                if (line.generatedImages.isNotEmpty()) {
-                                    ReplyMediaList(remember(line.generatedImages) { line.generatedImages.map { it.asMedia() } })
-                                }
-                                if (text.isNotBlank()) {
-                                    MarkdownText(
-                                        text = remember(text) { linkFileUris(text) },
-                                        streaming = line.streaming,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                if (media.isNotEmpty()) {
-                                    ReplyMediaList(media)
-                                }
-                            }
-                            val interaction = line.interaction
-                            if (interaction != null) {
-                                ReplyInteractionCard(
-                                    replyKey = line.key,
-                                    interaction = interaction,
-                                    sendEnabled = !turnRunning,
-                                    onSend = { text -> onSelectInteraction?.invoke(text) },
-                                    onFill = { text -> onFillInteraction?.invoke(text) },
-                                    onApplyProposal = onApplyProposal,
-                                    onDiscardProposal = onDiscardProposal,
-                                    onRevertProposal = onRevertProposal,
-                                    onUpdateProposal = onUpdateProposal,
-                                    onRestageProposal = onRestageProposal,
-                                    onDeleteProposal = onDeleteProposal,
-                                    appliedProposalStatuses = appliedProposalStatuses,
-                                    updatedProposals = updatedProposals,
-                                    deletedProposalIds = deletedProposalIds,
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .scrollbar(scrollState)
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when {
+                        activeChannel == null && emptyText == null && messages.isEmpty() && !turnRunning -> {
+                            val hintShape = RoundedCornerShape(Theme[radii][radiusLarge])
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(hintShape)
+                                    .background(Theme[colors][surface])
+                                    .border(1.dp, Theme[colors][stroke], hintShape)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                UnstyledIcon(Lucide.MessageSquare, contentDescription = null, tint = Theme[colors][accentText], modifier = Modifier.size(15.dp))
+                                Text(
+                                    stringResource(Res.string.tasks_no_channel),
+                                    style = Theme[typography][bodySmall],
+                                    color = Theme[colors][textSecondary],
                                 )
                             }
                         }
-                    }
-                }
-
-                if (turnRunning) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Spinner(Modifier.size(14.dp))
-                        Text(
-                            turnStatus ?: stringResource(Res.string.chat_thinking),
+                        loading && messages.isEmpty() && !turnRunning -> Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Spinner(Modifier.size(14.dp))
+                            Text(stringResource(Res.string.tasks_chat_log), style = Theme[typography][bodySmall], color = Theme[colors][textTertiary])
+                        }
+                        error != null && messages.isEmpty() && !turnRunning -> {
+                            val errShape = RoundedCornerShape(Theme[radii][radiusLarge])
+                            Text(
+                                error,
+                                style = Theme[typography][bodySmall],
+                                color = Theme[colors][danger],
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(errShape)
+                                    .background(Theme[colors][surface])
+                                    .border(1.dp, Theme[colors][danger], errShape)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                        messages.isEmpty() && !turnRunning -> Text(
+                            emptyText ?: stringResource(Res.string.tasks_chat_empty),
                             style = Theme[typography][bodySmall],
-                            color = Theme[colors][accentText],
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            color = Theme[colors][textTertiary],
                         )
+                        else -> Unit
                     }
-                }
 
-                Spacer(Modifier.height(10.dp))
+                    messages.forEach { line ->
+                        key(line.key) {
+                            when {
+                                line.notice -> {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        UnstyledIcon(
+                                            Lucide.Info,
+                                            contentDescription = null,
+                                            tint = Theme[colors][textTertiary],
+                                            modifier = Modifier.padding(top = 2.dp).size(13.dp),
+                                        )
+                                        CopyableOnDesktop {
+                                            Text(
+                                                line.text,
+                                                style = Theme[typography][caption],
+                                                color = Theme[colors][textTertiary],
+                                            )
+                                        }
+                                    }
+                                }
+                                line.event != null -> {
+                                    TranscriptEventRow(line.event)
+                                }
+                                line.fromUser -> {
+                                    val bubbleShape = userBubbleShape()
+                                    val hover = remember { MutableInteractionSource() }
+                                    val hovered by hover.collectIsHoveredAsState()
+                                    var keysInside by remember { mutableStateOf(false) }
+                                    val canBranchLine = sessionMutationsAllowed &&
+                                        onBranchMessage != null &&
+                                        storedChannelRowId(line.key) != null
+                                    val hasActions = line.text.isNotBlank() || canBranchLine
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .then(if (isDesktop) Modifier.hoverable(hover) else Modifier),
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (line.attachments.isNotEmpty()) {
+                                            Box(Modifier.fillMaxWidth(0.86f).wrapContentWidth(Alignment.End)) {
+                                                ProvideLineMediaLocals(mediaHandler, gatewayUrl, activeChannel, line.profile) {
+                                                    SentAttachments(line.attachments)
+                                                }
+                                            }
+                                        }
+                                        if (line.text.isNotBlank()) {
+                                            Box(Modifier.fillMaxWidth(0.86f).wrapContentWidth(Alignment.End)) {
+                                                Text(
+                                                    line.text,
+                                                    style = Theme[typography][bodySmall],
+                                                    color = Theme[colors][onUserBubble],
+                                                    modifier = Modifier
+                                                        .glow(bubbleShape, bubbleGlow(Theme[colors][userBubble]))
+                                                        .clip(bubbleShape)
+                                                        .background(Theme[colors][userBubble], bubbleShape)
+                                                        .padding(horizontal = 13.dp, vertical = 8.dp),
+                                                )
+                                            }
+                                        }
+                                        if (hasActions || line.timestamp != null) {
+                                            val showActions = !isDesktop || hovered || keysInside || line.key == lastUserKey
+                                            val actionsAlpha by animateFloatAsState(if (showActions) 1f else 0f, label = "channel prompt actions")
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (hasActions) {
+                                                    Row(
+                                                        Modifier.alpha(actionsAlpha).onFocusChanged { keysInside = it.hasFocus },
+                                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        if (line.text.isNotBlank()) {
+                                                            CopyButton(line.text, Modifier.requiredSize(28.dp))
+                                                        }
+                                                        if (canBranchLine) {
+                                                            IconButton(
+                                                                Lucide.GitBranch,
+                                                                contentDescription = branchLabel,
+                                                                onClick = { pendingAction = ChannelMessageAction.Branch to line.key },
+                                                                modifier = Modifier.requiredSize(28.dp),
+                                                                tint = Theme[colors][textTertiary],
+                                                                iconSize = 15.dp,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                MessageTimeLabel(line.timestamp)
+                                            }
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    val speakerName = line.speaker?.trim()?.takeIf { it.isNotEmpty() }
+                                    val speakerBot = speakerName?.let { name ->
+                                        botByName[name] ?: Bot(name = name, isDefault = name.equals(Bot.DEFAULT, ignoreCase = true))
+                                    }
+                                    val showReasoning = settings.showReasoning && line.reasoning.isNotBlank()
+                                    val listedTools = line.tools.filter {
+                                        it.name != MESSAGE_AGENT_TOOL && it.name !in INTERACTIVE_REPLY_TOOLS && it.interaction == null
+                                    }
+                                    val showTools = settings.showToolActivity && listedTools.isNotEmpty()
+                                    val (text, media) = remember(line.text, line.generatedImages, unservable) {
+                                        extractReplyMedia(line.text, line.generatedImages + unservable)
+                                    }
+                                    val hover = remember { MutableInteractionSource() }
+                                    val hovered by hover.collectIsHoveredAsState()
+                                    var keysInside by remember { mutableStateOf(false) }
+                                    val canRegenerateLine = sessionMutationsAllowed &&
+                                        onRegenerateMessage != null &&
+                                        messages.regenerateTargetFor(line.key) != null
+                                    val canBranchLine = sessionMutationsAllowed &&
+                                        onBranchMessage != null &&
+                                        storedChannelRowId(line.key) != null
+                                    val actionable = !line.streaming && (text.isNotBlank() || canRegenerateLine || canBranchLine)
+
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .then(if (isDesktop) Modifier.hoverable(hover) else Modifier),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (speakerBot != null || (line.timestamp != null && !line.streaming)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (speakerBot != null) {
+                                                    if (petSprite != null &&
+                                                        (coordinatorBotName == null || speakerBot.name.equals(coordinatorBotName, ignoreCase = true))
+                                                    ) {
+                                                        PetAvatar(
+                                                            sprite = petSprite,
+                                                            state = petState,
+                                                            size = 20.dp,
+                                                        )
+                                                    } else {
+                                                        BotAvatar(
+                                                            bot = speakerBot,
+                                                            picture = botAvatars[speakerBot.name],
+                                                            size = 20.dp,
+                                                        )
+                                                    }
+                                                    Text(
+                                                        "@${speakerBot.name}",
+                                                        style = Theme[typography][caption].copy(fontWeight = FontWeight.SemiBold),
+                                                        color = Theme[colors][accentText],
+                                                    )
+                                                }
+                                                MessageTimeLabel(line.timestamp.takeUnless { line.streaming })
+                                            }
+                                        }
+                                        if (showReasoning) {
+                                            Reasoning(line.reasoning, line.streaming)
+                                        }
+                                        if (showTools) {
+                                            if (line.streaming) LiveSteps(listedTools, line.key) else Tools(listedTools, line.key)
+                                        }
+                                        ProvideLineMediaLocals(mediaHandler, gatewayUrl, activeChannel, line.profile) {
+                                            if (line.generatedImages.isNotEmpty()) {
+                                                ReplyMediaList(remember(line.generatedImages) { line.generatedImages.map { it.asMedia() } })
+                                            }
+                                            line.tools.filter { it.name == "delegate_task" }.forEach { call ->
+                                                DelegationCard(call)
+                                            }
+                                            line.tools.filter { it.name == MESSAGE_AGENT_TOOL }.forEach { call ->
+                                                MessagedLine(call)
+                                            }
+                                            if (text.isNotBlank()) {
+                                                MarkdownText(
+                                                    text = remember(text) { linkFileUris(text) },
+                                                    streaming = line.streaming,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
+                                            if (media.isNotEmpty()) {
+                                                ReplyMediaList(media)
+                                            }
+                                        }
+                                        val interaction = line.interaction
+                                        if (interaction != null) {
+                                            ReplyInteractionCard(
+                                                replyKey = line.key,
+                                                interaction = interaction,
+                                                sendEnabled = !turnRunning,
+                                                onSend = { reply -> onSelectInteraction?.invoke(reply) },
+                                                onFill = { reply -> onFillInteraction?.invoke(reply) },
+                                                onApplyProposal = onApplyProposal,
+                                                onDiscardProposal = onDiscardProposal,
+                                                onRevertProposal = onRevertProposal,
+                                                onUpdateProposal = onUpdateProposal,
+                                                onRestageProposal = onRestageProposal,
+                                                onDeleteProposal = onDeleteProposal,
+                                                appliedProposalStatuses = appliedProposalStatuses,
+                                                updatedProposals = updatedProposals,
+                                                deletedProposalIds = deletedProposalIds,
+                                            )
+                                        }
+                                        if (actionable) {
+                                            val showActions = !isDesktop || line.key == lastAssistantKey || hovered || keysInside
+                                            val actionsAlpha by animateFloatAsState(if (showActions) 1f else 0f, label = "channel reply actions")
+                                            Row(
+                                                Modifier
+                                                    .offset(x = (-6).dp)
+                                                    .alpha(actionsAlpha)
+                                                    .onFocusChanged { keysInside = it.hasFocus },
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (text.isNotBlank()) {
+                                                    CopyButton(text, Modifier.size(30.dp))
+                                                }
+                                                if (canRegenerateLine) {
+                                                    IconButton(
+                                                        Lucide.RefreshCw,
+                                                        contentDescription = regenerateLabel,
+                                                        onClick = {
+                                                            val prompt = messages.regenerateTargetFor(line.key)
+                                                            val discarded = prompt?.let { messages.discardedAfterLine(it.key) } ?: 0
+                                                            if (discarded > 0) {
+                                                                pendingAction = ChannelMessageAction.Regenerate to line.key
+                                                            } else {
+                                                                onRegenerateMessage?.invoke(line.key)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.size(30.dp),
+                                                        tint = Theme[colors][textTertiary],
+                                                        iconSize = 15.dp,
+                                                    )
+                                                }
+                                                if (canBranchLine) {
+                                                    IconButton(
+                                                        Lucide.GitBranch,
+                                                        contentDescription = branchLabel,
+                                                        onClick = { pendingAction = ChannelMessageAction.Branch to line.key },
+                                                        modifier = Modifier.size(30.dp),
+                                                        tint = Theme[colors][textTertiary],
+                                                        iconSize = 15.dp,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (turnRunning) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Spinner(Modifier.size(14.dp))
+                            Text(
+                                turnStatus ?: stringResource(Res.string.chat_thinking),
+                                style = Theme[typography][bodySmall],
+                                color = Theme[colors][accentText],
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                }
             }
 
             Box(
@@ -512,6 +740,41 @@ internal fun TaskChannelLog(
             )
         }
     }
+
+    Dialog(
+        visible = pendingAction != null,
+        onDismissRequest = { pendingAction = null },
+        title = stringResource(
+            when (shownAction?.first) {
+                ChannelMessageAction.Branch -> Res.string.chat_change_branch_title
+                else -> Res.string.chat_change_regenerate_title
+            },
+        ),
+        message = when (shownAction?.first) {
+            ChannelMessageAction.Branch -> stringResource(Res.string.chat_change_branch_message)
+            else -> pluralStringResource(Res.plurals.chat_change_regenerate_message, actionDiscarded, actionDiscarded)
+        },
+        actions = {
+            Button(stringResource(Res.string.common_cancel), onClick = { pendingAction = null }, variant = ButtonVariant.Ghost)
+            Button(
+                stringResource(
+                    when (shownAction?.first) {
+                        ChannelMessageAction.Branch -> Res.string.chat_branch
+                        else -> Res.string.chat_regenerate
+                    },
+                ),
+                onClick = {
+                    val target = pendingAction
+                    pendingAction = null
+                    when (target?.first) {
+                        ChannelMessageAction.Branch -> onBranchMessage?.invoke(target.second)
+                        ChannelMessageAction.Regenerate -> onRegenerateMessage?.invoke(target.second)
+                        null -> Unit
+                    }
+                },
+            )
+        },
+    )
 }
 
 @Composable

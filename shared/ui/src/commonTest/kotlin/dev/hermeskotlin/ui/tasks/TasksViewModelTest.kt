@@ -157,6 +157,7 @@ class TasksViewModelTest {
         dispatchStore: DispatchSessionsStore = DispatchSessionsStore(InMemoryKeyValueStore()),
         includeModelsApi: Boolean = true,
         nowMs: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
+        settingsStore: dev.hermeskotlin.core.settings.SettingsStore? = null,
     ): Harness {
         val requests = mutableListOf<RecordedHttp>()
         val cfg = MockEngineConfig().apply {
@@ -190,6 +191,7 @@ class TasksViewModelTest {
             dispatchStore = dispatchStore,
             modelsApi = if (includeModelsApi) ModelsApi(connection) else null,
             nowMs = nowMs,
+            settingsStore = settingsStore,
         )
         return Harness(vm, requests, socket, connection, dispatchStore)
     }
@@ -2232,12 +2234,13 @@ class TasksViewModelTest {
         )
 
         val parsed = parseSessionChatLines(rows, profile = "ops")
-        assertEquals(3, parsed.size)
+        assertEquals(2, parsed.size)
         assertEquals(
             listOf(GeneratedImage("/opt/data/out/chart.png", listOf("/opt/data/out/chart.png", "/sandbox/chart.png"))),
             parsed[1].generatedImages,
         )
-        assertEquals("Done.\nMEDIA:/opt/data/out/report.pdf", parsed[2].text)
+        assertEquals("Done.\nMEDIA:/opt/data/out/report.pdf", parsed[1].text)
+        assertEquals(1, parsed[1].tools.size)
 
         val img = GeneratedImage("/opt/data/out/live.png", listOf("/opt/data/out/live.png"))
         val started = mergeChannelToolUpdate(
@@ -2247,7 +2250,7 @@ class TasksViewModelTest {
             keyPrefix = "stream-t1",
             generatedImage = img,
         )
-        assertEquals(4, started.size)
+        assertEquals(3, started.size)
         assertTrue(started.last().streaming)
         assertEquals(listOf(img), started.last().generatedImages)
 
@@ -2264,7 +2267,7 @@ class TasksViewModelTest {
             interaction = option,
             generatedImage = img,
         )
-        assertEquals(4, merged.size)
+        assertEquals(3, merged.size)
         assertEquals(option, merged.last().interaction)
         assertEquals(listOf(img), merged.last().generatedImages)
     }
@@ -2661,6 +2664,188 @@ class TasksViewModelTest {
                 }
             }
             assertTrue(archivedPaths.contains("/api/sessions/sess-ext"))
+        } finally {
+            h.connection.stop()
+        }
+    }
+
+    @Test
+    fun parseSessionChatLinesFoldsAsyncDelegationReportIntoWidgetAndPreservesMetadata() {
+        val delegateCalls = Json.parseToJsonElement(
+            """[{"id":"d1","function":{"name":"delegate_task","arguments":"{\"goal\":\"Audit 12 cases\"}"}}]""",
+        )
+        val reportText = """
+            [ASYNC DELEGATION BATCH COMPLETE — deleg_a0991954]
+            A background fan-out unit you dispatched earlier — 1 subagent(s) — has finished; its consolidated results are below.
+
+            Dispatched: 2026-12-09 09:20:37 (32s ago)
+            Role: leaf  Model: claude-sonnet-5-5  Total duration: 32.58s
+
+            --- ✓ TASK 1/1: Audit 12 cases  (status=completed) ---
+            All 12 cases classified cleanly.
+        """.trimIndent()
+        val rows = listOf(
+            SessionMessage(id = 10, role = "user", content = JsonPrimitive("Run audit"), timestamp = 1700000001.0),
+            SessionMessage(
+                id = 11,
+                role = "assistant",
+                content = JsonPrimitive("Starting subagent."),
+                reasoning = "Need an isolated worker for 12 cases.",
+                toolCalls = delegateCalls,
+                timestamp = 1700000005.0,
+            ),
+            SessionMessage(
+                id = 12,
+                role = "tool",
+                toolCallId = "d1",
+                content = JsonPrimitive("""{"status":"dispatched","delegation_id":"deleg_a0991954","goals":["Audit 12 cases"]}"""),
+            ),
+            SessionMessage(id = 13, role = "user", content = JsonPrimitive(reportText), timestamp = 1700000040.0),
+            SessionMessage(id = 14, role = "assistant", content = JsonPrimitive("Audit complete."), timestamp = 1700000045.0),
+        )
+
+        val parsed = parseSessionChatLines(rows, profile = "ops", liveSessionId = "s-1")
+        // Async delegation report must NEVER render as a raw user bubble.
+        assertFalse(parsed.any { it.fromUser && it.text.contains("ASYNC DELEGATION BATCH COMPLETE") })
+        val user = parsed.first()
+        assertTrue(user.fromUser)
+        assertEquals(10L, user.rowId)
+        assertEquals("Run audit", user.sentText)
+        assertEquals(1700000001.0, user.timestamp)
+
+        val assistantWithDelegation = parsed[1]
+        assertFalse(assistantWithDelegation.fromUser)
+        assertEquals("Need an isolated worker for 12 cases.", assistantWithDelegation.reasoning)
+        assertEquals(1700000005.0, assistantWithDelegation.timestamp)
+        val delegateTool = assistantWithDelegation.tools.firstOrNull { it.name == "delegate_task" }
+        assertNotNull(delegateTool)
+        assertEquals(1, delegateTool.tasks.size)
+        assertEquals(dev.hermeskotlin.core.chat.SubagentStatus.Done, delegateTool.tasks.first().status)
+
+        assertTrue(parsed[2].notice)
+        assertEquals("Audit complete.", parsed[3].text)
+    }
+
+    @Test
+    fun focusGroupingPersistsAcrossViewModelsViaSettingsStore() = runTest(dispatcher) {
+        val kv = InMemoryKeyValueStore()
+        val settingsStore = dev.hermeskotlin.core.settings.SettingsStore(kv, backgroundScope)
+        withTimeout(5_000) { settingsStore.settings.first { it != null } }
+
+        val h1 = buildHarness(
+            httpRespond = { rec ->
+                when (rec.path) {
+                    "/api/plugins/directus-tasks/config" -> HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/directus-tasks/board" -> HttpStatusCode.OK to boardJson
+                    else -> HttpStatusCode.OK to "{}"
+                }
+            },
+            settingsStore = settingsStore,
+        )
+        try {
+            assertEquals(TaskFocusGrouping.WORKSTREAM, h1.vm.state.value.focusGrouping)
+            h1.vm.setFocusGrouping(TaskFocusGrouping.MATRIX)
+            assertEquals(TaskFocusGrouping.MATRIX, h1.vm.state.value.focusGrouping)
+            assertEquals("matrix", settingsStore.settings.value?.dispatchFocusGrouping)
+        } finally {
+            h1.connection.stop()
+        }
+
+        val h2 = buildHarness(
+            httpRespond = { HttpStatusCode.OK to "{}" },
+            settingsStore = settingsStore,
+        )
+        try {
+            assertEquals(TaskFocusGrouping.MATRIX, h2.vm.state.value.focusGrouping)
+        } finally {
+            h2.connection.stop()
+        }
+    }
+
+    @Test
+    fun pendingJumpWaitsUntilDispatchBecomesVisibleBeforeConsuming() = runTest(dispatcher) {
+        val h = buildHarness(
+            httpRespond = { rec ->
+                when {
+                    rec.path == "/api/plugins/directus-tasks/config" -> HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/directus-tasks/board" -> HttpStatusCode.OK to boardJson
+                    rec.path.contains("/sessions/") && rec.path.endsWith("/messages") -> HttpStatusCode.OK to """{"messages":[]}"""
+                    else -> HttpStatusCode.OK to "{}"
+                }
+            },
+        )
+        try {
+            h.vm.bind(gateway)
+            withTimeout(5_000) { h.vm.state.first { !it.loading && it.tasks.isNotEmpty() } }
+            h.vm.setVisible(false)
+
+            // Simulate clicking Back to Dispatch from fullscreen task session while Dispatch page is hidden.
+            h.dispatchStore.requestOpenTask(gateway.gatewayUrl, "t1", "sess-t1")
+            // TasksViewModel must NOT consume pendingJump while hidden so SessionsSidebar can open Dispatch.
+            assertNotNull(h.dispatchStore.pendingJump.value)
+
+            // Once Dispatch becomes visible, TasksViewModel consumes the jump and selects the task.
+            h.vm.setVisible(true)
+            withTimeout(5_000) { h.vm.state.first { it.selectedTaskId == "t1" } }
+            assertNull(h.dispatchStore.pendingJump.value)
+        } finally {
+            h.connection.stop()
+        }
+    }
+
+    @Test
+    fun regenerateAndBranchChannelMessageSendExpectedRpcs() = runTest(dispatcher) {
+        val h = buildHarness(
+            httpRespond = { rec ->
+                when {
+                    rec.path == "/api/plugins/directus-tasks/config" -> HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/directus-tasks/board" -> HttpStatusCode.OK to boardJson
+                    rec.path.endsWith("/sessions/sess-t1/messages") -> HttpStatusCode.OK to """
+                        {
+                          "session_id": "sess-t1",
+                          "messages": [
+                            {"id": 101, "role": "user", "content": "Check backups", "timestamp": 1700000001.0},
+                            {"id": 102, "role": "assistant", "content": "Backups look fine.", "timestamp": 1700000010.0}
+                          ]
+                        }
+                    """.trimIndent()
+                    else -> HttpStatusCode.OK to "{}"
+                }
+            },
+            rpcAnswer = { method, _ ->
+                when (method) {
+                    "profiles.list" -> """{"profiles":[]}"""
+                    "projects.tree", "projects.list" -> """{"projects":[]}"""
+                    "model.options" -> """{"providers":[]}"""
+                    "session.resume" -> """{"session_id":"rt-1","running":false}"""
+                    "prompt.submit" -> """{"status":"started","user_row_id":201}"""
+                    "session.branch_whole", "session.branch" -> """{"stored_session_id":"sess-branch-1","title":"Branched task"}"""
+                    else -> """{}"""
+                }
+            },
+        )
+        try {
+            h.vm.bind(gateway)
+            h.vm.setVisible(true)
+            withTimeout(5_000) { h.vm.state.first { !it.loading && it.tasks.isNotEmpty() } }
+            h.vm.selectTask("t1", preferredChannelId = "sess-t1")
+            withTimeout(5_000) { h.vm.state.first { it.channelMessages.size == 2 } }
+
+            val replyKey = h.vm.state.value.channelMessages[1].key
+            val navDeferred = async { h.vm.events.first() }
+            h.vm.branchChannelMessage(replyKey)
+            val openNav = withTimeout(5_000) { navDeferred.await() } as TasksNavEvent.OpenSession
+            assertEquals("sess-branch-1", openNav.sessionId)
+            assertEquals("Branched task", openNav.title)
+
+            h.vm.regenerateChannelMessage(replyKey)
+            withTimeout(5_000) {
+                h.vm.state.first { !it.sendingToChannel && it.channelMessages.any { m -> m.fromUser && m.rowId == 201L } }
+            }
+            val submitParams = h.socket.calls.first { it.first == "prompt.submit" }.second
+            assertEquals("Check backups", submitParams["text"]?.jsonPrimitive?.content)
+            assertEquals(101L, submitParams["truncate_before_row_id"]?.jsonPrimitive?.content?.toLongOrNull())
+            assertEquals("true", submitParams["confirm_truncate"]?.jsonPrimitive?.content)
         } finally {
             h.connection.stop()
         }

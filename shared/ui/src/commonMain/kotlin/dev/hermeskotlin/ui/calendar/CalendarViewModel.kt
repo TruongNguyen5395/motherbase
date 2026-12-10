@@ -45,6 +45,7 @@ import dev.hermeskotlin.core.calendar.calendarZonedFromIso
 import dev.hermeskotlin.core.calendar.formatClock24
 import dev.hermeskotlin.core.calendar.plusDays
 import dev.hermeskotlin.core.chat.AttachmentKind
+import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.ChatState
 import dev.hermeskotlin.core.chat.GeneratedImage
 import dev.hermeskotlin.core.chat.IMAGE_GENERATE_TOOL
@@ -52,6 +53,7 @@ import dev.hermeskotlin.core.chat.IMAGE_ONLY_FALLBACK_PROMPT
 import dev.hermeskotlin.core.chat.InputRequest
 import dev.hermeskotlin.core.chat.OutgoingAttachment
 import dev.hermeskotlin.core.chat.ReplyInteraction
+import dev.hermeskotlin.core.chat.SubagentStatus
 import dev.hermeskotlin.core.chat.attachToSession
 import dev.hermeskotlin.core.chat.detachSessionImages
 import dev.hermeskotlin.core.chat.storedToolName
@@ -68,14 +70,19 @@ import dev.hermeskotlin.core.rpc.GatewayEvent
 import dev.hermeskotlin.core.rpc.JsonRpcClient
 import dev.hermeskotlin.core.rpc.RpcException
 import dev.hermeskotlin.core.sessions.SessionsApi
+import dev.hermeskotlin.core.settings.SettingsStore
 import dev.hermeskotlin.core.tasks.DirectusTasksApi
 import dev.hermeskotlin.core.tasks.TaskChannel
 import dev.hermeskotlin.core.tasks.UpsertContextRequest
 import dev.hermeskotlin.ui.chat.ModelPickerState
 import dev.hermeskotlin.ui.chat.PendingSwitch
 import dev.hermeskotlin.ui.tasks.ChannelChatLine
+import dev.hermeskotlin.ui.tasks.ChannelStreamUpdate
+import dev.hermeskotlin.ui.tasks.applyChannelStreamEvent
+import dev.hermeskotlin.ui.tasks.branchSessionFromLine
 import dev.hermeskotlin.ui.tasks.mergeChannelToolUpdate
 import dev.hermeskotlin.ui.tasks.parseSessionChatLines
+import dev.hermeskotlin.ui.tasks.regenerateTargetFor
 import dev.hermeskotlin.ui.tasks.withChannelInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -96,6 +103,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -269,10 +277,13 @@ class CalendarViewModel(
     private val roomsApi: RoomsApi? = null,
     private val modelsApi: ModelsApi? = null,
     private val calendarAgentStore: CalendarAgentStore? = null,
+    private val settingsStore: SettingsStore? = null,
     private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(CalendarUiState())
+    private val _state = MutableStateFlow(
+        CalendarUiState(viewMode = savedLocalViewMode() ?: CalendarViewMode.FOUR_DAYS),
+    )
     val state: StateFlow<CalendarUiState> = _state.asStateFlow()
 
     private val _events = Channel<CalendarNavEvent>(Channel.BUFFERED)
@@ -280,6 +291,7 @@ class CalendarViewModel(
 
     private var boundGateway: SavedGateway? = null
     private var visible: Boolean = false
+    private var userPickedViewMode: Boolean = false
     private var refreshEventsJob: Job? = null
     private var modelsLoadJob: Job? = null
     private var agentRuntimeId: String? = null
@@ -370,6 +382,11 @@ class CalendarViewModel(
         fallbackPollJob?.cancel()
     }
 
+    private fun savedLocalViewMode(): CalendarViewMode? =
+        settingsStore?.settings?.value?.calendarViewMode
+            ?.takeIf { it.isNotBlank() }
+            ?.let(CalendarViewMode::fromSettingsKey)
+
     fun bind(gateway: SavedGateway, isVisible: Boolean) {
         val prevGateway = boundGateway
         visible = isVisible
@@ -381,6 +398,7 @@ class CalendarViewModel(
             return
         }
         boundGateway = gateway
+        userPickedViewMode = false
         agentRuntimeId = null
         modelsLoadJob?.cancel()
         fallbackPollJob?.cancel()
@@ -389,6 +407,7 @@ class CalendarViewModel(
         _state.value = CalendarUiState(
             loading = true,
             gatewayConnected = connection.state.value is ConnectionState.Connected,
+            viewMode = savedLocalViewMode() ?: CalendarViewMode.FOUR_DAYS,
             anchorDate = nowMoment.date,
             todayDate = nowMoment.date,
             currentMinuteOfDay = nowMoment.minuteOfDay,
@@ -407,11 +426,12 @@ class CalendarViewModel(
     private fun applySnapshot(snap: CalendarOfflineSnapshot) {
         val tz = snap.settings.timezone.ifBlank { null }
         val nowMoment = calendarNowZoned(tz)
+        val localMode = savedLocalViewMode()
         _state.update { cur ->
             cur.copy(
                 loading = false,
                 settings = snap.settings,
-                viewMode = CalendarViewMode.fromSettingsKey(snap.settings.defaultView),
+                viewMode = if (userPickedViewMode) cur.viewMode else localMode ?: CalendarViewMode.fromSettingsKey(snap.settings.defaultView),
                 showWeekends = snap.settings.showWeekends,
                 showDeclined = snap.settings.showDeclined,
                 showCompletedTasks = snap.settings.showCompletedTasks,
@@ -439,10 +459,16 @@ class CalendarViewModel(
     }
 
     fun setViewMode(mode: CalendarViewMode) {
-        if (_state.value.viewMode == mode) return
+        userPickedViewMode = true
+        val changed = _state.value.viewMode != mode
+        val settingsDiffer = _state.value.settings.defaultView != mode.apiKey ||
+            settingsStore?.settings?.value?.calendarViewMode != mode.apiKey
+        if (!changed && !settingsDiffer) return
         _state.update { it.copy(viewMode = mode) }
+        settingsStore?.update { it.copy(calendarViewMode = mode.apiKey) }
+        persistViewFlag { it.copy(defaultView = mode.apiKey) }
         val gw = boundGateway ?: return
-        ensureWindowLoaded(gw)
+        if (changed) ensureWindowLoaded(gw)
     }
 
     fun stepPeriod(delta: Int) {
@@ -475,6 +501,7 @@ class CalendarViewModel(
 
     /** Jumps from Month grid directly into single-day view anchored on [date]. */
     fun openDay(date: CalendarDate) {
+        userPickedViewMode = true
         _state.update { it.copy(anchorDate = date, viewMode = CalendarViewMode.DAY) }
         boundGateway?.let { ensureWindowLoaded(it) }
     }
@@ -509,6 +536,9 @@ class CalendarViewModel(
         _state.update { it.copy(settings = nextSettings) }
         viewModelScope.launch {
             calendarApi.updateSettings(gw.gatewayUrl, nextSettings)
+            cacheStore?.load(gw.gatewayUrl)?.let { snap ->
+                cacheStore.save(gw.gatewayUrl, snap.copy(settings = nextSettings, savedAtMs = nowMs()))
+            }
         }
     }
 
@@ -564,12 +594,16 @@ class CalendarViewModel(
                 val tz = health.settings.timezone.ifBlank { null }
                 val nowMoment = calendarNowZoned(tz)
                 val hadHealth = _state.value.health != null
+                val localMode = savedLocalViewMode()
                 _state.update { cur ->
                     cur.copy(
                         pluginMissing = false,
                         health = health,
                         settings = health.settings,
-                        viewMode = if (hadHealth) cur.viewMode else CalendarViewMode.fromSettingsKey(health.settings.defaultView),
+                        viewMode = when {
+                            hadHealth || userPickedViewMode -> cur.viewMode
+                            else -> localMode ?: CalendarViewMode.fromSettingsKey(health.settings.defaultView)
+                        },
                         showWeekends = health.settings.showWeekends,
                         showDeclined = health.settings.showDeclined,
                         showCompletedTasks = health.settings.showCompletedTasks,
@@ -1786,12 +1820,14 @@ class CalendarViewModel(
             text = visibleText,
             fromUser = true,
             attachments = attachments.map { it.toShown() },
+            timestamp = nowMs() / 1000.0,
         )
         _state.update { cur ->
             cur.copy(
                 agentError = null,
                 agentAttachments = emptyList(),
                 agentMessages = cur.agentMessages + userLine,
+                agentChatState = cur.agentChatState.copy(messages = emptyList(), subagents = emptyList(), running = false),
                 agentTurnRunning = true,
                 agentTurnStatus = null,
             )
@@ -2093,14 +2129,169 @@ class CalendarViewModel(
             } else {
                 cur.agentMessages
             }
+            val baseChatState = cur.agentChatState.withChannelInfo(info)
+            val nextChatState = if (inflightText.isNotBlank() && baseChatState.messages.none { it is ChatMessage.Assistant && it.streaming }) {
+                baseChatState.copy(
+                    messages = listOf(ChatMessage.Assistant(key = "inflight-cal-$sessionId", text = inflightText, streaming = true)),
+                    running = true,
+                )
+            } else {
+                baseChatState
+            }
             cur.copy(
-                agentChatState = cur.agentChatState.withChannelInfo(info),
+                agentChatState = nextChatState,
                 agentTurnRunning = running || openRequests.isNotEmpty(),
                 agentInputRequests = openRequests,
                 agentMessages = nextMsgs,
             )
         }
         loadModels(withPrices = false)
+    }
+
+    fun regenerateAgentMessage(lineKey: String) {
+        val gw = boundGateway ?: return
+        val cur = _state.value
+        val sessionId = cur.agentSessionId ?: return
+        if (cur.agentTurnRunning) return
+        val prompt = cur.agentMessages.regenerateTargetFor(lineKey) ?: return
+        val rowId = prompt.rowId ?: return
+        val sentText = prompt.sentText?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val promptIndex = cur.agentMessages.indexOfFirst { it.key == prompt.key }
+        if (promptIndex < 0) return
+        val client = (connection.state.value as? ConnectionState.Connected)?.client ?: run {
+            _state.update { it.copy(agentError = "Gateway not connected.") }
+            return
+        }
+        val profile = cur.agentProfile
+        val previousMessages = cur.agentMessages
+        val rerunKey = "cal-rerun-${Uuid.random()}"
+        val nowSec = nowMs() / 1000.0
+        _state.update { state ->
+            state.copy(
+                agentError = null,
+                agentTurnRunning = true,
+                agentTurnStatus = "Thinking…",
+                agentInputRequests = emptyList(),
+                agentChatState = state.agentChatState.copy(messages = emptyList(), subagents = emptyList(), running = false),
+                agentMessages = state.agentMessages.take(promptIndex) + ChannelChatLine(
+                    key = rerunKey,
+                    speaker = null,
+                    text = sentText,
+                    fromUser = true,
+                    profile = profile,
+                    timestamp = nowSec,
+                    rowId = rowId,
+                    sentText = sentText,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            try {
+                if (agentRuntimeId == null) attachAgentSession(gw, sessionId, profile)
+                val runtimeId = agentRuntimeId ?: sessionId
+                lastStreamEventAtMs = nowMs()
+                val result = client.request(
+                    "prompt.submit",
+                    buildJsonObject {
+                        put("session_id", runtimeId)
+                        put("text", sentText)
+                        put("truncate_before_row_id", rowId)
+                        put("confirm_truncate", true)
+                        put("confirm_empty_truncate", true)
+                    },
+                ) as? JsonObject
+                val newRowId = (result?.get("user_row_id") as? JsonPrimitive)?.longOrNull ?: rowId
+                _state.update { state ->
+                    state.copy(
+                        agentMessages = state.agentMessages.map {
+                            if (it.key == rerunKey) it.copy(rowId = newRowId) else it
+                        },
+                    )
+                }
+                startAgentFallbackPoll(gw, sessionId, profile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state ->
+                    state.copy(
+                        agentTurnRunning = false,
+                        agentTurnStatus = null,
+                        agentMessages = previousMessages,
+                        agentError = e.message ?: "Failed to regenerate reply.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun branchAgentMessage(lineKey: String) {
+        val gw = boundGateway ?: return
+        val sApi = sessionsApi ?: return
+        val cur = _state.value
+        val sessionId = cur.agentSessionId ?: return
+        val profile = cur.agentProfile
+        val client = (connection.state.value as? ConnectionState.Connected)?.client ?: run {
+            _state.update { it.copy(agentError = "Gateway not connected.") }
+            return
+        }
+        val isLastLine = cur.agentMessages.lastOrNull { it.fromUser || (!it.notice && it.event == null) }?.key == lineKey
+        viewModelScope.launch {
+            try {
+                if (agentRuntimeId == null) attachAgentSession(gw, sessionId, profile)
+                val runtimeId = agentRuntimeId ?: sessionId
+                val branched = branchSessionFromLine(
+                    sessionsApi = sApi,
+                    gatewayUrl = gw.gatewayUrl,
+                    client = client,
+                    sessionId = sessionId,
+                    runtimeId = runtimeId,
+                    profile = profile,
+                    lineKey = lineKey,
+                    isLastLine = isLastLine,
+                )
+                if (branched != null) {
+                    val (storedId, title) = branched
+                    _events.send(CalendarNavEvent.OpenSession(storedId, title ?: CalendarAgentStore.AGENT_SESSION_TITLE, profile))
+                } else {
+                    _state.update { it.copy(agentError = "Could not branch from this message.") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(agentError = e.message ?: "Failed to branch chat.") }
+            }
+        }
+    }
+
+    fun stopAgentSubagent(subagentId: String) {
+        val client = (connection.state.value as? ConnectionState.Connected)?.client ?: return
+        val runtimeId = agentRuntimeId ?: return
+        viewModelScope.launch {
+            try {
+                val result = client.request(
+                    "subagent.interrupt",
+                    buildJsonObject {
+                        put("session_id", runtimeId)
+                        put("subagent_id", subagentId)
+                    },
+                ) as? JsonObject
+                if (result.bool("found") == false) {
+                    _state.update { cur ->
+                        cur.copy(
+                            agentChatState = cur.agentChatState.copy(
+                                subagents = cur.agentChatState.subagents.map {
+                                    if (it.id == subagentId && it.status.live) it.copy(status = SubagentStatus.Interrupted) else it
+                                },
+                            ),
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort interrupt.
+            }
+        }
     }
 
     private suspend fun loadAgentHistory(
@@ -2114,9 +2305,9 @@ class CalendarViewModel(
         if (_state.value.agentMessages.isEmpty()) {
             _state.update { it.copy(agentLoading = true, agentError = null) }
         }
-        when (val res = sApi.messages(gateway.gatewayUrl, sessionId, limit = 30, profile = profile)) {
+        when (val res = sApi.messages(gateway.gatewayUrl, sessionId, limit = 80, profile = profile)) {
             is ApiResult.Success -> if (boundGateway == gateway) {
-                val parsed = parseSessionChatLines(res.value.messages, profile)
+                val parsed = parseSessionChatLines(res.value.messages, profile, liveSessionId = sessionId)
                 _state.update { cur ->
                     val streaming = cur.agentMessages.any { it.streaming }
                     cur.copy(
@@ -2178,10 +2369,29 @@ class CalendarViewModel(
         val runtimeId = agentRuntimeId ?: return
         if (event.sessionId != runtimeId) return
         val payload = event.payload as? JsonObject
+        val nowSec = nowMs() / 1000.0
         when (event.type) {
             "message.start" -> {
                 lastStreamEventAtMs = nowMs()
-                _state.update { it.copy(agentTurnRunning = true, agentError = null, agentTurnStatus = it.agentTurnStatus ?: "Thinking…") }
+                _state.update { cur ->
+                    val baseChat = if (cur.agentChatState.running) cur.agentChatState else cur.agentChatState.copy(messages = emptyList(), subagents = emptyList())
+                    val updated = applyChannelStreamEvent(
+                        chatState = baseChat,
+                        messages = cur.agentMessages,
+                        event = event,
+                        speaker = cur.agentProfile,
+                        profile = cur.agentProfile,
+                        keyPrefix = "cal-stream",
+                        nowSeconds = nowSec,
+                    )
+                    cur.copy(
+                        agentChatState = updated.chatState,
+                        agentMessages = updated.messages,
+                        agentTurnRunning = true,
+                        agentError = null,
+                        agentTurnStatus = cur.agentTurnStatus ?: "Thinking…",
+                    )
+                }
             }
             "thinking.delta" -> {
                 lastStreamEventAtMs = nowMs()
@@ -2189,7 +2399,41 @@ class CalendarViewModel(
                     _state.update { it.copy(agentTurnRunning = true, agentTurnStatus = frame) }
                 }
             }
-            "tool.start", "tool.complete", "tool.result" -> {
+            "reasoning.delta", "reasoning.available" -> {
+                lastStreamEventAtMs = nowMs()
+                _state.update { cur ->
+                    val updated = applyChannelStreamEvent(
+                        chatState = cur.agentChatState,
+                        messages = cur.agentMessages,
+                        event = event,
+                        speaker = cur.agentProfile,
+                        profile = cur.agentProfile,
+                        keyPrefix = "cal-stream",
+                        nowSeconds = nowSec,
+                    )
+                    cur.copy(
+                        agentChatState = updated.chatState,
+                        agentMessages = updated.messages,
+                        agentTurnRunning = true,
+                    )
+                }
+            }
+            "subagent.spawn_requested", "subagent.start", "subagent.progress", "subagent.thinking", "subagent.tool", "subagent.complete" -> {
+                lastStreamEventAtMs = nowMs()
+                _state.update { cur ->
+                    val updated = applyChannelStreamEvent(
+                        chatState = cur.agentChatState,
+                        messages = cur.agentMessages,
+                        event = event,
+                        speaker = cur.agentProfile,
+                        profile = cur.agentProfile,
+                        keyPrefix = "cal-stream",
+                        nowSeconds = nowSec,
+                    )
+                    cur.copy(agentChatState = updated.chatState, agentMessages = updated.messages)
+                }
+            }
+            "tool.start", "tool.complete", "tool.result", "tool.output_risk" -> {
                 lastStreamEventAtMs = nowMs()
                 val toolName = payload.str("name") ?: payload.str("tool") ?: "tool"
                 val toolArgs = payload?.get("arguments") ?: payload?.get("args")
@@ -2205,8 +2449,21 @@ class CalendarViewModel(
                     null
                 }
                 _state.update { cur ->
+                    val streamUpdated = if (event.type != "tool.result") {
+                        applyChannelStreamEvent(
+                            chatState = cur.agentChatState,
+                            messages = cur.agentMessages,
+                            event = event,
+                            speaker = cur.agentProfile,
+                            profile = cur.agentProfile,
+                            keyPrefix = "cal-stream",
+                            nowSeconds = nowSec,
+                        )
+                    } else {
+                        ChannelStreamUpdate(cur.agentChatState, cur.agentMessages)
+                    }
                     val nextMsgs = mergeChannelToolUpdate(
-                        messages = cur.agentMessages,
+                        messages = streamUpdated.messages,
                         speaker = cur.agentProfile,
                         profile = cur.agentProfile,
                         keyPrefix = "cal-stream",
@@ -2214,6 +2471,7 @@ class CalendarViewModel(
                         generatedImage = generatedImage,
                     )
                     cur.copy(
+                        agentChatState = streamUpdated.chatState,
                         agentTurnRunning = true,
                         agentTurnStatus = if (event.type == "tool.start") toolName else cur.agentTurnStatus,
                         agentMessages = nextMsgs,
@@ -2228,22 +2486,22 @@ class CalendarViewModel(
                 val chunk = payload.str("text") ?: return
                 if (chunk.isEmpty()) return
                 lastStreamEventAtMs = nowMs()
-                val added = if (event.type == "message.interim") "$chunk\n\n" else chunk
                 _state.update { cur ->
-                    val last = cur.agentMessages.lastOrNull()
-                    val next = if (last != null && !last.fromUser && last.streaming) {
-                        cur.agentMessages.dropLast(1) + last.copy(text = last.text + added)
-                    } else {
-                        cur.agentMessages + ChannelChatLine(
-                            key = "cal-stream-${cur.agentMessages.size}",
-                            speaker = cur.agentProfile,
-                            text = added,
-                            fromUser = false,
-                            profile = cur.agentProfile,
-                            streaming = true,
-                        )
-                    }
-                    cur.copy(agentMessages = next, agentTurnRunning = true, agentTurnStatus = null)
+                    val updated = applyChannelStreamEvent(
+                        chatState = cur.agentChatState,
+                        messages = cur.agentMessages,
+                        event = event,
+                        speaker = cur.agentProfile,
+                        profile = cur.agentProfile,
+                        keyPrefix = "cal-stream",
+                        nowSeconds = nowSec,
+                    )
+                    cur.copy(
+                        agentChatState = updated.chatState,
+                        agentMessages = updated.messages,
+                        agentTurnRunning = true,
+                        agentTurnStatus = null,
+                    )
                 }
             }
             "message.complete", "turn.error", "session.error" -> {
@@ -2253,6 +2511,7 @@ class CalendarViewModel(
                         agentTurnRunning = false,
                         agentTurnStatus = null,
                         agentInputRequests = emptyList(),
+                        agentChatState = cur.agentChatState.copy(messages = emptyList(), subagents = emptyList(), running = false),
                         agentMessages = cur.agentMessages.map { if (it.streaming) it.copy(streaming = false) else it },
                     )
                 }

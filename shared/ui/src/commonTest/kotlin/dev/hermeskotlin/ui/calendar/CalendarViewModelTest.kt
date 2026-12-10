@@ -19,6 +19,7 @@ import dev.hermeskotlin.core.models.ModelsApi
 import dev.hermeskotlin.core.network.createHttpClient
 import dev.hermeskotlin.core.rpc.RpcTransport
 import dev.hermeskotlin.core.sessions.SessionsApi
+import dev.hermeskotlin.core.settings.SettingsStore
 import dev.hermeskotlin.core.storage.InMemoryKeyValueStore
 import dev.hermeskotlin.core.tasks.DirectusTasksApi
 import io.ktor.client.engine.mock.MockEngine
@@ -125,6 +126,7 @@ class CalendarViewModelTest {
                 else -> """{}"""
             }
         },
+        settingsStore: SettingsStore? = null,
     ): Harness {
         val requests = mutableListOf<RecordedHttp>()
         val cfg = MockEngineConfig().apply {
@@ -159,6 +161,7 @@ class CalendarViewModelTest {
             botsApi = BotsApi(connection),
             modelsApi = ModelsApi(connection),
             calendarAgentStore = agentStore,
+            settingsStore = settingsStore,
             nowMs = { 1_795_680_000_000L },
         )
         return Harness(vm, requests, socket, cache, agentStore, connection)
@@ -737,6 +740,51 @@ class CalendarViewModelTest {
         } finally {
             h.connection.stop()
             h.vm.stopForTest()
+        }
+    }
+
+    @Test
+    fun setViewModePersistsAcrossRebindWhileOpenDayStaysTemporary() = runTest(dispatcher) {
+        val kv = InMemoryKeyValueStore()
+        val settingsStore = SettingsStore(kv, backgroundScope)
+        withTimeout(5_000) { settingsStore.settings.first { it != null } }
+
+        val h = buildHarness(httpRespond = ::defaultRespond, settingsStore = settingsStore)
+        try {
+            h.vm.bind(gateway, isVisible = true)
+            withTimeout(5_000) { h.vm.state.first { !it.loading && it.health != null } }
+            assertEquals(CalendarViewMode.FOUR_DAYS, h.vm.state.value.viewMode)
+
+            h.vm.setViewMode(CalendarViewMode.WEEK)
+            assertEquals(CalendarViewMode.WEEK, h.vm.state.value.viewMode)
+            assertEquals("week", settingsStore.settings.value?.calendarViewMode)
+            assertTrue(
+                h.requests.any {
+                    it.method == HttpMethod.Put && it.path.endsWith("/settings") && it.body.orEmpty().contains("\"default_view\":\"week\"")
+                },
+            )
+
+            h.vm.setViewMode(CalendarViewMode.MONTH)
+            assertEquals("month", settingsStore.settings.value?.calendarViewMode)
+
+            // Drilling into a single day from Month view must NOT overwrite the saved view preference.
+            h.vm.openDay(calendarDateFromIso("2026-11-26")!!)
+            assertEquals(CalendarViewMode.DAY, h.vm.state.value.viewMode)
+            assertEquals("month", settingsStore.settings.value?.calendarViewMode)
+        } finally {
+            h.connection.stop()
+            h.vm.stopForTest()
+        }
+
+        // Fresh ViewModel with same SettingsStore reopens directly in Month view despite default server health.
+        val h2 = buildHarness(httpRespond = ::defaultRespond, settingsStore = settingsStore)
+        try {
+            h2.vm.bind(gateway, isVisible = true)
+            withTimeout(5_000) { h2.vm.state.first { !it.loading && it.health != null } }
+            assertEquals(CalendarViewMode.MONTH, h2.vm.state.value.viewMode)
+        } finally {
+            h2.connection.stop()
+            h2.vm.stopForTest()
         }
     }
 }
