@@ -164,4 +164,49 @@ class AttentionTrackerTest {
         assertEquals(false, tracker.running.value["stored-1"])
         collector.cancel()
     }
+
+    @Test
+    fun authorityGatewayKeepsSiblingProfileQueuedAndCompressedSessionsRunning() = runTest {
+        val fake = FakeGateway(backgroundScope, reconnects = false).apply {
+            ready = { """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}""" }
+            http = { json("""{"messages":[]}""") }
+            answer = { call ->
+                when (call.method) {
+                    "profiles.list" -> """{"profiles":[{"name":"default","is_default":true},{"name":"coder"}]}"""
+                    "session.resume" -> when (call.param("session_id")) {
+                        // Compressed chat: stored tip differs from logical runtime owner reported in active_list.
+                        "tip-2" -> """{"session_id":"root-1","running":true}"""
+                        "coder-chat" -> """{"session_id":"coder-chat","running":true}"""
+                        else -> """{"session_id":"other-chat","running":false}"""
+                    }
+                    "session.active_list" -> when (call.param("profile")) {
+                        null -> """{"sessions":[{"id":"root-1","session_key":"root-1","status":"working","source":"gui"},{"id":"queued-1","session_key":"queued-1","status":"starting","source":"gui"}]}"""
+                        "coder" -> """{"sessions":[{"id":"coder-chat","session_key":"coder-chat","status":"working","source":"gui"}]}"""
+                        else -> """{"sessions":[]}"""
+                    }
+                    else -> "{}"
+                }
+            }
+        }
+        val connection = fake.start()
+        val host = ChatHost(connection, SessionsApi(fake.client), backgroundScope)
+        val clock = { testScheduler.currentTime + 1 }
+        val active = ActiveSessions(connection, backgroundScope, clock = clock)
+        val tracker = AttentionTracker(connection, host, active, backgroundScope, clock)
+        val collector = backgroundScope.launch { tracker.running.collect {} }
+
+        // Open compressed session then sibling profile session, then switch away to an idle chat.
+        host.open(url, "tip-2", null).state.first { it.runtimeSessionId == "root-1" }
+        host.open(url, "coder-chat", null, profile = "coder").state.first { it.runtimeSessionId == "coder-chat" }
+        host.open(url, "other-chat", null).state.first { it.runtimeSessionId == "other-chat" }
+
+        // After the next poll, live.askedAtMillis > turn.atMillis: all three must remain running=true.
+        advanceTimeBy(10_001)
+        runCurrent()
+        assertEquals(true, tracker.running.value["tip-2"])
+        assertEquals(true, tracker.running.value["coder-chat"])
+        assertEquals(true, tracker.running.value["queued-1"])
+        assertEquals(false, tracker.running.value["other-chat"])
+        collector.cancel()
+    }
 }

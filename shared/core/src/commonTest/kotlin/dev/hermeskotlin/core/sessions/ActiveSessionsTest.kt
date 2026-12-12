@@ -181,4 +181,55 @@ class ActiveSessionsTest {
         assertFalse(legacy.hasProfile)
         assertNull(legacy.profile)
     }
+
+    @Test
+    fun authorityGatewayPollsSiblingProfilesAndMarksQueuedStartingAsRunning() = runTest {
+        val fake = FakeGateway(backgroundScope, reconnects = false).apply {
+            ready = { """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}""" }
+            answer = { call ->
+                when (call.method) {
+                    "profiles.list" -> """{"profiles":[{"name":"default","is_default":true},{"name":"coder"},{"name":"unserved"}]}"""
+                    "session.active_list" -> when (call.param("profile")) {
+                        null -> """{"sessions":[{"id":"s-def","session_key":"s-def","status":"starting","title":"Queued","source":"gui"}]}"""
+                        "coder" -> """{"sessions":[{"id":"s-coder","session_key":"s-coder","status":"working","title":"Build","source":"gui"}]}"""
+                        "unserved" -> "error:4001:profile_mismatch"
+                        else -> """{"sessions":[]}"""
+                    }
+                    else -> "{}"
+                }
+            }
+        }
+        fake.start()
+
+        val active = ActiveSessions(fake.connection, backgroundScope, pollMs = 10_000, settleMs = 500, clock = { testScheduler.currentTime + 1 })
+        val live = active.live.first { it.rows.size == 2 }
+
+        val defRow = live.rows.getValue("s-def")
+        assertEquals(LiveStatus.Starting, defRow.status)
+        assertTrue(defRow.hasProfile)
+        assertNull(defRow.profile)
+        assertTrue(defRow.isRunning)
+
+        val coderRow = live.rows.getValue("s-coder")
+        assertEquals(LiveStatus.Working, coderRow.status)
+        assertTrue(coderRow.hasProfile)
+        assertEquals("coder", coderRow.profile)
+        assertTrue(coderRow.isRunning)
+
+        // Adding a newly discovered profile wakes the poll and picks up its live sessions immediately.
+        fake.answer = { call ->
+            when (call.method) {
+                "session.active_list" -> when (call.param("profile")) {
+                    null -> """{"sessions":[]}"""
+                    "research" -> """{"sessions":[{"id":"s-res","session_key":"s-res","status":"working","title":"Paper","source":"gui"}]}"""
+                    else -> """{"sessions":[]}"""
+                }
+                else -> "{}"
+            }
+        }
+        active.setProfiles(listOf("default", "coder", "research"), launchProfile = "default")
+        val updated = active.live.first { "s-res" in it.rows }
+        assertEquals("research", updated.rows.getValue("s-res").profile)
+        assertTrue(updated.rows.getValue("s-res").isRunning)
+    }
 }

@@ -1180,6 +1180,7 @@ fun SessionsSidebar(
                             selectedId = selectedId,
                             openChatId = openChatId,
                             selectedRunning = selectedRunning,
+                            liveConnected = connection is ConnectionState.Connected,
                             retainer = viewModel.activeAttentionRetainer,
                             nowSeconds = bots.nowSeconds(),
                             showActiveOverview = showActiveOverview,

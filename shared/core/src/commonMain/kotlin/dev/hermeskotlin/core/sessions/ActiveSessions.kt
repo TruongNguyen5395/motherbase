@@ -9,10 +9,14 @@ import io.ktor.util.date.getTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
@@ -27,7 +31,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import kotlin.concurrent.Volatile
 
 /** What a live session on the gateway is doing, from `session.active_list`. */
@@ -74,7 +80,14 @@ data class LiveSession(
     val source: String? = null,
     val profile: String? = null,
     val hasProfile: Boolean = false,
-)
+) {
+    /**
+     * True when this session has an active turn. On authority-backed gateways (Hermes 1.0+, [hasProfile] = true),
+     * `"starting"` (`LiveStatus.Starting`) is only returned for a queued/admitted turn waiting for the drain,
+     * never for a cold `session.resume` without a pending turn.
+     */
+    val isRunning: Boolean get() = status.running || (hasProfile && status == LiveStatus.Starting)
+}
 
 /** The gateway's live sessions by stored session id, as asked at [askedAtMillis] (epoch ms; 0 before any answer). */
 data class LiveSessions(val rows: Map<String, LiveSession> = emptyMap(), val askedAtMillis: Long = 0) {
@@ -110,8 +123,26 @@ class ActiveSessions(
             if (back) wakes.trySend(Unit)
         }
 
-    /** Ends the wait between asks when Herald comes back in sight. */
+    /** Ends the wait between asks when Herald comes back in sight or the profile roster changes. */
     private val wakes = Channel<Unit>(Channel.CONFLATED)
+
+    /** Known profile names and launch profile name for multi-profile polling on authority-backed gateways. */
+    private val knownProfiles = MutableStateFlow<Pair<Set<String>, String?>>(emptySet<String>() to null)
+
+    /**
+     * Registers the gateway's profile roster so authority-backed gateways (Hermes 1.0+), where an unqualified
+     * `session.active_list` only covers the launch profile, also poll every sibling profile's live sessions.
+     * Passing an empty collection clears the roster (e.g. when switching gateways).
+     */
+    fun setProfiles(names: Collection<String>, launchProfile: String? = null) {
+        val cleaned = names.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
+        val launch = launchProfile?.trim()?.takeIf(String::isNotEmpty)
+        val next = if (cleaned.isEmpty()) emptySet<String>() to null else cleaned to (launch ?: knownProfiles.value.second)
+        if (knownProfiles.value != next) {
+            knownProfiles.value = next
+            wakes.trySend(Unit)
+        }
+    }
 
     val live: StateFlow<LiveSessions> = connection.state
         .map { (it as? ConnectionState.Connected)?.client }
@@ -125,10 +156,13 @@ class ActiveSessions(
     private fun poll(client: JsonRpcClient): Flow<LiveSessions> = channelFlow {
         val nudges = Channel<Unit>(Channel.CONFLATED)
         launch { client.events.collect { if (it.type in CHANGES) nudges.trySend(Unit) } }
+        var discoveredProfiles = false
         while (true) {
             val askedAt = clock()
             val rows = try {
-                parse(client.request("session.active_list"))
+                fetchAll(client, discoverIfEmpty = !discoveredProfiles).also {
+                    if (client.sessionAuthority) discoveredProfiles = true
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RpcException) {
@@ -151,16 +185,86 @@ class ActiveSessions(
         }
     }
 
-    private fun parse(result: JsonElement): Map<String, LiveSession> =
+    private suspend fun fetchAll(client: JsonRpcClient, discoverIfEmpty: Boolean): Map<String, LiveSession> {
+        val authority = client.sessionAuthority
+        val primary = parse(
+            client.request("session.active_list"),
+            defaultProfile = null,
+            forceHasProfile = authority,
+        )
+        if (!authority) return primary
+
+        var (profiles, launch) = knownProfiles.value
+        if (profiles.isEmpty() && discoverIfEmpty) {
+            val discovered = discoverProfiles(client)
+            if (discovered != null) {
+                val (names, inferredLaunch) = discovered
+                if (names.isNotEmpty() && knownProfiles.value.first.isEmpty()) {
+                    knownProfiles.value = names to (knownProfiles.value.second ?: inferredLaunch)
+                }
+                profiles = knownProfiles.value.first
+                launch = knownProfiles.value.second
+            }
+        }
+
+        val siblings = profiles.filterNot { name -> launch != null && name.equals(launch, ignoreCase = true) }
+        if (siblings.isEmpty()) return primary
+
+        val merged = LinkedHashMap<String, LiveSession>(primary)
+        val siblingResults = coroutineScope {
+            siblings.map { profileName ->
+                async {
+                    try {
+                        val reply = client.request(
+                            "session.active_list",
+                            buildJsonObject { put("profile", profileName) },
+                        )
+                        parse(reply, defaultProfile = profileName, forceHasProfile = true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Unserved sibling (`profile_mismatch`), starting (`runtime_draining`), or transient error.
+                        null
+                    }
+                }
+            }.awaitAll()
+        }
+        for (rows in siblingResults) {
+            if (rows == null) continue
+            for ((key, session) in rows) {
+                if (key !in merged) merged[key] = session
+            }
+        }
+        return merged
+    }
+
+    private suspend fun discoverProfiles(client: JsonRpcClient): Pair<Set<String>, String?>? = try {
+        val result = client.request("profiles.list", buildJsonObject { put("include_sessions", false) }) as? JsonObject
+        val rows = (result?.get("profiles") as? JsonArray).orEmpty().mapNotNull { runCatching { it.jsonObject }.getOrNull() }
+        val names = rows.mapNotNull { it.string("name")?.takeIf(String::isNotBlank) }.toSet()
+        // Authority `profiles.list` places the launch profile first (`gateway/session_group_controls.py`).
+        val launch = rows.firstOrNull()?.string("name")?.takeIf(String::isNotBlank)
+        names to launch
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun parse(
+        result: JsonElement,
+        defaultProfile: String? = null,
+        forceHasProfile: Boolean = false,
+    ): Map<String, LiveSession> =
         ((result as? JsonObject)?.get("sessions") as? JsonArray).orEmpty().mapNotNull { row ->
             val obj = runCatching { row.jsonObject }.getOrNull() ?: return@mapNotNull null
             val key = obj.string("session_key")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val runtimeId = obj.string("id")?.takeIf { it.isNotBlank() } ?: key
             val source = obj.string("source")?.takeIf { it.isNotBlank() }
-            val explicitProfile = obj.string("profile")?.takeIf { it.isNotBlank() }
+            val explicitProfile = obj.string("profile")?.takeIf { it.isNotBlank() } ?: defaultProfile
             // Authority-backed gateways (Hermes 1.0+) populate `source` and scope an unqualified
             // `session.active_list` call to the launch profile; legacy gateways omit `source` and span profiles.
-            val hasProfile = explicitProfile != null || source != null
+            val hasProfile = forceHasProfile || explicitProfile != null || source != null
             key to LiveSession(
                 runtimeId = runtimeId,
                 status = LiveStatus.parse(obj.string("status")),

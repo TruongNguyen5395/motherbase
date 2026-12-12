@@ -56,10 +56,14 @@ private data class Turn(val running: Boolean, val atMillis: Long)
 class AttentionTracker(
     connection: GatewayConnection,
     host: ChatHost,
-    active: ActiveSessions,
+    private val active: ActiveSessions,
     scope: CoroutineScope,
     private val clock: () -> Long = { getTimeMillis() },
 ) {
+
+    /** Registers the gateway's profile roster so multi-profile authority gateways poll every sibling's live sessions. */
+    fun setProfiles(names: Collection<String>, launchProfile: String? = null) =
+        active.setProfiles(names, launchProfile)
 
     /** Runtime session id to stored session id, for every chat opened while the app runs. */
     private val links = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -78,8 +82,9 @@ class AttentionTracker(
             // same chat may be one already answered (an approval, then the question that followed it).
             requests.values.reversed().forEach { (runtimeId, request, at) ->
                 val storedId = links[runtimeId] ?: return@forEach
+                val liveRow = live.rows[storedId] ?: live.rows[runtimeId] ?: live.rows.values.firstOrNull { it.runtimeId == runtimeId }
                 // Asked after the request came and not waiting: answered elsewhere while this phone missed the word.
-                val stale = live.askedAtMillis > at && live.statuses[storedId] != LiveStatus.Waiting
+                val stale = live.askedAtMillis > at && liveRow?.status != LiveStatus.Waiting
                 if (storedId != openId && storedId !in this && !stale) put(storedId, Waiting.of(request))
             }
             live.statuses.forEach { (storedId, status) ->
@@ -116,12 +121,14 @@ class AttentionTracker(
      */
     val running: StateFlow<Map<String, Boolean>> = combine(links, turns, open, active.live) { links, turns, open, live ->
         buildMap {
-            live.statuses.forEach { (storedId, status) -> put(storedId, status.running) }
+            live.rows.forEach { (storedId, row) -> put(storedId, row.isRunning) }
             turns.forEach { (runtimeId, turn) ->
                 val storedId = links[runtimeId] ?: return@forEach
+                val liveRow = live.rows[storedId] ?: live.rows[runtimeId] ?: live.rows.values.firstOrNull { it.runtimeId == runtimeId }
                 if (turn.atMillis >= live.askedAtMillis) put(storedId, turn.running)
+                else if (liveRow != null) put(storedId, liveRow.isRunning)
                 // The gateway was asked after this event and doesn't list the session: it isn't live, so idle.
-                else if (storedId !in live.statuses) put(storedId, false)
+                else put(storedId, false)
             }
             open?.storedSessionId?.let { put(it, open.running) }
         }

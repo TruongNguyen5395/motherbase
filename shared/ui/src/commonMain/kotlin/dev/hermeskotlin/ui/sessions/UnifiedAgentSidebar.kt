@@ -168,11 +168,23 @@ internal sealed interface ActiveAttentionItem {
     val key: String
     val isRunningItem: Boolean get() = false
     val isCompletedItem: Boolean get() = false
+    /** All session ids (including compressed lineage) represented by this item, if any. */
+    val representedSessionIds: Set<String> get() = emptySet()
+    /** Bot profile name when this item represents a bot-level slot (BotWorking / BotNeedsYou). */
+    val representedBotName: String? get() = null
     fun asCompleted(): ActiveAttentionItem? = null
     fun matchesViewedSession(sessionId: String?): Boolean = false
 
     data class BotNeedsYou(val item: NeedsYou) : ActiveAttentionItem {
         override val key: String get() = "needs:${item.bot.name}"
+        override val representedBotName: String get() = item.bot.name
+        override val representedSessionIds: Set<String>
+            get() = setOfNotNull(
+                item.bot.canonicalSession?.openId,
+                item.bot.canonicalSession?.id,
+                item.bot.workerSession?.openId,
+                item.bot.workerSession?.id,
+            )
     }
 
     data class Dispatch(
@@ -181,12 +193,16 @@ internal sealed interface ActiveAttentionItem {
         val waiting: Waiting?,
         val running: Boolean,
         val completed: Boolean = false,
+        val lineageIds: Set<String> = emptySet(),
     ) : ActiveAttentionItem {
         override val key: String get() = "dispatch:${entry.sessionId}"
         override val isRunningItem: Boolean get() = running && waiting == null && !completed
         override val isCompletedItem: Boolean get() = completed
+        override val representedSessionIds: Set<String>
+            get() = if (lineageIds.isEmpty()) setOf(entry.sessionId) else lineageIds + entry.sessionId
         override fun asCompleted(): ActiveAttentionItem = copy(waiting = null, running = false, completed = true)
-        override fun matchesViewedSession(sessionId: String?): Boolean = sessionId != null && entry.sessionId == sessionId
+        override fun matchesViewedSession(sessionId: String?): Boolean =
+            sessionId != null && (entry.sessionId == sessionId || sessionId in lineageIds)
     }
 
     data class BotWorking(
@@ -197,6 +213,15 @@ internal sealed interface ActiveAttentionItem {
         override val key: String get() = "working:${bot.name}"
         override val isRunningItem: Boolean get() = !completed
         override val isCompletedItem: Boolean get() = completed
+        override val representedBotName: String get() = bot.name
+        override val representedSessionIds: Set<String>
+            get() = setOfNotNull(
+                sessionId,
+                bot.canonicalSession?.openId,
+                bot.canonicalSession?.id,
+                bot.workerSession?.openId,
+                bot.workerSession?.id,
+            )
         override fun asCompleted(): ActiveAttentionItem = copy(completed = true)
         override fun matchesViewedSession(sessionId: String?): Boolean =
             sessionId != null && (
@@ -217,6 +242,11 @@ internal sealed interface ActiveAttentionItem {
         override val key: String get() = "branch:$agentName:${session.id}"
         override val isRunningItem: Boolean get() = running && waiting == null && !completed
         override val isCompletedItem: Boolean get() = completed
+        override val representedSessionIds: Set<String>
+            get() = buildSet {
+                add(session.id)
+                session.lineageIds?.let(::addAll)
+            }
         override fun asCompleted(): ActiveAttentionItem = copy(waiting = null, running = false, completed = true)
         override fun matchesViewedSession(sessionId: String?): Boolean = sessionId != null && session.isChat(sessionId)
     }
@@ -254,11 +284,28 @@ internal class ActiveAttentionRetainer(private val maxRetained: Int = 20) {
     fun reconcile(
         liveItems: List<ActiveAttentionItem>,
         viewedSessionId: String?,
+        liveRunning: Map<String, Boolean> = emptyMap(),
+        liveWaiting: Map<String, Waiting> = emptyMap(),
+        connected: Boolean = true,
     ): List<ActiveAttentionItem> {
         val activeKeys = HashSet<String>(liveItems.size)
+        val activeSessionIds = HashSet<String>()
+        val activeBotNames = HashSet<String>()
         for (item in liveItems) {
             activeKeys += item.key
-            retained.remove(item.key)
+            activeSessionIds += item.representedSessionIds
+            item.representedBotName?.let { activeBotNames += it }
+        }
+
+        // Drop any retained "Done" entry whose session or bot is live/running/waiting again
+        // (including under a different key/type/compressed lineage id).
+        retained.entries.removeAll { (key, entry) ->
+            key in activeKeys ||
+                entry.item.representedSessionIds.any { it in activeSessionIds || liveRunning[it] == true || liveWaiting[it] != null } ||
+                (entry.item.representedBotName != null && entry.item.representedBotName in activeBotNames)
+        }
+
+        for (item in liveItems) {
             if (item.isRunningItem) {
                 trackedRunning[item.key] = item
             } else {
@@ -266,9 +313,37 @@ internal class ActiveAttentionRetainer(private val maxRetained: Int = 20) {
             }
         }
 
-        val finishedKeys = trackedRunning.keys.filter { it !in activeKeys }
-        for (key in finishedKeys) {
-            val prev = trackedRunning.remove(key) ?: continue
+        val keptRunning = ArrayList<ActiveAttentionItem>()
+        val vanishedKeys = trackedRunning.keys.filter { it !in activeKeys }
+        for (key in vanishedKeys) {
+            val prev = trackedRunning[key] ?: continue
+            val ids = prev.representedSessionIds
+            val botName = prev.representedBotName
+
+            // Superseded by another live item for the same session/lineage or bot (e.g. BotWorking -> BotNeedsYou,
+            // BranchSession <-> Dispatch, or compressed session lineage id change): never emit a phantom "Done" row.
+            val supersededByLive =
+                ids.any { it in activeSessionIds } ||
+                    (botName != null && botName in activeBotNames)
+            if (supersededByLive) {
+                trackedRunning.remove(key)
+                continue
+            }
+
+            // Still running/waiting in live attention state (e.g. temporarily missing from cached agentBranches
+            // during reload or pagination refresh): keep showing as running rather than marking "Done".
+            val stillLive = ids.any { liveRunning[it] == true || liveWaiting[it] != null }
+            if (stillLive) {
+                keptRunning += prev
+                continue
+            }
+
+            // Gateway socket disconnected/reconnecting: keep tracking without falsely declaring the turn finished.
+            if (!connected) {
+                continue
+            }
+
+            trackedRunning.remove(key)
             val done = prev.asCompleted() ?: continue
             retained[key] = RetainedEntry(
                 item = done,
@@ -291,8 +366,8 @@ internal class ActiveAttentionRetainer(private val maxRetained: Int = 20) {
             retained.remove(oldest)
         }
 
-        if (retained.isEmpty()) return liveItems
-        return liveItems + retained.values.map { it.item }
+        if (keptRunning.isEmpty() && retained.isEmpty()) return liveItems
+        return liveItems + keptRunning + retained.values.map { it.item }
     }
 }
 
@@ -321,12 +396,35 @@ internal fun buildActiveAttentionItems(
     val runningItems = ArrayList<ActiveAttentionItem>()
     val unreadRoomItems = ArrayList<ActiveAttentionItem>()
 
+    val lineageBySession = HashMap<String, Set<String>>()
+    for ((_, branch) in agentBranches) {
+        for (session in branch.sessions) {
+            val ids = session.lineageIds
+            if (!ids.isNullOrEmpty()) {
+                val all = HashSet<String>(ids.size + 1).apply { add(session.id); addAll(ids) }
+                for (id in all) lineageBySession[id] = all
+            }
+        }
+    }
+    fun isSessionRunning(id: String): Boolean =
+        liveRunning[id] == true || lineageBySession[id]?.any { liveRunning[it] == true } == true
+    fun sessionWaiting(id: String): Waiting? =
+        liveWaiting[id] ?: lineageBySession[id]?.firstNotNullOfOrNull { liveWaiting[it] }
+
     // 1. Waiting Dispatch tasks across all profiles
     for (entry in dispatchSessions.values) {
-        val w = liveWaiting[entry.sessionId] ?: continue
+        val w = sessionWaiting(entry.sessionId) ?: continue
         val ownerName = entry.profile ?: launchProfile ?: Bot.DEFAULT
-        waitingItems += ActiveAttentionItem.Dispatch(entry, botByName[ownerName], waiting = w, running = liveRunning[entry.sessionId] == true)
+        val lineage = lineageBySession[entry.sessionId].orEmpty()
+        waitingItems += ActiveAttentionItem.Dispatch(
+            entry = entry,
+            bot = botByName[ownerName],
+            waiting = w,
+            running = isSessionRunning(entry.sessionId),
+            lineageIds = lineage,
+        )
         seenSessions += entry.sessionId
+        seenSessions.addAll(lineage)
     }
 
     // 2. Bot-level NeedsYou (canonical session waiting, troubles, failing routines)
@@ -345,23 +443,37 @@ internal fun buildActiveAttentionItems(
 
     // 4. Running Dispatch tasks across all profiles
     for (entry in dispatchSessions.values) {
-        if (entry.sessionId in seenSessions) continue
-        if (liveRunning[entry.sessionId] != true) continue
+        val lineage = lineageBySession[entry.sessionId].orEmpty()
+        if (entry.sessionId in seenSessions || lineage.any { it in seenSessions }) continue
+        if (!isSessionRunning(entry.sessionId)) continue
         val ownerName = entry.profile ?: launchProfile ?: Bot.DEFAULT
-        runningItems += ActiveAttentionItem.Dispatch(entry, botByName[ownerName], waiting = null, running = true)
+        runningItems += ActiveAttentionItem.Dispatch(
+            entry = entry,
+            bot = botByName[ownerName],
+            waiting = null,
+            running = true,
+            lineageIds = lineage,
+        )
         seenSessions += entry.sessionId
+        seenSessions.addAll(lineage)
     }
 
-    // 5. Working bots (worker session heartbeat or canonical chat running)
+    // 5. Working bots (worker session heartbeat/live turn or canonical chat running)
     for (bot in bots) {
         if (bot.name in seenBots) continue
         val canonicalIds = listOfNotNull(bot.canonicalSession?.openId, bot.canonicalSession?.id)
-        val canonicalRunning = canonicalIds.any { it !in seenSessions && liveRunning[it] == true }
-        val workerSid = bot.workerSession?.id
-        val workerRunning = bot.isWorking(nowSeconds) && (workerSid == null || workerSid !in seenSessions)
+        val workerIds = listOfNotNull(bot.workerSession?.openId, bot.workerSession?.id)
+        val canonicalRunning = canonicalIds.any { it !in seenSessions && isSessionRunning(it) }
+        val workerLiveRunning = workerIds.any { it !in seenSessions && isSessionRunning(it) }
+        val workerRunning = workerLiveRunning || (bot.isWorking(nowSeconds) && (workerIds.isEmpty() || workerIds.none { it in seenSessions }))
         if (!canonicalRunning && !workerRunning) continue
-        val sid = canonicalIds.firstOrNull { liveRunning[it] == true } ?: workerSid ?: bot.canonicalSession?.openId ?: bot.canonicalSession?.id
+        val sid = canonicalIds.firstOrNull { isSessionRunning(it) }
+            ?: workerIds.firstOrNull { isSessionRunning(it) }
+            ?: workerIds.firstOrNull()
+            ?: canonicalIds.firstOrNull()
         runningItems += ActiveAttentionItem.BotWorking(bot, sessionId = sid)
+        seenSessions.addAll(canonicalIds)
+        seenSessions.addAll(workerIds)
         sid?.let { seenSessions += it }
         seenBots += bot.name
     }
@@ -510,6 +622,7 @@ internal fun UnifiedAgentSidebar(
     showActiveOverview: Boolean,
     reorderingThreads: Boolean,
     openChatId: String? = selectedId,
+    liveConnected: Boolean = true,
     retainer: ActiveAttentionRetainer? = null,
     troubles: Map<String, BotTrouble>,
     failingRoutines: Map<String, CronJob>,
@@ -559,8 +672,8 @@ internal fun UnifiedAgentSidebar(
     val roomFaces = remember(botsState.all, avatars) { BotFaces(botsState.all, avatars) }
     val desktopRooms = botsState.desktopRooms
 
-    val effectiveLiveRunning = remember(liveRunning, selectedId, selectedRunning) {
-        if (selectedRunning && selectedId != null) liveRunning + (selectedId to true) else liveRunning
+    val effectiveLiveRunning = remember(liveRunning, openChatId, selectedRunning) {
+        if (selectedRunning && openChatId != null) liveRunning + (openChatId to true) else liveRunning
     }
     val rawActiveItems = remember(
         showActiveOverview,
@@ -595,9 +708,23 @@ internal fun UnifiedAgentSidebar(
     }
     val fallbackRetainer = remember { ActiveAttentionRetainer() }
     val effectiveRetainer = retainer ?: fallbackRetainer
-    val activeItems = remember(showActiveOverview, rawActiveItems, selectedId, effectiveRetainer) {
+    val activeItems = remember(
+        showActiveOverview,
+        rawActiveItems,
+        selectedId,
+        effectiveLiveRunning,
+        liveWaiting,
+        liveConnected,
+        effectiveRetainer,
+    ) {
         if (!showActiveOverview) emptyList()
-        else effectiveRetainer.reconcile(rawActiveItems, viewedSessionId = selectedId)
+        else effectiveRetainer.reconcile(
+            liveItems = rawActiveItems,
+            viewedSessionId = selectedId,
+            liveRunning = effectiveLiveRunning,
+            liveWaiting = liveWaiting,
+            connected = liveConnected,
+        )
     }
     val listPlacementSpec = remember {
         spring(
@@ -667,9 +794,9 @@ internal fun UnifiedAgentSidebar(
             branchError = branch.error
             rowStatuses = branch.sessions.mapNotNull { s ->
                 val sessionWaiting = liveWaiting[s.id] ?: s.lineageIds?.firstNotNullOfOrNull { liveWaiting[it] }
-                val sessionRunning = (selectedId != null && s.isChat(selectedId) && selectedRunning) ||
-                    liveRunning[s.id] == true ||
-                    s.lineageIds?.any { liveRunning[it] == true } == true
+                val sessionRunning = (openChatId != null && s.isChat(openChatId) && selectedRunning) ||
+                    effectiveLiveRunning[s.id] == true ||
+                    s.lineageIds?.any { effectiveLiveRunning[it] == true } == true
                 RowStatus(sessionWaiting, s.unread, sessionRunning)
                     .takeIf { it.needsAttention || it.running }?.let { s.id to it }
             }.toMap()
@@ -693,15 +820,18 @@ internal fun UnifiedAgentSidebar(
 
         val chat = bot.canonicalSession
         val canonicalSelected = selectedId != null && chat != null && chat.isChat(selectedId)
+        val canonicalOpen = openChatId != null && chat != null && chat.isChat(openChatId)
         val canonicalIds = listOfNotNull(chat?.openId, chat?.id)
+        val workerIds = listOfNotNull(bot.workerSession?.openId, bot.workerSession?.id)
         val botUnread = bot.name in botsState.unread
         val directWaiting = heldUpByBot[bot.name] ?: canonicalIds.firstNotNullOfOrNull { liveWaiting[it] }
-        val directRunning = (canonicalSelected && selectedRunning) ||
+        val directRunning = (canonicalOpen && selectedRunning) ||
             bot.isWorking(nowSeconds) ||
-            canonicalIds.any { liveRunning[it] == true }
+            canonicalIds.any { effectiveLiveRunning[it] == true } ||
+            workerIds.any { effectiveLiveRunning[it] == true }
         val directAttention = botUnread || directWaiting != null
         val botLiveRunning = directRunning ||
-            dispatchSessions.values.any { (it.profile ?: launchProfile ?: Bot.DEFAULT) == bot.name && liveRunning[it.sessionId] == true }
+            dispatchSessions.values.any { (it.profile ?: launchProfile ?: Bot.DEFAULT) == bot.name && effectiveLiveRunning[it.sessionId] == true }
 
         val branchWaitCount = dispatchSessions.values.count {
             (it.profile ?: launchProfile ?: Bot.DEFAULT) == bot.name && liveWaiting[it.sessionId] != null
@@ -732,7 +862,7 @@ internal fun UnifiedAgentSidebar(
                 coordinator = isCoordinator,
                 selected = !isExpanded && hasSelectedChild,
                 unread = botUnread,
-                thinking = canonicalSelected && selectedRunning,
+                thinking = canonicalOpen && selectedRunning,
                 working = botLiveRunning,
                 opening = botsState.opening == bot.name,
                 hidden = hidden,
@@ -782,8 +912,10 @@ internal fun UnifiedAgentSidebar(
                         bot = bot,
                         selected = canonicalSelected,
                         unread = botUnread,
-                        thinking = canonicalSelected && selectedRunning,
-                        working = bot.isWorking(nowSeconds) || canonicalIds.any { liveRunning[it] == true },
+                        thinking = canonicalOpen && selectedRunning,
+                        working = bot.isWorking(nowSeconds) ||
+                            canonicalIds.any { effectiveLiveRunning[it] == true } ||
+                            workerIds.any { effectiveLiveRunning[it] == true },
                         opening = botsState.opening == bot.name,
                         waiting = directWaiting,
                         onClick = { botActions.open(bot) },

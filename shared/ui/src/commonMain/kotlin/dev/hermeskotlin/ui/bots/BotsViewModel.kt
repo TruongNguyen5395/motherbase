@@ -110,7 +110,7 @@ class BotsViewModel(
     private val cron: CronApi,
     private val models: ModelsApi,
     private val host: ChatHost,
-    attention: AttentionTracker,
+    private val attention: AttentionTracker,
     /** The chats saved on this device, which go with their bot. */
     private val cache: OfflineCache? = null,
 ) : ViewModel() {
@@ -523,6 +523,7 @@ class BotsViewModel(
         try {
             val roster = api.roster()
             if (gateway.value != url) return
+            attention.setProfiles(roster.bots.map { it.name })
             chats.note(roster.bots)
             val ordered = roster.bots.forRoster()
             val unread = unread(url, ordered)

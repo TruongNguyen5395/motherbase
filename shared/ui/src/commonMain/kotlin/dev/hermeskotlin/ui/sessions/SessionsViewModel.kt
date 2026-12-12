@@ -179,7 +179,7 @@ class SessionsViewModel(
     private val connection: GatewayConnection,
     private val lastChats: LastChatStore,
     private val profiles: ProfilesApi,
-    attention: AttentionTracker,
+    private val attention: AttentionTracker,
     private val seenStore: SeenStore,
     private val drafts: DraftStore,
     private val projectsApi: ProjectsApi,
@@ -425,7 +425,19 @@ class SessionsViewModel(
                 )
             }.collect { pair ->
                 val (key, branch) = pair ?: return@collect
-                _agentBranches.update { it + (key to branch) }
+                _agentBranches.update { cur ->
+                    val prev = cur[key]
+                    // Preserve cached rows while bind() reloads the profile so active items don't vanish mid-switch.
+                    val merged = if (branch.loading && branch.sessions.isEmpty() && prev != null && prev.sessions.isNotEmpty()) {
+                        branch.copy(
+                            sessions = prev.sessions,
+                            threads = branch.threads.ifEmpty { prev.threads },
+                        )
+                    } else {
+                        branch
+                    }
+                    cur + (key to merged)
+                }
             }
         }
     }
@@ -531,6 +543,7 @@ class SessionsViewModel(
             extraExpandedAgents = emptySet()
             _agentBranches.value = emptyMap()
             activeAttentionRetainer.clear()
+            attention.setProfiles(emptyList(), null)
             viewModelScope.launch {
                 (auth.me(gateway.gatewayUrl) as? ApiResult.Success)?.let { _user.value = it.value }
             }
@@ -547,7 +560,13 @@ class SessionsViewModel(
         profilesJob = viewModelScope.launch {
             val roster = (profiles.roster(url) as? ApiResult.Success)?.value ?: return@launch
             // Another gateway taken up meanwhile has its own profiles.
-            if (gateway?.gatewayUrl == url) _roster.value = roster
+            if (gateway?.gatewayUrl == url) {
+                _roster.value = roster
+                attention.setProfiles(
+                    names = roster.profiles.map { it.name },
+                    launchProfile = roster.takeIf { it.launchKnown }?.launch,
+                )
+            }
         }
     }
 

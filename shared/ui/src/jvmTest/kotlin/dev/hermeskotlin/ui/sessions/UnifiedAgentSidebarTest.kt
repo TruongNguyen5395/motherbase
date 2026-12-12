@@ -546,4 +546,94 @@ class UnifiedAgentSidebarTest {
         val step6Left = retainer.reconcile(emptyList(), viewedSessionId = null)
         assertTrue(step6Left.isEmpty())
     }
+
+    @Test
+    fun activeAttentionRetainerDoesNotFalselyMarkStillRunningOrSupersededItemsDone() {
+        val retainer = ActiveAttentionRetainer()
+        val bot = Bot(name = "coder", displayName = "Coder", canonicalSession = BotSession(id = "c-coder"))
+
+        // 1. BotWorking transitioning to BotNeedsYou must NOT leave a phantom "Done" row alongside NeedsYou.
+        val botWorking = ActiveAttentionItem.BotWorking(bot, sessionId = "c-coder")
+        retainer.reconcile(listOf(botWorking), viewedSessionId = "other")
+        val botNeedsYou = ActiveAttentionItem.BotNeedsYou(NeedsYou.Answer(bot, Waiting.Approval))
+        val afterNeedsYou = retainer.reconcile(listOf(botNeedsYou), viewedSessionId = "other")
+        assertEquals(listOf("needs:coder"), afterNeedsYou.map { it.key })
+        assertTrue(afterNeedsYou.none { it.isCompletedItem })
+
+        // 2. BranchSession temporarily absent from liveItems (e.g. reload/pagination) while still in liveRunning
+        //    stays running instead of flipping to "Done".
+        val branch = ActiveAttentionItem.BranchSession(
+            agentName = "coder",
+            bot = bot,
+            session = SessionSummary(id = "s-2", title = "Long task", lineageIds = listOf("s-1")),
+            waiting = null,
+            running = true,
+        )
+        retainer.reconcile(listOf(branch), viewedSessionId = "other", liveRunning = mapOf("s-2" to true))
+        val whileStillLive = retainer.reconcile(emptyList(), viewedSessionId = "other", liveRunning = mapOf("s-2" to true))
+        assertEquals(1, whileStillLive.size)
+        assertFalse(whileStillLive.first().isCompletedItem)
+        assertTrue(whileStillLive.first().isRunningItem)
+
+        // 3. Disconnected/reconnecting socket must NOT mark tracked running items "Done".
+        val whileDisconnected = retainer.reconcile(emptyList(), viewedSessionId = "other", liveRunning = emptyMap(), connected = false)
+        assertTrue(whileDisconnected.none { it.isCompletedItem })
+
+        // 4. BranchSession promoted to Dispatch (same session id, different key) must NOT leave a phantom "Done" row.
+        val promotedDispatch = ActiveAttentionItem.Dispatch(
+            entry = DispatchSessionEntry("s-2", "t-9", "Long task", profile = "coder"),
+            bot = bot,
+            waiting = null,
+            running = true,
+        )
+        val afterPromotion = retainer.reconcile(listOf(promotedDispatch), viewedSessionId = "other", liveRunning = mapOf("s-2" to true))
+        assertEquals(listOf("dispatch:s-2"), afterPromotion.map { it.key })
+        assertTrue(afterPromotion.none { it.isCompletedItem })
+
+        // 5. Once genuinely finished while connected, transitions to "Done"; if it starts running again via liveRunning,
+        //    the stale "Done" entry is immediately cleared.
+        val finished = retainer.reconcile(emptyList(), viewedSessionId = "other", liveRunning = mapOf("s-2" to false), connected = true)
+        assertEquals(1, finished.size)
+        assertTrue(finished.first().isCompletedItem)
+
+        val resumed = retainer.reconcile(emptyList(), viewedSessionId = "s-2", liveRunning = mapOf("s-2" to true), connected = true)
+        assertTrue(resumed.none { it.isCompletedItem })
+    }
+
+    @Test
+    fun buildActiveAttentionItemsKeepsLongWorkerAndCompressedDispatchRunning() {
+        val coder = Bot(
+            name = "coder",
+            displayName = "Coder",
+            canonicalSession = BotSession(id = "c-coder"),
+            // Heartbeat is older than 120s window, but liveRunning confirms worker is still active.
+            workerSession = BotSession(id = "w-long", lastActive = 100.0, title = "Long worker"),
+        )
+        val dispatch = mapOf(
+            "d-old" to DispatchSessionEntry("d-old", "t-1", "Compressed task", profile = "coder"),
+        )
+        val branches = mapOf(
+            "coder" to AgentBranchState(
+                sessions = listOf(
+                    SessionSummary(id = "d-new", title = "Compressed task", lineageIds = listOf("d-old")),
+                ),
+            ),
+        )
+        val items = buildActiveAttentionItems(
+            bots = listOf(coder),
+            needsYou = emptyList(),
+            dispatchSessions = dispatch,
+            dispatchRooms = emptyMap(),
+            rooms = emptyList(),
+            desktopRooms = emptyList(),
+            unreadRooms = emptySet(),
+            liveWaiting = emptyMap(),
+            liveRunning = mapOf("w-long" to true, "d-new" to true),
+            agentBranches = branches,
+            nowSeconds = 500.0,
+            launchProfile = "default",
+        )
+        assertEquals(listOf("dispatch:d-old", "working:coder"), items.map { it.key })
+        assertTrue(items.all { it.isRunningItem })
+    }
 }
