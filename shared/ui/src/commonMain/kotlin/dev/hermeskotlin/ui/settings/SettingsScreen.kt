@@ -116,6 +116,7 @@ import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Clock
 import com.composables.icons.lucide.Gauge
 import com.composables.icons.lucide.Globe
+import com.composables.icons.lucide.HeartPulse
 import com.composables.icons.lucide.Image
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.LayoutGrid
@@ -267,6 +268,7 @@ fun SettingsScreen(
     var appIconOpen by remember { mutableStateOf(false) }
     var startInstructionOpen by remember { mutableStateOf(false) }
     var sidebarPagesOpen by remember { mutableStateOf(false) }
+    var pulseOpen by remember { mutableStateOf(false) }
     // Saveable, and open again after a pick redraws the screens, so a new language shows on the page it was picked on.
     var languageOpen by rememberSaveable { mutableStateOf(LanguagePageReturn.take()) }
     var connectedDevicesOpen by remember { mutableStateOf(false) }
@@ -275,10 +277,10 @@ fun SettingsScreen(
     val language = rememberLanguageChoice()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     LaunchedEffect(gateway, profile) { viewModel.bind(gateway, profile) }
-    PlatformBackHandler(enabled = !checkOpen && !phoneToolsOpen && !appIconOpen && !startInstructionOpen && !callTargetOpen && !languageOpen && !connectedDevicesOpen && !sidebarPagesOpen, onBack = onBack)
+    PlatformBackHandler(enabled = !checkOpen && !phoneToolsOpen && !appIconOpen && !startInstructionOpen && !callTargetOpen && !languageOpen && !connectedDevicesOpen && !sidebarPagesOpen && !pulseOpen, onBack = onBack)
     // A page opened over Settings takes the keyboard from the search, so nothing typed there lands in a hidden query.
     val focus = LocalFocusManager.current
-    val pageOver = phoneToolsOpen || appIconOpen || startInstructionOpen || callTargetOpen || languageOpen || connectedDevicesOpen || sidebarPagesOpen
+    val pageOver = phoneToolsOpen || appIconOpen || startInstructionOpen || callTargetOpen || languageOpen || connectedDevicesOpen || sidebarPagesOpen || pulseOpen
     LaunchedEffect(pageOver) { if (pageOver) focus.clearFocus() }
     // The desktop lists the sections beside the page; they say here where they start.
     val anchors = remember { mutableStateMapOf<String, Int>() }
@@ -312,6 +314,7 @@ fun SettingsScreen(
         onOpenStartInstruction = { startInstructionOpen = true },
         onOpenConnectedDevices = { connectedDevicesOpen = true },
         onOpenSidebarPages = { sidebarPagesOpen = true },
+        onOpenPulse = { pulseOpen = true },
         suggestions = suggestions,
         onInstallSuggestions = viewModel::installSuggestions,
         onCheckSuggestions = viewModel::checkSuggestions,
@@ -333,6 +336,7 @@ fun SettingsScreen(
     }
     if (appIconOpen) AppIconScreen(onBack = { appIconOpen = false })
     if (sidebarPagesOpen) SidebarPagesScreen(settings, viewModel::update, onBack = { sidebarPagesOpen = false })
+    if (pulseOpen) PulseSettingsScreen(onBack = { pulseOpen = false })
     if (languageOpen) LanguageScreen(onBack = { languageOpen = false })
     ConnectionCheckSheet(
         visible = checkOpen,
@@ -421,6 +425,7 @@ internal fun SettingsView(
     onOpenStartInstruction: () -> Unit = {},
     onOpenConnectedDevices: () -> Unit = {},
     onOpenSidebarPages: () -> Unit = {},
+    onOpenPulse: () -> Unit = {},
     /** Where the Next Prompt plugin behind Suggested replies stands on the gateway. */
     suggestions: SuggestionsPlugin = SuggestionsPlugin.Checking,
     onInstallSuggestions: () -> Unit = {},
@@ -794,6 +799,13 @@ internal fun SettingsView(
                         installAsked = false
                         onPushAnywhere(true)
                     }
+                    NavRow(
+                        title = stringResource(Res.string.settings_proactive_pulse),
+                        detail = stringResource(Res.string.settings_proactive_pulse_detail),
+                        icon = Lucide.HeartPulse,
+                        onClick = onOpenPulse,
+                    )
+                    Divider()
                     SwitchRow(
                         title = stringResource(Res.string.settings_notify_requests),
                         detail = if (isDesktop) stringResource(Res.string.settings_notify_requests_desktop_detail) else stringResource(Res.string.settings_notify_requests_detail),

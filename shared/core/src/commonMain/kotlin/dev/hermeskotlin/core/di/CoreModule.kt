@@ -12,6 +12,7 @@ import dev.hermeskotlin.core.phone.AgentScreens
 import dev.hermeskotlin.core.chat.ChatHost
 import dev.hermeskotlin.core.chat.ChatLinks
 import dev.hermeskotlin.core.chat.InlineProposalApi
+import dev.hermeskotlin.core.pulse.PulseApi
 import dev.hermeskotlin.core.chat.DraftStore
 import dev.hermeskotlin.core.chat.SessionWatcher
 import dev.hermeskotlin.core.sessions.ActiveSessions
@@ -172,6 +173,7 @@ val coreModule = module {
     single { NtfyClient(get(named(OUTSIDE_CLIENT))) }
     single { PushApi(get()) }
     single { InlineProposalApi(get()) }
+    single { PulseApi(get()) }
     single { InboxStore(get()) }
     single { InboxLinks() }
     single { DisplayApi(get()) }
