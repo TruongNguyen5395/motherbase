@@ -90,6 +90,7 @@ import dev.hermeskotlin.core.sessions.SessionSummary
 import dev.hermeskotlin.core.tasks.DispatchRoomEntry
 import dev.hermeskotlin.core.tasks.DispatchSessionEntry
 import dev.hermeskotlin.core.threads.ChatThread
+import dev.hermeskotlin.designsystem.accent
 import dev.hermeskotlin.designsystem.accentSoft
 import dev.hermeskotlin.designsystem.accentText
 import dev.hermeskotlin.designsystem.body
@@ -161,6 +162,19 @@ internal fun orderAgentsForSidebar(bots: List<Bot>, coordinatorProfile: String?)
     val coord = coordinatorProfile?.trim()?.takeIf { it.isNotEmpty() } ?: return rosterOrdered
     val primary = rosterOrdered.firstOrNull { it.name.equals(coord, ignoreCase = true) } ?: return rosterOrdered
     return listOf(primary) + rosterOrdered.filterNot { it.name == primary.name }
+}
+
+/**
+ * Resolves the primary assistant pinned above the workspace nav grid: matches [coordinatorProfile] when
+ * provided, or a bot explicitly marked [Bot.isDefault]. Returns null when neither is set so single-bot or
+ * non-coordinator rosters stay inside the standard agent tree.
+ */
+internal fun resolvePrimarySidebarBot(orderedVisible: List<Bot>, coordinatorProfile: String?): Bot? {
+    val coord = coordinatorProfile?.trim()?.takeIf { it.isNotEmpty() }
+    if (coord != null) {
+        orderedVisible.firstOrNull { it.name.equals(coord, ignoreCase = true) }?.let { return it }
+    }
+    return orderedVisible.firstOrNull { it.isDefault }
 }
 
 /** An active or attention-needed item across any agent or room, surfaced in the top overview strip. */
@@ -658,10 +672,17 @@ internal fun UnifiedAgentSidebar(
     onDismissRoomsNotice: () -> Unit,
     onRetryBots: () -> Unit,
     onDismissBotsNotice: () -> Unit,
+    onOpenPrimaryDirect: (Bot) -> Unit = botActions::open,
     top: @Composable () -> Unit,
 ) {
     val orderedVisible = remember(botsState.bots, coordinatorProfile) {
         orderAgentsForSidebar(botsState.bots, coordinatorProfile)
+    }
+    val primaryBot = remember(orderedVisible, coordinatorProfile) {
+        resolvePrimarySidebarBot(orderedVisible, coordinatorProfile)
+    }
+    val specialistVisible = remember(orderedVisible, primaryBot) {
+        if (primaryBot == null) orderedVisible else orderedVisible.filterNot { it.name == primaryBot.name }
     }
     val orderedHidden = remember(botsState.hidden, coordinatorProfile) {
         orderAgentsForSidebar(botsState.hidden, coordinatorProfile)
@@ -756,7 +777,7 @@ internal fun UnifiedAgentSidebar(
         needsYou.filterIsInstance<NeedsYou.Answer>().associate { it.bot.name to it.waiting }
     }
 
-    fun LazyListScope.agentBlock(bot: Bot, hidden: Boolean) {
+    fun LazyListScope.agentBlock(bot: Bot, hidden: Boolean, pinnedPrimary: Boolean = false) {
         val isExpanded = bot.name in expandedAgents
         val isCoordinator = coordinatorProfile != null && bot.name.equals(coordinatorProfile, ignoreCase = true)
         val isBound = bot.name == boundAgentName
@@ -855,35 +876,67 @@ internal fun UnifiedAgentSidebar(
 
         item(key = "agent:${bot.name}") {
             Box(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-            AgentHeaderRow(
-                bot = bot,
-                picture = avatars[bot.name]?.takeIf { dev.hermeskotlin.core.bots.showsPicture(bot, it) },
-                expanded = isExpanded,
-                coordinator = isCoordinator,
-                selected = !isExpanded && hasSelectedChild,
-                unread = botUnread,
-                thinking = canonicalOpen && selectedRunning,
-                working = botLiveRunning,
-                opening = botsState.opening == bot.name,
-                hidden = hidden,
-                showHandle = bot.label.lowercase() in sameName,
-                trouble = troubles[bot.name],
-                failingRoutine = failingRoutines[bot.name],
-                waiting = directWaiting,
-                extraWaitCount = branchWaitCount,
-                screenState = screenStates[bot.name],
-                showScreenAction = showScreenAction,
-                attentionFilter = activeAttentionFilter,
-                runningCount = runningCount,
-                attentionCount = attentionCount,
-                botActions = botActions,
-                pageCallbacks = pageCallbacks,
-                onSelectFilter = applyFilter,
-                onToggle = { onToggleAgent(bot) },
-                onNewChat = { onNewChatInAgent(bot) },
-                onStartOver = { startOverTarget = bot },
-                onDelete = { deleteTarget = bot },
-            )
+                if (pinnedPrimary) {
+                    PrimaryAgentAnchorRow(
+                        bot = bot,
+                        picture = avatars[bot.name]?.takeIf { dev.hermeskotlin.core.bots.showsPicture(bot, it) },
+                        expanded = isExpanded,
+                        coordinator = isCoordinator,
+                        selected = canonicalSelected || (!isExpanded && hasSelectedChild),
+                        unread = botUnread,
+                        thinking = canonicalOpen && selectedRunning,
+                        working = botLiveRunning,
+                        opening = botsState.opening == bot.name,
+                        showHandle = bot.label.lowercase() in sameName,
+                        trouble = troubles[bot.name],
+                        failingRoutine = failingRoutines[bot.name],
+                        waiting = directWaiting,
+                        extraWaitCount = branchWaitCount,
+                        screenState = screenStates[bot.name],
+                        showScreenAction = showScreenAction,
+                        attentionFilter = activeAttentionFilter,
+                        runningCount = runningCount,
+                        attentionCount = attentionCount,
+                        botActions = botActions,
+                        pageCallbacks = pageCallbacks,
+                        onSelectFilter = applyFilter,
+                        onOpenDirect = { onOpenPrimaryDirect(bot) },
+                        onToggle = { onToggleAgent(bot) },
+                        onNewChat = { onNewChatInAgent(bot) },
+                        onStartOver = { startOverTarget = bot },
+                        onDelete = { deleteTarget = bot },
+                    )
+                } else {
+                    AgentHeaderRow(
+                        bot = bot,
+                        picture = avatars[bot.name]?.takeIf { dev.hermeskotlin.core.bots.showsPicture(bot, it) },
+                        expanded = isExpanded,
+                        coordinator = isCoordinator,
+                        selected = !isExpanded && hasSelectedChild,
+                        unread = botUnread,
+                        thinking = canonicalOpen && selectedRunning,
+                        working = botLiveRunning,
+                        opening = botsState.opening == bot.name,
+                        hidden = hidden,
+                        showHandle = bot.label.lowercase() in sameName,
+                        trouble = troubles[bot.name],
+                        failingRoutine = failingRoutines[bot.name],
+                        waiting = directWaiting,
+                        extraWaitCount = branchWaitCount,
+                        screenState = screenStates[bot.name],
+                        showScreenAction = showScreenAction,
+                        attentionFilter = activeAttentionFilter,
+                        runningCount = runningCount,
+                        attentionCount = attentionCount,
+                        botActions = botActions,
+                        pageCallbacks = pageCallbacks,
+                        onSelectFilter = applyFilter,
+                        onToggle = { onToggleAgent(bot) },
+                        onNewChat = { onNewChatInAgent(bot) },
+                        onStartOver = { startOverTarget = bot },
+                        onDelete = { deleteTarget = bot },
+                    )
+                }
             }
         }
 
@@ -900,7 +953,7 @@ internal fun UnifiedAgentSidebar(
             }
         }
 
-        val showDirectChat = when (activeAttentionFilter) {
+        val showDirectChat = !pinnedPrimary && when (activeAttentionFilter) {
             AttentionFilter.All -> true
             AttentionFilter.Running -> directRunning
             AttentionFilter.NeedsAttention -> directAttention
@@ -1106,6 +1159,19 @@ internal fun UnifiedAgentSidebar(
             modifier = Modifier.fillMaxSize().testTag("unified_agent_sidebar_list"),
             contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 96.dp),
         ) {
+            if (primaryBot != null) {
+                agentBlock(primaryBot, hidden = false, pinnedPrimary = true)
+                item(key = "primary-hub-divider") {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 5.dp)
+                            .height(1.dp)
+                            .background(Theme[colors][stroke]),
+                    )
+                }
+            }
+
             item(key = "top") { top() }
 
             item(key = "active-overview-label", contentType = SectionLabelType) {
@@ -1145,8 +1211,11 @@ internal fun UnifiedAgentSidebar(
 
             item(key = "agents-label", contentType = SectionLabelType) {
                 val agentsTop by animateDpAsState(if (activeItems.isEmpty()) 0.dp else 6.dp, animationSpec = tween(220))
+                val agentsSectionLabel = stringResource(
+                    if (primaryBot != null) Res.string.sessions_specialists_section else Res.string.sessions_agents_section,
+                )
                 Box(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                    SectionHeader(stringResource(Res.string.sessions_agents_section), top = agentsTop) {
+                    SectionHeader(agentsSectionLabel, top = agentsTop) {
                         IconButton(
                             Lucide.Plus,
                             contentDescription = stringResource(Res.string.bots_new_bot),
@@ -1169,7 +1238,7 @@ internal fun UnifiedAgentSidebar(
                 botsState.all.isEmpty() -> item(key = "agents-empty") { ListNotice(stringResource(Res.string.bots_none)) }
             }
 
-            orderedVisible.forEach { bot -> agentBlock(bot, hidden = false) }
+            specialistVisible.forEach { bot -> agentBlock(bot, hidden = false) }
 
             if (orderedHidden.isNotEmpty()) {
                 item(key = "hidden-agents-toggle") {
@@ -1330,6 +1399,267 @@ private fun ActiveFilterBanner(filter: AttentionFilter, onClear: () -> Unit) {
                 .clickable(onClick = onClear)
                 .padding(horizontal = 4.dp, vertical = 2.dp),
         )
+    }
+}
+
+/**
+ * Pinned top anchor for the primary assistant (PA 1 layout): tapping the row opens its permanent Direct Chat
+ * directly without a heavy border box, using a 2.5dp left accent hairline when selected. The trailing chevron
+ * expands/collapses its ad-hoc chats while `+` starts a fresh chat and `⋯` opens full agent actions.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PrimaryAgentAnchorRow(
+    bot: Bot,
+    picture: ByteArray?,
+    expanded: Boolean,
+    coordinator: Boolean,
+    selected: Boolean,
+    unread: Boolean,
+    thinking: Boolean,
+    working: Boolean,
+    opening: Boolean,
+    showHandle: Boolean,
+    trouble: BotTrouble?,
+    failingRoutine: CronJob?,
+    waiting: Waiting?,
+    extraWaitCount: Int,
+    screenState: ProfileScreenState?,
+    showScreenAction: Boolean,
+    attentionFilter: AttentionFilter,
+    runningCount: Int,
+    attentionCount: Int,
+    botActions: BotActions,
+    pageCallbacks: AgentPageCallbacks,
+    onSelectFilter: (AttentionFilter) -> Unit,
+    onOpenDirect: () -> Unit,
+    onToggle: () -> Unit,
+    onNewChat: () -> Unit,
+    onStartOver: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val shape = RoundedCornerShape(Theme[radii][if (isDesktop) radiusSmall else radiusMedium])
+    val haptics = LocalHapticFeedback.current
+    var menuOpen by remember { mutableStateOf(false) }
+    var contextMenuOpen by remember { mutableStateOf(false) }
+
+    val status = resolveBotStatusLine(bot, thinking, working, trouble, failingRoutine, waiting)
+    val effectiveTone = if (extraWaitCount > 0 && status.tone != BotTone.Attention) BotTone.Attention else status.tone
+    val showStatusLine = opening ||
+        trouble != null ||
+        failingRoutine != null ||
+        waiting != null ||
+        extraWaitCount > 0 ||
+        thinking ||
+        working ||
+        unread
+
+    val archivedWord = stringResource(Res.string.sessions_nav_archived)
+    val configWord = stringResource(Res.string.sessions_nav_config)
+    val capabilitiesWord = stringResource(Res.string.sessions_nav_capabilities)
+    val pluginsWord = stringResource(Res.string.sessions_nav_plugins)
+    val insightsWord = stringResource(Res.string.sessions_nav_insights)
+
+    val extraItems = listOf(
+        RowMenuItem(archivedWord, Lucide.Archive) { pageCallbacks.onOpenArchived(bot) },
+        RowMenuItem(configWord, Lucide.SlidersHorizontal) { pageCallbacks.onOpenConfig(bot) },
+        RowMenuItem(capabilitiesWord, Lucide.Blocks) { pageCallbacks.onOpenCapabilities(bot) },
+        RowMenuItem(pluginsWord, Lucide.Puzzle) { pageCallbacks.onOpenPlugins(bot) },
+        RowMenuItem(insightsWord, Lucide.ChartColumn) { pageCallbacks.onOpenInsights(bot) },
+    )
+    val menuItems = rememberBotMenuItems(
+        bot = bot,
+        hidden = false,
+        trouble = trouble,
+        screenState = screenState,
+        showScreenAction = showScreenAction,
+        actions = botActions,
+        onStartOver = onStartOver,
+        onDelete = onDelete,
+        extraItems = extraItems,
+    )
+
+    val openDirectLabel = stringResource(Res.string.sessions_primary_open_direct, bot.label)
+    val toggleLabel = stringResource(Res.string.sessions_primary_toggle_chats, bot.label)
+    val stateLabel = stringResource(if (expanded) Res.string.sessions_expanded else Res.string.sessions_collapsed)
+
+    Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = if (expanded) 4.dp else 1.dp)) {
+        RowContextMenu(contextMenuOpen, onDismiss = { contextMenuOpen = false }, items = menuItems)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .heightIn(min = if (isDesktop) 38.dp else MinTouchTarget)
+                .clip(shape)
+                .background(
+                    when {
+                        selected -> Theme[colors][accentSoft]
+                        menuOpen || contextMenuOpen -> Theme[colors][text].copy(alpha = 0.08f)
+                        else -> Theme[colors][surface].copy(alpha = 0f)
+                    },
+                )
+                .then(if (isDesktop) Modifier.onSecondaryPress { contextMenuOpen = true } else Modifier)
+                .padding(end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selected) {
+                Box(
+                    Modifier
+                        .padding(vertical = 6.dp)
+                        .width(2.5.dp)
+                        .fillMaxHeight()
+                        .background(Theme[colors][accent], RoundedCornerShape(999.dp)),
+                )
+            }
+            Row(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .testTag("primary_hub_row_${bot.name}")
+                    .clip(shape)
+                    .handCursor()
+                    .combinedClickable(
+                        onClick = onOpenDirect,
+                        onClickLabel = openDirectLabel,
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menuOpen = true
+                        },
+                        onLongClickLabel = stringResource(Res.string.bots_actions_of, bot.label),
+                        interactionSource = null,
+                        indication = rememberHoverIndication(Theme[colors][text]),
+                    )
+                    .semantics { this.selected = selected }
+                    .padding(start = if (selected) 7.5.dp else 10.dp, end = 4.dp, top = if (isDesktop) 5.dp else 7.dp, bottom = if (isDesktop) 5.dp else 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BotAvatar(bot, picture, size = if (isDesktop) 24.dp else 28.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            bot.label,
+                            style = Theme[typography][body].copy(
+                                fontSize = if (isDesktop) 14.sp else 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = Theme[colors][text],
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (coordinator) {
+                            Text(
+                                stringResource(Res.string.sessions_agent_coordinator),
+                                style = Theme[typography][caption].copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+                                color = Theme[colors][accentText],
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .background(Theme[colors][accentSoft], RoundedCornerShape(Theme[radii][radiusSmall]))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                        if (showHandle) {
+                            Text(
+                                "@${bot.name}",
+                                style = Theme[typography][code].copy(fontSize = 11.sp),
+                                color = Theme[colors][textTertiary],
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (trouble != null || failingRoutine != null) {
+                            UnstyledIcon(Lucide.TriangleAlert, contentDescription = null, tint = Theme[colors][warning], modifier = Modifier.size(12.dp))
+                        }
+                    }
+                    if (showStatusLine) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (opening) Spinner(Modifier.size(10.dp)) else StatusDot(effectiveTone, unread)
+                            Text(
+                                status.text,
+                                style = Theme[typography][caption].copy(
+                                    fontSize = 11.5.sp,
+                                    fontStyle = if (status.italic) FontStyle.Italic else FontStyle.Normal,
+                                ),
+                                color = when (effectiveTone) {
+                                    BotTone.Attention -> Theme[colors][warning]
+                                    BotTone.Active -> Theme[colors][accentText]
+                                    BotTone.Idle -> Theme[colors][textTertiary]
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(if (isDesktop) 28.dp else 36.dp)
+                        .testTag("agent_row_${bot.name}")
+                        .clip(shape)
+                        .handCursor()
+                        .clickable(onClick = onToggle, onClickLabel = toggleLabel)
+                        .semantics { stateDescription = stateLabel },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    UnstyledIcon(
+                        if (expanded) Lucide.ChevronDown else Lucide.ChevronRight,
+                        contentDescription = toggleLabel,
+                        tint = Theme[colors][textTertiary],
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                IconButton(
+                    Lucide.Plus,
+                    contentDescription = stringResource(Res.string.bots_new_chat_with, bot.label),
+                    onClick = onNewChat,
+                    tint = Theme[colors][textTertiary],
+                )
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onExpandedChange = { menuOpen = it },
+                    items = {
+                        Text(
+                            stringResource(Res.string.sessions_folder_filter).uppercase(),
+                            style = Theme[typography][eyebrow].copy(fontSize = 10.sp),
+                            color = Theme[colors][textTertiary],
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                        MenuChoice(
+                            text = stringResource(Res.string.sessions_filter_all),
+                            icon = Lucide.ListFilter,
+                            selected = attentionFilter == AttentionFilter.All,
+                            onClick = { menuOpen = false; onSelectFilter(AttentionFilter.All) },
+                        )
+                        MenuChoice(
+                            text = stringResource(Res.string.sessions_status_running),
+                            icon = Lucide.Zap,
+                            selected = attentionFilter == AttentionFilter.Running,
+                            count = runningCount.takeIf { it > 0 },
+                            onClick = { menuOpen = false; onSelectFilter(AttentionFilter.Running) },
+                        )
+                        MenuChoice(
+                            text = stringResource(Res.string.sessions_filter_needs_you),
+                            icon = Lucide.TriangleAlert,
+                            selected = attentionFilter == AttentionFilter.NeedsAttention,
+                            count = attentionCount.takeIf { it > 0 },
+                            onClick = { menuOpen = false; onSelectFilter(AttentionFilter.NeedsAttention) },
+                        )
+                        MenuSeparator()
+                        menuItems().forEach { item -> MenuAction(item.label, item.icon, { menuOpen = false; item.run() }) }
+                    },
+                ) {
+                    IconButton(
+                        Lucide.Ellipsis,
+                        contentDescription = stringResource(Res.string.bots_actions_of, bot.label),
+                        onClick = { menuOpen = true },
+                        tint = Theme[colors][textTertiary],
+                    )
+                }
+            }
+        }
     }
 }
 

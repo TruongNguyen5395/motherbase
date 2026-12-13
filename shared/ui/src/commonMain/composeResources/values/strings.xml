@@ -349,4 +349,9 @@
     <string name="settings_sidebar_active_overview_detail">Pin running and attention-needed tasks across all agents at the top of the sidebar.</string>
     <string name="settings_sidebar_multi_expand">Expand multiple agents</string>
     <string name="settings_sidebar_multi_expand_detail">Keep multiple agents open at once. Off, opening one closes the others.</string>
+    <string name="settings_open_primary_chat">Open primary assistant on launch</string>
+    <string name="settings_open_primary_chat_detail">Focus the primary assistant’s direct chat automatically when starting the app.</string>
+    <string name="sessions_specialists_section">Specialist agents</string>
+    <string name="sessions_primary_open_direct">Open %1$s direct chat</string>
+    <string name="sessions_primary_toggle_chats">Toggle %1$s chats</string>
 </resources>

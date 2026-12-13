@@ -349,4 +349,9 @@
     <string name="settings_sidebar_active_overview_detail">Épingler en haut les tâches en cours ou en attente de tous les agents.</string>
     <string name="settings_sidebar_multi_expand">Déplier plusieurs agents</string>
     <string name="settings_sidebar_multi_expand_detail">Garder plusieurs agents ouverts en même temps. Désactivé, en ouvrir un ferme les autres.</string>
+    <string name="settings_open_primary_chat">Ouvrir l’assistant principal au lancement</string>
+    <string name="settings_open_primary_chat_detail">Afficher automatiquement la discussion directe de l’assistant principal à l’ouverture.</string>
+    <string name="sessions_specialists_section">Agents spécialisés</string>
+    <string name="sessions_primary_open_direct">Ouvrir la discussion directe avec %1$s</string>
+    <string name="sessions_primary_toggle_chats">Afficher ou masquer les discussions de %1$s</string>
 </resources>

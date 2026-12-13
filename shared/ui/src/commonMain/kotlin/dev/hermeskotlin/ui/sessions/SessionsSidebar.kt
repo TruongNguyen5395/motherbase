@@ -453,7 +453,8 @@ fun SessionsSidebar(
             val resolved = effectiveBots.all.firstOrNull { it.name == initial }?.name
                 ?: effectiveBots.bots.firstOrNull()?.name
                 ?: initial
-            expandedAgents = setOf(resolved)
+            // Primary hub sits pinned above NavGrid; keep its ad-hoc chat branch collapsed by default.
+            expandedAgents = if (resolved.equals(coordinatorProfile, ignoreCase = true)) emptySet() else setOf(resolved)
             initializedExpanded = true
         }
     }
@@ -1250,6 +1251,10 @@ fun SessionsSidebar(
                                 viewModel.refresh()
                             },
                             onDismissBotsNotice = bots::dismissNotice,
+                            onOpenPrimaryDirect = { bot ->
+                                userPickedAgent = bot.name
+                                bots.open(bot) { id, readUpTo -> onOpenBot(bot, id, readUpTo) }
+                            },
                             top = { navGrid(6.dp) },
                         )
                         CreateRoomDialog(

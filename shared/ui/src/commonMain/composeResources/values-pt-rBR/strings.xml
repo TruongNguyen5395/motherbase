@@ -349,4 +349,9 @@
     <string name="settings_sidebar_active_overview_detail">Fixar tarefas em execução ou pendentes de todos os agentes no topo da barra lateral.</string>
     <string name="settings_sidebar_multi_expand">Expandir vários agentes</string>
     <string name="settings_sidebar_multi_expand_detail">Manter vários agentes abertos ao mesmo tempo. Desativado, abrir um fecha os outros.</string>
+    <string name="settings_open_primary_chat">Abrir assistente principal ao iniciar</string>
+    <string name="settings_open_primary_chat_detail">Focar automaticamente o chat direto do assistente principal ao abrir o app.</string>
+    <string name="sessions_specialists_section">Agentes especialistas</string>
+    <string name="sessions_primary_open_direct">Abrir chat direto com %1$s</string>
+    <string name="sessions_primary_toggle_chats">Mostrar ou ocultar chats de %1$s</string>
 </resources>

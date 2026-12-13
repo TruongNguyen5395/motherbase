@@ -347,4 +347,9 @@
     <string name="settings_sidebar_active_overview_detail">在侧边栏顶部置顶显示所有智能体的运行中和待确认任务。</string>
     <string name="settings_sidebar_multi_expand">同时展开多个智能体</string>
     <string name="settings_sidebar_multi_expand_detail">允许同时展开多个智能体。关闭时，展开一个会自动收起其余智能体。</string>
+    <string name="settings_open_primary_chat">启动时打开主助手对话</string>
+    <string name="settings_open_primary_chat_detail">启动应用时自动定位到主助手的直接对话。</string>
+    <string name="sessions_specialists_section">专业智能体</string>
+    <string name="sessions_primary_open_direct">打开与 %1$s 的直接对话</string>
+    <string name="sessions_primary_toggle_chats">展开或收起 %1$s 的会话</string>
 </resources>

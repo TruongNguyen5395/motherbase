@@ -554,6 +554,13 @@ internal fun SettingsView(
                     }
                     Divider()
                     SwitchRow(
+                        title = stringResource(Res.string.settings_open_primary_chat),
+                        detail = stringResource(Res.string.settings_open_primary_chat_detail),
+                        checked = settings.openPrimaryDirectChatOnLaunch,
+                        onCheckedChange = { on -> onUpdate { it.copy(openPrimaryDirectChatOnLaunch = on) } },
+                    )
+                    Divider()
+                    SwitchRow(
                         title = stringResource(Res.string.settings_sidebar_active_overview),
                         detail = stringResource(Res.string.settings_sidebar_active_overview_detail),
                         checked = settings.showActiveOverview,

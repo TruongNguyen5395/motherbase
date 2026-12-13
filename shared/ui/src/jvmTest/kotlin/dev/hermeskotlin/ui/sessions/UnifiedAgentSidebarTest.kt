@@ -190,6 +190,7 @@ class UnifiedAgentSidebarTest {
         )
 
         var toggledBot: String? = null
+        var openedPrimaryBot: String? = null
         var newChatBot: String? = null
         var openedDispatchTask: String? = null
         var openedConfigFor: String? = null
@@ -266,6 +267,7 @@ class UnifiedAgentSidebarTest {
                             onDismissRoomsNotice = {},
                             onRetryBots = {},
                             onDismissBotsNotice = {},
+                            onOpenPrimaryDirect = { openedPrimaryBot = it.name },
                             top = {},
                         )
                     }
@@ -274,10 +276,16 @@ class UnifiedAgentSidebarTest {
         }
         waitForIdle()
 
-        // Cross-agent overview + Coordinator badge + single-line anchors + capped recent (no verbose section headers)
+        // Pinned primary hub sits above Active & needs you; specialist agents sit below it.
         onNodeWithText("ACTIVE & NEEDS YOU").assertIsDisplayed()
+        onNodeWithText("SPECIALIST AGENTS").assertIsDisplayed()
         onNodeWithText("Coordinator").assertIsDisplayed()
         onNodeWithText("Direct chat").assertIsDisplayed()
+        val primaryTop = onNodeWithTag("primary_hub_row_default").getUnclippedBoundsInRoot().top.value
+        val activeTop = onNodeWithText("ACTIVE & NEEDS YOU").getUnclippedBoundsInRoot().top.value
+        val specialistTop = onNodeWithTag("agent_row_coder").getUnclippedBoundsInRoot().top.value
+        assertTrue(primaryTop < activeTop, "expected primary hub ($primaryTop) above ACTIVE & NEEDS YOU ($activeTop)")
+        assertTrue(activeTop < specialistTop, "expected ACTIVE & NEEDS YOU ($activeTop) above specialist ($specialistTop)")
         onNodeWithText("Working on UI").assertDoesNotExist()
         onNodeWithText("CI Pipeline").assertIsDisplayed()
         onNodeWithText("Pinned note").assertIsDisplayed()
@@ -296,8 +304,10 @@ class UnifiedAgentSidebarTest {
         list.performScrollToKey("room:room-1")
         onNodeWithText("Architecture Room").assertIsDisplayed()
 
-        // New chat button on Hermes header + expand toggle + agent menu -> Filter & Config
+        // Primary hub opens direct chat on body click, toggles child chats on chevron, + starts new chat
         list.performScrollToKey("agent:default")
+        onNodeWithTag("primary_hub_row_default").performClick()
+        assertEquals("default", openedPrimaryBot)
         onNodeWithContentDescription("New chat with Hermes").performClick()
         assertEquals("default", newChatBot)
 

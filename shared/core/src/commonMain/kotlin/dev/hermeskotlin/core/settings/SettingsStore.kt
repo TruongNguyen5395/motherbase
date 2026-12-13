@@ -196,6 +196,8 @@ data class AppSettings(
     val sidebarModeSwitch: Boolean = true,
     /** What the sidebar shows while [sidebarModeSwitch] is off; with the switch, the side last picked on each gateway shows. */
     val sidebarView: SidebarMode = SidebarMode.Chats,
+    /** Automatically opens the primary assistant's canonical direct chat on cold launch. */
+    val openPrimaryDirectChatOnLaunch: Boolean = true,
     /** Pins active running & attention-needed tasks/bots across all agents at the top of the unified sidebar. */
     val showActiveOverview: Boolean = true,
     /** Keeps multiple agents expanded simultaneously in the unified sidebar; off, opening one collapses the others. */

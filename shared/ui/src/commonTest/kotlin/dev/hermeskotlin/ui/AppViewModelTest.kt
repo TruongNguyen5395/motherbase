@@ -2,10 +2,12 @@ package dev.hermeskotlin.ui
 
 import dev.hermeskotlin.core.auth.AuthApi
 import dev.hermeskotlin.core.auth.PersistentCookiesStorage
+import dev.hermeskotlin.core.bots.Bot
 import dev.hermeskotlin.core.bots.BotChatBackend
 import dev.hermeskotlin.core.bots.BotChats
 import dev.hermeskotlin.core.bots.BotSession
 import dev.hermeskotlin.core.chat.ComposeDraft
+import dev.hermeskotlin.ui.chat.BotIdentity
 import dev.hermeskotlin.ui.chat.ChatTarget
 import dev.hermeskotlin.ui.inbox.ReportChat
 import dev.hermeskotlin.core.cache.InMemoryOfflineDao
@@ -1068,5 +1070,100 @@ class AppViewModelTest {
         app.openSession("sess-dispatch", "Dispatch task", profile = null, fallbackToCurrentProfile = false)
         val pinnedLaunch = (app.route.first { it is Route.Chat && it.target.storedSessionId == "sess-dispatch" } as Route.Chat).target
         assertNull(pinnedLaunch.profile)
+    }
+
+    @Test
+    fun primaryAssistantAutoFocusResolvesAndGuardsDeepLinks() {
+        val defaultBot = Bot(
+            name = "default",
+            isDefault = true,
+            displayName = "Assistant",
+            canonicalSession = BotSession(id = "canon-default"),
+        )
+        val specialist = Bot(
+            name = "specialist",
+            displayName = "Specialist",
+            canonicalSession = BotSession(id = "canon-spec"),
+        )
+
+        assertEquals("default", resolvePrimaryAssistantBot(listOf(specialist, defaultBot), coordinatorProfile = null)?.name)
+        assertEquals("specialist", resolvePrimaryAssistantBot(listOf(specialist, defaultBot), coordinatorProfile = "specialist")?.name)
+
+        val fresh = ChatTarget(home, storedSessionId = null, title = null)
+        // Cold launch focuses primary assistant's canonical direct chat.
+        assertTrue(
+            shouldAutoFocusPrimaryBot(
+                currentTarget = fresh,
+                initialTarget = fresh,
+                primaryBot = defaultBot,
+                openPrimaryOnLaunch = true,
+                alreadyFocused = false,
+                hasPendingOverlayOrLink = false,
+                chatRunning = false,
+            ),
+        )
+        // Already open on primary canonical chat -> no-op.
+        val alreadyPrimary = ChatTarget(
+            home,
+            storedSessionId = "canon-default",
+            title = "Assistant",
+            bot = BotIdentity("default", "Assistant"),
+        )
+        assertFalse(
+            shouldAutoFocusPrimaryBot(
+                currentTarget = alreadyPrimary,
+                initialTarget = alreadyPrimary,
+                primaryBot = defaultBot,
+                openPrimaryOnLaunch = true,
+                alreadyFocused = false,
+                hasPendingOverlayOrLink = false,
+                chatRunning = false,
+            ),
+        )
+        // Notification link (`readUpTo`), draft, disabled setting, or user navigation -> never hijack.
+        assertFalse(
+            shouldAutoFocusPrimaryBot(
+                currentTarget = fresh.copy(readUpTo = 100.0),
+                initialTarget = fresh.copy(readUpTo = 100.0),
+                primaryBot = defaultBot,
+                openPrimaryOnLaunch = true,
+                alreadyFocused = false,
+                hasPendingOverlayOrLink = false,
+                chatRunning = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoFocusPrimaryBot(
+                currentTarget = fresh.copy(draft = ComposeDraft(text = "Shared note")),
+                initialTarget = fresh.copy(draft = ComposeDraft(text = "Shared note")),
+                primaryBot = defaultBot,
+                openPrimaryOnLaunch = true,
+                alreadyFocused = false,
+                hasPendingOverlayOrLink = false,
+                chatRunning = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoFocusPrimaryBot(
+                currentTarget = fresh.copy(storedSessionId = "other-1"),
+                initialTarget = fresh,
+                primaryBot = defaultBot,
+                openPrimaryOnLaunch = true,
+                alreadyFocused = false,
+                hasPendingOverlayOrLink = false,
+                chatRunning = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoFocusPrimaryBot(
+                currentTarget = fresh,
+                initialTarget = fresh,
+                primaryBot = defaultBot,
+                openPrimaryOnLaunch = false,
+                alreadyFocused = false,
+                hasPendingOverlayOrLink = false,
+                chatRunning = false,
+            ),
+        )
     }
 }

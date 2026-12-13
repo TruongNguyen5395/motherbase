@@ -349,4 +349,9 @@
     <string name="settings_sidebar_active_overview_detail">Minden ügynök futó és jóváhagyásra váró feladatainak rögzítése az oldalsáv tetején.</string>
     <string name="settings_sidebar_multi_expand">Több ügynök kinyitása</string>
     <string name="settings_sidebar_multi_expand_detail">Több ügynök nyitva tartása egyszerre. Kikapcsolva az új megnyitása bezárja a többit.</string>
+    <string name="settings_open_primary_chat">Fő asszisztens megnyitása indításkor</string>
+    <string name="settings_open_primary_chat_detail">Indításkor automatikusan a fő asszisztens közvetlen csevegését nyitja meg.</string>
+    <string name="sessions_specialists_section">Szakági ügynökök</string>
+    <string name="sessions_primary_open_direct">%1$s közvetlen csevegés megnyitása</string>
+    <string name="sessions_primary_toggle_chats">%1$s csevegéseinek váltása</string>
 </resources>

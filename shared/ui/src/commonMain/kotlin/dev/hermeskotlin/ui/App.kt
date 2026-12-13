@@ -57,6 +57,7 @@ import dev.hermeskotlin.designsystem.components.SidebarLayout
 import dev.hermeskotlin.designsystem.components.Spinner
 import dev.hermeskotlin.designsystem.components.rememberSidebarState
 import dev.hermeskotlin.core.bots.Bot
+import dev.hermeskotlin.core.chat.AttentionTracker
 import dev.hermeskotlin.core.display.DisplayStore
 import dev.hermeskotlin.core.chat.DraftStart
 import dev.hermeskotlin.ui.bots.BotEditor
@@ -608,6 +609,9 @@ private fun Home(route: Route.Chat, app: AppViewModel, onOpenGateways: () -> Uni
     // never in the background.
     val sessions: SessionsViewModel = koinViewModel()
     val profileRoster by sessions.roster.collectAsStateWithLifecycle()
+    val dispatchCoordinator by sessions.dispatchCoordinator.collectAsStateWithLifecycle()
+    val attentionTracker = koinInject<AttentionTracker>()
+    val liveRunningBySession by attentionTracker.running.collectAsStateWithLifecycle()
     // The bot answering in the open chat, named above its replies. Only a launch profile the gateway named counts:
     // a guessed `default` could name the wrong bot. Equal unless what's drawn changed, so a roster refresh doesn't
     // redraw the chat.
@@ -644,6 +648,42 @@ private fun Home(route: Route.Chat, app: AppViewModel, onOpenGateways: () -> Uni
     }
     val settings = LocalAppSettings.current
     val sidebarWidthStore = koinInject<SettingsStore>()
+    val initialLaunchTarget = remember(route.gateway.url) { route.target }
+    var primaryFocused by rememberSaveable(route.gateway.url) { mutableStateOf(false) }
+    val primaryProfile = dispatchCoordinator?.profile?.takeIf { it.isNotBlank() } ?: launchProfile ?: Bot.DEFAULT
+    LaunchedEffect(
+        route.gateway.url,
+        roster.loading,
+        roster.bots,
+        primaryProfile,
+        settings.openPrimaryDirectChatOnLaunch,
+        primaryFocused,
+    ) {
+        if (primaryFocused || roster.loading || roster.bots.isEmpty()) return@LaunchedEffect
+        val primaryBot = resolvePrimaryAssistantBot(roster.bots, primaryProfile) ?: return@LaunchedEffect
+        val hasOverlayOrLink = inboxLink != null ||
+            shownInboxLink != null ||
+            roomLink != null ||
+            openRoom != null ||
+            openDesktopRoom != null ||
+            mainPage.content != null
+        if (
+            shouldAutoFocusPrimaryBot(
+                currentTarget = route.target,
+                initialTarget = initialLaunchTarget,
+                primaryBot = primaryBot,
+                openPrimaryOnLaunch = settings.openPrimaryDirectChatOnLaunch,
+                alreadyFocused = primaryFocused,
+                hasPendingOverlayOrLink = hasOverlayOrLink,
+                chatRunning = chatState.running,
+            )
+        ) {
+            primaryFocused = true
+            bots.open(primaryBot) { id, readUpTo -> app.openBotChat(primaryBot, id, readUpTo) }
+        } else {
+            primaryFocused = true
+        }
+    }
     val alerts = settings.otherChatsAlerts
     LaunchedEffect(alerts, settings.otherChatsBanner) { others.setOtherChats(alerts, banner = settings.otherChatsBanner) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -948,7 +988,12 @@ private fun Home(route: Route.Chat, app: AppViewModel, onOpenGateways: () -> Uni
                 // Rooms draw their own transcripts, each bot under its own name; only the chat has one speaker.
                 else -> ProvideReplySpeaker(speaker) {
                     val baseBadge = if (alerts) sessionsBadge else SessionsBadge()
-                    val effectiveBadge = if (sidebar.docked) baseBadge else baseBadge.copy(inbox = inboxBadgeCount)
+                    val backgroundRunningCount = liveRunningBySession.count { (id, isRunning) -> isRunning && id !in openIds }
+                    val effectiveBadge = if (sidebar.docked) {
+                        baseBadge
+                    } else {
+                        baseBadge.copy(inbox = inboxBadgeCount, running = backgroundRunningCount)
+                    }
                     ChatScreen(
                         target = route.target,
                         onOpenSidebar = { scope.launch { sidebar.toggle() } },

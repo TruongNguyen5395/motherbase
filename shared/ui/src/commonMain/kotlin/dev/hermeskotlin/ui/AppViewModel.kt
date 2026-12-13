@@ -52,6 +52,45 @@ import kotlinx.coroutines.launch
 import dev.hermeskotlin.ui.resources.*
 import org.jetbrains.compose.resources.getString
 
+/**
+ * Resolves the primary assistant bot from [bots]: prefers [coordinatorProfile] when present, then any bot
+ * marked [Bot.isDefault], and finally [Bot.DEFAULT] by name.
+ */
+internal fun resolvePrimaryAssistantBot(bots: List<Bot>, coordinatorProfile: String?): Bot? {
+    if (bots.isEmpty()) return null
+    val coord = coordinatorProfile?.trim()?.takeIf { it.isNotEmpty() }
+    if (coord != null) {
+        bots.firstOrNull { it.name.equals(coord, ignoreCase = true) }?.let { return it }
+    }
+    return bots.firstOrNull { it.isDefault }
+        ?: bots.firstOrNull { it.name.equals(Bot.DEFAULT, ignoreCase = true) }
+}
+
+/**
+ * Whether cold launch should automatically focus [primaryBot]'s permanent Direct Chat.
+ * Never overrides deep links, notification opens, voice/share drafts, active turns, or manual navigation
+ * performed while the roster was still loading.
+ */
+internal fun shouldAutoFocusPrimaryBot(
+    currentTarget: ChatTarget,
+    initialTarget: ChatTarget,
+    primaryBot: Bot?,
+    openPrimaryOnLaunch: Boolean,
+    alreadyFocused: Boolean,
+    hasPendingOverlayOrLink: Boolean,
+    chatRunning: Boolean,
+): Boolean {
+    if (!openPrimaryOnLaunch || alreadyFocused || hasPendingOverlayOrLink || chatRunning || primaryBot == null) {
+        return false
+    }
+    if (currentTarget != initialTarget) return false
+    if (currentTarget.draft != null || currentTarget.readUpTo != null) return false
+    val alreadyOnPrimaryDirect = currentTarget.bot?.name.equals(primaryBot.name, ignoreCase = true) &&
+        currentTarget.storedSessionId != null &&
+        primaryBot.canonicalSession?.isChat(currentTarget.storedSessionId) == true
+    return !alreadyOnPrimaryDirect
+}
+
 /** Why the sign-in page opened on its own; the page words it. */
 enum class SignInNotice { SessionExpired }
 
