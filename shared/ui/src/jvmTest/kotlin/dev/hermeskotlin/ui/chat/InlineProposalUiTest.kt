@@ -183,7 +183,7 @@ class InlineProposalUiTest {
 
         onNodeWithText("Open thread").performClick()
         waitForIdle()
-        assertEquals(listOf(Triple("sess_coder_9", "Audit build config", "coder")), openedThreads)
+        assertEquals(listOf(Triple<String, String, String?>("sess_coder_9", "Audit build config", "coder")), openedThreads)
     }
 
     @Test
