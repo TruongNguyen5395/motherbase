@@ -1047,6 +1047,16 @@ private fun Home(route: Route.Chat, app: AppViewModel, onOpenGateways: () -> Uni
                         taskHasPendingPlan = currentTaskHasPendingPlan,
                         taskPanel = currentTaskPanel,
                         onRailWidthChange = if (isDesktop) { width -> sidebarWidthStore.update { it.copy(railWidth = width.value.roundToInt()) } } else null,
+                        onOpenSessionInProfile = { sessionId, title, targetProfile ->
+                            mainPage.close()
+                            val launch = profileRoster?.takeIf { it.launchKnown }?.launch
+                            val resolvedProfile = reportChatProfile(targetProfile ?: launch ?: Bot.DEFAULT, chatsProfile, launch)
+                            app.openSession(sessionId, title, profile = resolvedProfile, fallbackToCurrentProfile = false)
+                            closeDrawerToChat()
+                        },
+                        onInboxSynced = { sourceRef ->
+                            inboxStore.notifyActionInboxUpdate(sourceRef.ifBlank { "proposal_sync" })
+                        },
                     )
                 }
             }

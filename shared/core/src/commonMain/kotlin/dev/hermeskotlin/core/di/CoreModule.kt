@@ -11,6 +11,7 @@ import dev.hermeskotlin.core.chat.AttentionTracker
 import dev.hermeskotlin.core.phone.AgentScreens
 import dev.hermeskotlin.core.chat.ChatHost
 import dev.hermeskotlin.core.chat.ChatLinks
+import dev.hermeskotlin.core.chat.InlineProposalApi
 import dev.hermeskotlin.core.chat.DraftStore
 import dev.hermeskotlin.core.chat.SessionWatcher
 import dev.hermeskotlin.core.sessions.ActiveSessions
@@ -170,6 +171,7 @@ val coreModule = module {
     // ntfy is someone else's server: never send it the gateway's cookies.
     single { NtfyClient(get(named(OUTSIDE_CLIENT))) }
     single { PushApi(get()) }
+    single { InlineProposalApi(get()) }
     single { InboxStore(get()) }
     single { InboxLinks() }
     single { DisplayApi(get()) }

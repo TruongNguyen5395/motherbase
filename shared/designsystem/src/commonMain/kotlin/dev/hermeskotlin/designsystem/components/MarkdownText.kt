@@ -52,7 +52,9 @@ import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.FileText
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.MessageCircle
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.composeunstyled.Text
 import com.composeunstyled.theme.Theme
@@ -105,13 +107,18 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Density
 import com.mikepenz.markdown.model.markdownAnnotator
 import com.mikepenz.markdown.model.DefaultMarkdownInlineContent
 import dev.hermeskotlin.designsystem.background
+import dev.hermeskotlin.designsystem.danger
+import dev.hermeskotlin.designsystem.success
+import dev.hermeskotlin.designsystem.warning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -234,12 +241,29 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier, streaming: Boolean
         argb = bodyStyle.color.toArgb(),
         fallback = markdownTypography.code.toSpanStyle(),
     )
-    val annotate: AnnotatedString.Builder.(String, ASTNode) -> Boolean = remember(math) { { content, child -> appendFormula(content, child, math) } }
+    val inlineLinkMeta = LocalInlineLinkMeta.current
+    val linkStyles = markdownTypography.textLink
+    val annotate: AnnotatedString.Builder.(String, ASTNode) -> Boolean = remember(math, inlineLinkMeta, linkStyles) {
+        { content, child ->
+            appendFormula(content, child, math) ||
+                appendInlineActionLink(content, child, inlineLinkMeta, linkStyles)
+        }
+    }
     val annotator = markdownAnnotator(annotate = annotate)
-    val inlineContent = remember(prepared, math, density) { DefaultMarkdownInlineContent(inlineFormulas(prepared, math, density)) }
+    val accentColor = Theme[colors][accent]
+    val warningColor = Theme[colors][warning]
+    val successColor = Theme[colors][success]
+    val dangerColor = Theme[colors][danger]
+    val actionInlineTokens = remember(linkColor, accentColor, warningColor, successColor, dangerColor) {
+        inlineActionTokens(linkColor, accentColor, warningColor, successColor, dangerColor)
+    }
+    val inlineContent = remember(prepared, math, density, actionInlineTokens) {
+        DefaultMarkdownInlineContent(inlineFormulas(prepared, math, density) + actionInlineTokens)
+    }
     val parentUris = LocalUriHandler.current
     val fileLinks = LocalFileLinks.current
-    val webOnly = remember(parentUris, fileLinks) { WebLinksOnly(parentUris, fileLinks) }
+    val actionLinks = LocalActionLinks.current
+    val webOnly = remember(parentUris, fileLinks, actionLinks) { WebLinksOnly(parentUris, fileLinks, actionLinks) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val extendedSpans = if (!desktop) markdownExtendedSpans() else markdownExtendedSpans {
@@ -317,9 +341,88 @@ private fun inlineFormulas(prepared: String, math: MathStyle, density: Density):
 
 private val FORMULA_LINK = Regex("""!\[math]\((herald-math:[di]:[A-Za-z0-9_-]*)\)""")
 
+private const val INLINE_ICON_CHAT = "mb-inline-icon:chat"
+private const val INLINE_ICON_DOC = "mb-inline-icon:doc"
+private const val INLINE_DOT_RUNNING = "mb-inline-dot:running"
+private const val INLINE_DOT_NEEDS_INPUT = "mb-inline-dot:needs_input"
+private const val INLINE_DOT_DONE = "mb-inline-dot:done"
+private const val INLINE_DOT_ERROR = "mb-inline-dot:error"
+
+private fun statusDotInlineKey(status: InlineLinkStatus): String? = when (status) {
+    InlineLinkStatus.None -> null
+    InlineLinkStatus.Running -> INLINE_DOT_RUNNING
+    InlineLinkStatus.NeedsInput -> INLINE_DOT_NEEDS_INPUT
+    InlineLinkStatus.Done -> INLINE_DOT_DONE
+    InlineLinkStatus.Error -> INLINE_DOT_ERROR
+}
+
+private fun AnnotatedString.Builder.appendInlineActionLink(
+    content: String,
+    child: ASTNode,
+    resolveMeta: ((String) -> InlineLinkMeta?)?,
+    linkStyles: TextLinkStyles,
+): Boolean {
+    if (child.type != MarkdownElementTypes.INLINE_LINK || resolveMeta == null) return false
+    val dest = child.linkDestination(content) ?: return false
+    val meta = resolveMeta(dest) ?: return false
+    val label = child.linkLabel(content)?.takeIf { it.isNotBlank() } ?: return false
+    withLink(LinkAnnotation.Url(dest, styles = linkStyles)) {
+        appendInlineContent(
+            if (meta.kind == InlineLinkKind.Artifact) INLINE_ICON_DOC else INLINE_ICON_CHAT,
+            "\u200B",
+        )
+        append(' ')
+        append(label)
+        val dotKey = statusDotInlineKey(meta.status)
+        if (dotKey != null) {
+            append(' ')
+            appendInlineContent(dotKey, "\u200B")
+        }
+    }
+    return true
+}
+
+private fun inlineActionTokens(
+    iconColor: Color,
+    runningColor: Color,
+    warningColor: Color,
+    successColor: Color,
+    dangerColor: Color,
+): Map<String, InlineTextContent> {
+    val iconPlaceholder = Placeholder(14.sp, 14.sp, PlaceholderVerticalAlign.TextCenter)
+    val dotPlaceholder = Placeholder(8.sp, 8.sp, PlaceholderVerticalAlign.TextCenter)
+    fun iconEntry(icon: ImageVector) = InlineTextContent(iconPlaceholder) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            UnstyledIcon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(13.dp))
+        }
+    }
+    fun dotEntry(color: Color) = InlineTextContent(dotPlaceholder) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(6.dp).background(color, CircleShape))
+        }
+    }
+    return mapOf(
+        INLINE_ICON_CHAT to iconEntry(Lucide.MessageCircle),
+        INLINE_ICON_DOC to iconEntry(Lucide.FileText),
+        INLINE_DOT_RUNNING to dotEntry(runningColor),
+        INLINE_DOT_NEEDS_INPUT to dotEntry(warningColor),
+        INLINE_DOT_DONE to dotEntry(successColor),
+        INLINE_DOT_ERROR to dotEntry(dangerColor),
+    )
+}
+
 private fun ASTNode.linkDestination(content: String): String? {
     if (type == MarkdownElementTypes.LINK_DESTINATION) return getTextInNode(content).toString()
     for (child in children) child.linkDestination(content)?.let { return it }
+    return null
+}
+
+private fun ASTNode.linkLabel(content: String): String? {
+    if (type == MarkdownElementTypes.LINK_TEXT) {
+        val raw = getTextInNode(content).toString()
+        return raw.removePrefix("[").removeSuffix("]").trim()
+    }
+    for (child in children) child.linkLabel(content)?.let { return it }
     return null
 }
 
@@ -345,11 +448,30 @@ private fun DisplayFormula(formula: MathFormula, math: MathStyle) {
     }
 }
 
+/** Visual kind of an inline action link rendered directly inside Markdown prose. */
+enum class InlineLinkKind { Proposal, Session, Artifact }
+
+/** Live execution or attention status dot drawn beside an inline action link. */
+enum class InlineLinkStatus { None, Running, NeedsInput, Done, Error }
+
+/** Display metadata for an inline action link (`mb://...` or `file://...`) in [MarkdownText]. */
+@Immutable
+data class InlineLinkMeta(
+    val kind: InlineLinkKind,
+    val status: InlineLinkStatus = InlineLinkStatus.None,
+)
+
 /**
  * Where a tapped link that isn't a web or mail link goes, a file path for instance; the handler ignores
  * what it can't open. Null (the default) leaves such links inert.
  */
 val LocalFileLinks = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** Handles tapped internal action links (`mb://...`); null leaves them inert. */
+val LocalActionLinks = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** Resolves optional inline icon and live status dot metadata for a Markdown link destination. */
+val LocalInlineLinkMeta = compositionLocalOf<((String) -> InlineLinkMeta?)?> { null }
 
 /** A fenced code block that can be rendered visually (`html`, `svg`, `mermaid`). */
 data class CodeArtifact(val language: String, val content: String)
@@ -407,10 +529,18 @@ private object PictureTransformer : ImageTransformer {
  * `intent:`, `file:` or app scheme must not reach another app on a tap; [files] may still show it in
  * the app (a path on the gateway, opened in a preview).
  */
-private class WebLinksOnly(private val parent: UriHandler, private val files: ((String) -> Unit)?) : UriHandler {
+private class WebLinksOnly(
+    private val parent: UriHandler,
+    private val files: ((String) -> Unit)?,
+    private val actions: ((String) -> Unit)?,
+) : UriHandler {
     override fun openUri(uri: String) {
         val scheme = uri.substringBefore(':', "").lowercase()
-        if (scheme in setOf("http", "https", "mailto")) runCatching { parent.openUri(uri) } else files?.invoke(uri)
+        when {
+            scheme in setOf("http", "https", "mailto") -> runCatching { parent.openUri(uri) }
+            scheme == "mb" -> actions?.invoke(uri)
+            else -> files?.invoke(uri)
+        }
     }
 }
 

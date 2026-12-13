@@ -37,7 +37,15 @@ import dev.hermeskotlin.core.projects.ProjectsApi
 import dev.hermeskotlin.core.tasks.TweakDeltaInput
 import dev.hermeskotlin.core.calendar.ScheduleProposal
 import dev.hermeskotlin.core.calendar.UpdateProposalRequest
+import dev.hermeskotlin.core.chat.InlineActionLink
+import dev.hermeskotlin.core.chat.InlineProposal
+import dev.hermeskotlin.core.chat.InlineProposalApi
+import dev.hermeskotlin.core.chat.InlineProposalTriggerResult
 import dev.hermeskotlin.core.chat.ReplyInteraction
+import dev.hermeskotlin.core.chat.ThreadBackRef
+import dev.hermeskotlin.core.chat.extractInlineProposalIds
+import dev.hermeskotlin.core.chat.parseInlineActionLink
+import dev.hermeskotlin.core.chat.parseThreadBackRef
 import dev.hermeskotlin.ui.calendar.ScheduleProposalConflictDialog
 import kotlin.coroutines.cancellation.CancellationException
 import dev.hermeskotlin.core.media.GatewayFileKind
@@ -80,8 +88,11 @@ import dev.hermeskotlin.core.chat.linkFileUris
 import dev.hermeskotlin.core.media.GatewayFile
 import dev.hermeskotlin.core.media.LinkPreview
 import dev.hermeskotlin.designsystem.components.CodeArtifact
+import dev.hermeskotlin.designsystem.components.InlineLinkMeta
+import dev.hermeskotlin.designsystem.components.LocalActionLinks
 import dev.hermeskotlin.designsystem.components.LocalCodePreview
 import dev.hermeskotlin.designsystem.components.LocalFileLinks
+import dev.hermeskotlin.designsystem.components.LocalInlineLinkMeta
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -456,6 +467,10 @@ fun ChatScreen(
     taskPanel: (@Composable (onClose: () -> Unit) -> Unit)? = null,
     /** Persists a dragged desktop right-rail width when non-null. */
     onRailWidthChange: ((Dp) -> Unit)? = null,
+    /** Opens a stored session inside a specific profile (used by inline proposals & thread back-references). */
+    onOpenSessionInProfile: ((sessionId: String, title: String, profile: String?) -> Unit)? = null,
+    /** Called when an inline proposal trigger/dismiss syncs a linked Action Inbox item on the gateway. */
+    onInboxSynced: ((sourceRef: String) -> Unit)? = null,
 ) {
     LaunchedEffect(target) { viewModel.open(target) }
     val transcript = viewModel.transcript.collectAsStateWithLifecycle().value
@@ -487,8 +502,16 @@ fun ChatScreen(
     var previewing by remember(target) { mutableStateOf<PreviewTarget?>(null) }
     var screenInRail by remember(target) { mutableStateOf(false) }
     var taskRailOpen by remember(target) { mutableStateOf(false) }
+    var inspectedProposalId by remember(target) { mutableStateOf<String?>(null) }
+    var inspectedProposalLoading by remember(target) { mutableStateOf(false) }
+    var mobileExpandedProposal by remember(target) { mutableStateOf<Pair<String, String>?>(null) }
     var railExpanded by remember(target) { mutableStateOf(false) }
     var nextArtifactId by remember { mutableLongStateOf(0L) }
+    val inlineProposalApi = koinInject<InlineProposalApi>()
+    var inlineProposalStatuses by remember(target.gateway.gatewayUrl) { mutableStateOf<Map<String, InlineProposal>>(emptyMap()) }
+    var inlineProposalBusyIds by remember(target.gateway.gatewayUrl) { mutableStateOf<Set<String>>(emptySet()) }
+    var resolvedGraduationPatterns by remember(target.gateway.gatewayUrl) { mutableStateOf<Set<String>>(emptySet()) }
+    var graduationBusyPatterns by remember(target.gateway.gatewayUrl) { mutableStateOf<Set<String>>(emptySet()) }
     val chatKey = target.copy(readUpTo = null)
     val openedFiles = remember(chatKey) { mutableStateListOf<GatewayFile>() }
     val recordOpenedFile: (GatewayFile) -> Unit = { file ->
@@ -519,22 +542,29 @@ fun ChatScreen(
         if (screenOpenForChat) {
             screenInRail = true
             taskRailOpen = false
+            inspectedProposalId = null
             if (rightRail.docked) railScope.launch { rightRail.open() }
-        } else if (screenInRail && previewing == null && !taskRailOpen && rightRail.docked && rightRail.isOpen) {
+        } else if (screenInRail && previewing == null && !taskRailOpen && inspectedProposalId == null && rightRail.docked && rightRail.isOpen) {
             screenInRail = false
             rightRail.close()
         }
     }
     LaunchedEffect(rightRail.isOpen) {
-        if (!rightRail.isOpen) taskRailOpen = false
+        if (!rightRail.isOpen) {
+            taskRailOpen = false
+            inspectedProposalId = null
+        }
     }
     LaunchedEffect(previewing) {
-        if (previewing != null) taskRailOpen = false
+        if (previewing != null) {
+            taskRailOpen = false
+            inspectedProposalId = null
+        }
     }
     LaunchedEffect(taskPanel == null) {
         if (taskPanel == null && taskRailOpen) {
             taskRailOpen = false
-            if (rightRail.isOpen && previewing == null && !(screenInRail && screenOpenForChat)) {
+            if (rightRail.isOpen && previewing == null && inspectedProposalId == null && !(screenInRail && screenOpenForChat)) {
                 rightRail.close()
             }
         }
@@ -542,8 +572,37 @@ fun ChatScreen(
     val artifacts = remember(state.messages, openedFiles.size) {
         extractChatArtifacts(state.messages, openedFiles.toList())
     }
+    val trackedProposalIds = remember(state.messages, inspectedProposalId, mobileExpandedProposal) {
+        buildList {
+            state.messages.forEach { msg ->
+                if (msg is ChatMessage.Assistant) {
+                    parseThreadBackRef(msg.text)?.ref?.proposalId?.takeIf { it.isNotBlank() }?.let(::add)
+                    addAll(extractInlineProposalIds(msg.text))
+                }
+            }
+            inspectedProposalId?.let(::add)
+            mobileExpandedProposal?.second?.let(::add)
+        }.distinct()
+    }
+    LaunchedEffect(connected, trackedProposalIds) {
+        if (!connected || trackedProposalIds.isEmpty()) return@LaunchedEffect
+        while (true) {
+            val fetched = runCatching { inlineProposalApi.statuses(trackedProposalIds) }.getOrDefault(emptyMap())
+            if (fetched.isNotEmpty()) {
+                inlineProposalStatuses = inlineProposalStatuses + fetched
+            }
+            val anyActive = trackedProposalIds.any { id ->
+                val s = (fetched[id] ?: inlineProposalStatuses[id])?.status
+                s == InlineProposal.STATUS_RUNNING || s == InlineProposal.STATUS_NEEDS_INPUT
+            }
+            if (!anyActive && inspectedProposalId == null) break
+            delay(3_000)
+        }
+    }
     LaunchedEffect(target) {
         taskRailOpen = false
+        inspectedProposalId = null
+        mobileExpandedProposal = null
         if (!rightRail.docked && rightRail.isOpen) rightRail.close()
     }
     val docked = previewing?.let { rightRail.docked && it.dockedEligible } == true
@@ -678,6 +737,7 @@ fun ChatScreen(
         } else {
             previewing = PreviewTarget.File(file)
             screenInRail = false
+            inspectedProposalId = null
             railExpanded = false
             if (rightRail.docked) railScope.launch { rightRail.open() }
         }
@@ -689,6 +749,171 @@ fun ChatScreen(
             img
         }
     }
+    val openProposalThread: (String, String, String?) -> Unit = { sid, title, prof ->
+        val openProfile = onOpenSessionInProfile
+        if (openProfile != null) {
+            openProfile(sid, title, prof)
+        } else {
+            onOpenChat(sid, title)
+        }
+    }
+    val openProposalInRail: (String) -> Unit = { id ->
+        previewing = null
+        screenInRail = false
+        taskRailOpen = false
+        inspectedProposalId = id
+        if (rightRail.docked) railScope.launch { rightRail.open() }
+        noticeScope.launch {
+            if (inlineProposalStatuses[id] == null) inspectedProposalLoading = true
+            val fresh = runCatching { inlineProposalApi.get(id) }.getOrNull()
+            if (fresh != null) inlineProposalStatuses = inlineProposalStatuses + (id to fresh)
+            inspectedProposalLoading = false
+        }
+    }
+    val triggerInlineProposal: (String, String?, String?, Boolean) -> Unit = { id, brief, targetProfile, openDesktopRail ->
+        if (id !in inlineProposalBusyIds) {
+            noticeScope.launch {
+                val previous = inlineProposalStatuses[id]
+                inlineProposalBusyIds = inlineProposalBusyIds + id
+                if (previous != null) {
+                    inlineProposalStatuses = inlineProposalStatuses + (id to previous.copy(status = InlineProposal.STATUS_RUNNING))
+                }
+                val res = runCatching {
+                    inlineProposalApi.trigger(id = id, brief = brief, targetProfile = targetProfile)
+                }.getOrElse {
+                    InlineProposalTriggerResult(ok = false, error = it.message)
+                }
+                inlineProposalBusyIds = inlineProposalBusyIds - id
+                val updated = res.proposal
+                if (res.ok && updated != null) {
+                    inlineProposalStatuses = inlineProposalStatuses + (id to updated)
+                    if (res.inboxSynced) onInboxSynced?.invoke(updated.sourceRef)
+                    notice = if (res.inboxSynced) {
+                        getString(Res.string.inline_proposal_started_inbox_notice, updated.title)
+                    } else {
+                        getString(Res.string.inline_proposal_started_notice, updated.title)
+                    }
+                    if (openDesktopRail && rightRail.docked) {
+                        previewing = null
+                        screenInRail = false
+                        taskRailOpen = false
+                        inspectedProposalId = id
+                        railScope.launch { rightRail.open() }
+                    }
+                } else {
+                    if (previous != null) inlineProposalStatuses = inlineProposalStatuses + (id to previous)
+                    notice = res.error ?: getString(Res.string.inline_proposal_not_found)
+                }
+            }
+        }
+    }
+    val dismissInlineProposal: (String) -> Unit = { id ->
+        if (id !in inlineProposalBusyIds) {
+            noticeScope.launch {
+                inlineProposalBusyIds = inlineProposalBusyIds + id
+                val res = runCatching { inlineProposalApi.dismiss(id) }.getOrNull()
+                inlineProposalBusyIds = inlineProposalBusyIds - id
+                val updated = res?.proposal
+                if (res?.ok == true && updated != null) {
+                    inlineProposalStatuses = inlineProposalStatuses + (id to updated)
+                    if (res.inboxSynced) onInboxSynced?.invoke(updated.sourceRef)
+                    if (mobileExpandedProposal?.second == id) mobileExpandedProposal = null
+                    notice = getString(Res.string.inline_proposal_dismissed_notice, updated.title)
+                } else {
+                    notice = res?.error ?: getString(Res.string.inline_proposal_not_found)
+                }
+            }
+        }
+    }
+    val handleActionLink: (String?, String) -> Unit = { messageKey, uri ->
+        when (val link = parseInlineActionLink(uri)) {
+            is InlineActionLink.Artifact -> GatewayFile.fromLink("file://${link.path}")?.let(openPreviewFile)
+            is InlineActionLink.Session -> openProposalThread(link.sessionId, link.sessionId, link.profile)
+            is InlineActionLink.Proposal -> {
+                noticeScope.launch {
+                    val existing = inlineProposalStatuses[link.id] ?: runCatching { inlineProposalApi.get(link.id) }.getOrNull()?.also {
+                        inlineProposalStatuses = inlineProposalStatuses + (link.id to it)
+                    }
+                    if (existing == null) {
+                        notice = getString(Res.string.inline_proposal_not_found)
+                        return@launch
+                    }
+                    if (existing.isProposed) {
+                        // Mode B: clicking a proposed inline link launches it in background immediately.
+                        triggerInlineProposal(link.id, null, null, true)
+                    } else if (rightRail.docked) {
+                        openProposalInRail(link.id)
+                    } else if (messageKey != null) {
+                        val targetPair = messageKey to link.id
+                        mobileExpandedProposal = if (mobileExpandedProposal == targetPair) null else targetPair
+                        val fresh = runCatching { inlineProposalApi.get(link.id) }.getOrNull()
+                        if (fresh != null) inlineProposalStatuses = inlineProposalStatuses + (link.id to fresh)
+                    } else if (existing.linkedSessionId.isNotBlank()) {
+                        openProposalThread(
+                            existing.linkedSessionId,
+                            existing.title,
+                            existing.targetProfile.takeUnless { it.equals("default", ignoreCase = true) },
+                        )
+                    }
+                }
+            }
+            null -> Unit
+        }
+    }
+    val handleOpenBackRef: (String, ThreadBackRef) -> Unit = { messageKey, ref ->
+        if (rightRail.docked && ref.proposalId.isNotBlank()) {
+            openProposalInRail(ref.proposalId)
+        } else if (ref.sessionId.isNotBlank()) {
+            openProposalThread(
+                ref.sessionId,
+                ref.title.ifBlank { ref.sessionId },
+                ref.profile.takeUnless { it.equals("default", ignoreCase = true) },
+            )
+        } else if (ref.proposalId.isNotBlank()) {
+            val targetPair = messageKey to ref.proposalId
+            mobileExpandedProposal = if (mobileExpandedProposal == targetPair) null else targetPair
+            noticeScope.launch {
+                val fresh = runCatching { inlineProposalApi.get(ref.proposalId) }.getOrNull()
+                if (fresh != null) inlineProposalStatuses = inlineProposalStatuses + (ref.proposalId to fresh)
+            }
+        }
+    }
+    val handleGraduationDecision: (String, Boolean) -> Unit = { patternKey, autoRun ->
+        if (patternKey !in graduationBusyPatterns) {
+            noticeScope.launch {
+                graduationBusyPatterns = graduationBusyPatterns + patternKey
+                val res = runCatching { inlineProposalApi.setGraduation(patternKey, autoRun) }.getOrNull()
+                graduationBusyPatterns = graduationBusyPatterns - patternKey
+                if (res?.ok == true) {
+                    resolvedGraduationPatterns = resolvedGraduationPatterns + patternKey
+                    notice = getString(
+                        if (autoRun) Res.string.inline_proposal_graduation_enabled_notice
+                        else Res.string.inline_proposal_graduation_kept_notice,
+                    )
+                } else {
+                    notice = res?.error ?: getString(Res.string.inline_proposal_not_found)
+                }
+            }
+        }
+    }
+    val availableProposalProfiles = remember(faces.bots) {
+        faces.bots.map { it.name }.ifEmpty { listOf(Bot.DEFAULT) }
+    }
+    val inlineProposalHost = InlineProposalHost(
+        statuses = inlineProposalStatuses,
+        busyIds = inlineProposalBusyIds,
+        mobileExpanded = mobileExpandedProposal,
+        resolvedGraduationPatterns = resolvedGraduationPatterns,
+        graduationBusyPatterns = graduationBusyPatterns,
+        onActionLink = handleActionLink,
+        onOpenBackRef = handleOpenBackRef,
+        onOpenThread = openProposalThread,
+        onOpenArtifact = { path -> GatewayFile.fromLink("file://$path")?.let(openPreviewFile) },
+        onTrigger = { id -> triggerInlineProposal(id, null, null, false) },
+        onDismiss = dismissInlineProposal,
+        onCloseMobileCard = { mobileExpandedProposal = null },
+        onGraduationDecision = handleGraduationDecision,
+    )
     Box(Modifier.fillMaxSize()) {
     CompositionLocalProvider(LocalModelPillBounds provides modelPillBounds) {
     ChatView(
@@ -759,9 +984,11 @@ fun ChatScreen(
         onOpenArtifact = {
             previewing = PreviewTarget.Artifact(it, ++nextArtifactId)
             screenInRail = false
+            inspectedProposalId = null
             railExpanded = false
             if (rightRail.docked) railScope.launch { rightRail.open() }
         },
+        inlineProposals = inlineProposalHost,
         onNotice = { notice = it },
         wallpaper = rememberChatWallpaper(),
         place = target.gateway.label,
@@ -790,21 +1017,25 @@ fun ChatScreen(
                 } else {
                     previewing = null
                     screenInRail = false
+                    inspectedProposalId = null
                     if (screenOpenForChat) botScreen.requestClose()
                     taskRailOpen = true
                     railScope.launch { rightRail.open() }
                 }
             }
         },
-        railOpen = rightRail.isOpen && !taskRailOpen && !(screenInRail && screenOpenForChat),
+        railOpen = rightRail.isOpen && !taskRailOpen && inspectedProposalId == null && !(screenInRail && screenOpenForChat),
         onToggleRail = {
             if (rightRail.isOpen && screenInRail && screenOpenForChat) {
                 botScreen.requestClose()
             } else if (rightRail.isOpen && taskRailOpen) {
                 taskRailOpen = false
+            } else if (rightRail.isOpen && inspectedProposalId != null) {
+                inspectedProposalId = null
             } else {
                 screenInRail = false
                 taskRailOpen = false
+                inspectedProposalId = null
                 railScope.launch { rightRail.toggle() }
             }
         },
@@ -817,6 +1048,7 @@ fun ChatScreen(
                     botScreen.requestClose()
                 } else {
                     taskRailOpen = false
+                    inspectedProposalId = null
                     screenInRail = true
                     botScreen.openScreen(target.profile, target.gateway.gatewayUrl)
                     if (rightRail.docked) railScope.launch { rightRail.open() }
@@ -833,11 +1065,27 @@ fun ChatScreen(
                     onClose = { railScope.launch { rightRail.close() } },
                 )
             }
+            val railProposalId = inspectedProposalId
             if (taskRailOpen && taskPanel != null) {
                 taskPanel {
                     taskRailOpen = false
                     railScope.launch { rightRail.close() }
                 }
+            } else if (railProposalId != null && rightRail.docked) {
+                InlineProposalQuickRail(
+                    proposal = inlineProposalStatuses[railProposalId],
+                    loading = inspectedProposalLoading,
+                    busy = railProposalId in inlineProposalBusyIds,
+                    availableProfiles = availableProposalProfiles,
+                    onOpenThread = openProposalThread,
+                    onOpenArtifact = { path -> GatewayFile.fromLink("file://$path")?.let(openPreviewFile) },
+                    onTrigger = { brief, prof -> triggerInlineProposal(railProposalId, brief, prof, false) },
+                    onDismiss = { dismissInlineProposal(railProposalId) },
+                    onClose = {
+                        inspectedProposalId = null
+                        railScope.launch { rightRail.close() }
+                    },
+                )
             } else if (screenInRail && screenOpenForChat && rightRail.docked) {
                 BotScreenPane(
                     viewModel = botScreen,
@@ -1030,6 +1278,8 @@ internal fun ChatView(
     onOpenFile: (GatewayFile) -> Unit = {},
     /** An inline code block opened as an HTML, SVG or Mermaid artifact. */
     onOpenArtifact: (CodeArtifact) -> Unit = {},
+    /** Live inline proposal links, thread back-references, and mobile inline resolution state. */
+    inlineProposals: InlineProposalHost? = null,
     onNotice: (String) -> Unit,
     /** The chat background from Settings, drawn behind the conversation (and frosted under the composer). */
     wallpaper: ImageBitmap? = null,
@@ -1313,6 +1563,10 @@ internal fun ChatView(
                 Box(Modifier.fillMaxSize().hazeSource(hazeState)) {
                     if (wallpaper != null) ChatWallpaper(wallpaper, LocalAppSettings.current.wallpaperStrength, Modifier.fillMaxSize())
                     if (state.historyLoaded && state.messages.isNotEmpty()) {
+                        val inlineLinkMetaResolver: ((String) -> InlineLinkMeta?)? = remember(inlineProposals?.statuses) {
+                            val statuses = inlineProposals?.statuses ?: return@remember null
+                            { uri: String -> resolveInlineLinkMeta(uri, statuses) }
+                        }
                         CompositionLocalProvider(
                             LocalMediaLoader provides actions::loadMedia,
                             LocalMediaStreamer provides { source, onProgress, write -> actions.streamMedia(source, onProgress, write) },
@@ -1320,6 +1574,9 @@ internal fun ChatView(
                             LocalLinkPreviewLoader provides linkPreviewLoader,
                             LocalOpenImage provides onViewImage,
                             LocalFileLinks provides { link -> GatewayFile.fromLink(link)?.let(onOpenFile) },
+                            LocalInlineProposals provides inlineProposals,
+                            LocalActionLinks provides inlineProposals?.let { host -> { uri -> host.onActionLink(null, uri) } },
+                            LocalInlineLinkMeta provides inlineLinkMetaResolver,
                             LocalCodePreview provides onOpenArtifact,
                             LocalNotice provides onNotice,
                             LocalSubagents provides SubagentContext(state.subagents, actions::stopSubagent),
@@ -3245,7 +3502,10 @@ internal fun AssistantReply(
     // Pictures and files the reply delivered show as themselves, not as Markdown a renderer can't load.
     // Pictures image_generate made show where it ran, as on Desktop: the model may never name them.
     val generated = remember(message.tools) { message.tools.mapNotNull { it.generatedImage }.distinctBy { it.source } }
-    val (text, media) = remember(message.text, generated, unservable) { extractReplyMedia(message.text, generated + unservable) }
+    val (rawText, media) = remember(message.text, generated, unservable) { extractReplyMedia(message.text, generated + unservable) }
+    val parsedBackRef = remember(rawText) { parseThreadBackRef(rawText) }
+    val text = parsedBackRef?.body ?: rawText
+    val inlineHost = LocalInlineProposals.current
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     // A desktop's right-click on a reply offers what its icons do, as a prompt's does; with part of it selected,
@@ -3288,6 +3548,13 @@ internal fun AssistantReply(
         message.tools.filter { it.name == "delegate_task" }.forEach { DelegationCard(it) }
         // Messages to other bots, said whatever the tool-activity setting: they're part of the conversation.
         message.tools.filter { it.name == MESSAGE_AGENT_TOOL }.forEach { MessagedLine(it) }
+        parsedBackRef?.let { backRef ->
+            ThreadBackRefHeader(
+                ref = backRef.ref,
+                liveStatus = inlineHost?.statuses?.get(backRef.ref.proposalId)?.status,
+                onClick = { inlineHost?.onOpenBackRef?.invoke(message.key, backRef.ref) },
+            )
+        }
         if (text.isNotBlank()) {
             // Named the way the agent will know it: the newest reply, or an older one by its first words.
             val source = remember(message.key, text, last) {
@@ -3298,8 +3565,42 @@ internal fun AssistantReply(
                 )
             }
             // Not while it streams: the text and its blocks are still changing under the selection.
-            CommentableSelection(source.takeUnless { message.streaming }, selection) {
-                MarkdownText(remember(text) { linkFileUris(text) }, streaming = message.streaming)
+            val fallbackActionLinks = LocalActionLinks.current
+            val bubbleActionLinks = inlineHost?.let { host -> { uri: String -> host.onActionLink(message.key, uri) } }
+                ?: fallbackActionLinks
+            CompositionLocalProvider(LocalActionLinks provides bubbleActionLinks) {
+                CommentableSelection(source.takeUnless { message.streaming }, selection) {
+                    MarkdownText(remember(text) { linkFileUris(text) }, streaming = message.streaming)
+                }
+            }
+        }
+        if (!message.streaming &&
+            parsedBackRef != null &&
+            parsedBackRef.ref.graduationOffer &&
+            parsedBackRef.ref.patternKey.isNotBlank() &&
+            inlineHost != null &&
+            parsedBackRef.ref.patternKey !in inlineHost.resolvedGraduationPatterns
+        ) {
+            val patternKey = parsedBackRef.ref.patternKey
+            GraduationOfferStrip(
+                patternKey = patternKey,
+                busy = patternKey in inlineHost.graduationBusyPatterns,
+                onAccept = { inlineHost.onGraduationDecision(patternKey, true) },
+                onDecline = { inlineHost.onGraduationDecision(patternKey, false) },
+            )
+        }
+        if (!isDesktop && inlineHost != null && inlineHost.mobileExpanded?.first == message.key) {
+            val expandedId = inlineHost.mobileExpanded.second
+            inlineHost.statuses[expandedId]?.let { expanded ->
+                InlineProposalMobileCard(
+                    proposal = expanded,
+                    busy = expandedId in inlineHost.busyIds,
+                    onOpenThread = inlineHost.onOpenThread,
+                    onOpenArtifact = inlineHost.onOpenArtifact,
+                    onTrigger = { inlineHost.onTrigger(expandedId) },
+                    onDismiss = { inlineHost.onDismiss(expandedId) },
+                    onClose = inlineHost.onCloseMobileCard,
+                )
             }
         }
         // Screens the agent drew, under what it said and whatever the tool-activity setting: they're for the user to answer.
