@@ -119,10 +119,13 @@ import dev.hermeskotlin.designsystem.title
 import dev.hermeskotlin.designsystem.typography
 import dev.hermeskotlin.designsystem.warning
 import dev.hermeskotlin.designsystem.warningSoft
+import dev.hermeskotlin.designsystem.well
 import dev.hermeskotlin.ui.PlatformBackHandler
 import dev.hermeskotlin.ui.clearOfWindowControls
 import dev.hermeskotlin.ui.components.messageTime
 import dev.hermeskotlin.ui.components.uses24HourClock
+import kotlin.time.Clock
+import kotlin.time.Instant
 import dev.hermeskotlin.ui.resources.Res
 import dev.hermeskotlin.ui.resources.chat_close
 import dev.hermeskotlin.ui.resources.inline_proposal_back
@@ -535,7 +538,6 @@ internal fun InlineProposalQuickRail(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).semantics { heading() },
             )
-            proposal?.takeIf { !it.isProposed }?.let { ProposalStatusPill(it.status) }
             if (canMarkDone || markedDone) {
                 IconButton(
                     Lucide.Check,
@@ -694,12 +696,42 @@ private fun ProposalReviewScaffold(
                             color = Theme[colors][textTertiary],
                         )
                     }
-                    if (!proposal.isProposed) {
+                    if (proposal.isRunning || proposal.isNeedsInput || proposal.isError) {
                         ProposalStatusPill(proposal.status)
                     }
                     if (proposal.isRunning) {
                         Spinner(Modifier.size(12.dp))
                     }
+                }
+            }
+
+            // Fallback detail block when a proposal has no explicit checklist steps yet
+            val showBriefFallback = !editing &&
+                proposal.steps.isEmpty() &&
+                proposal.brief.isNotBlank() &&
+                !proposal.brief.trim().equals(proposal.summary.trim(), ignoreCase = true)
+            if (showBriefFallback) {
+                val wellShape = RoundedCornerShape(Theme[radii][radiusMedium])
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("inline_proposal_brief_fallback")
+                        .clip(wellShape)
+                        .background(Theme[colors][well])
+                        .border(1.dp, Theme[colors][stroke], wellShape)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = stringResource(Res.string.inline_proposal_brief_label).uppercase(),
+                        style = Theme[typography][eyebrow],
+                        color = Theme[colors][textTertiary],
+                    )
+                    Text(
+                        text = proposal.brief,
+                        style = Theme[typography][bodySmall].copy(lineHeight = 20.sp),
+                        color = Theme[colors][textSecondary],
+                    )
                 }
             }
 
@@ -776,7 +808,7 @@ private fun ProposalReviewScaffold(
                         }
                     }
                     proposal.updates.forEach { update ->
-                        ProposalUpdateRow(update)
+                        ProposalUpdateRow(update, use24Hour = use24Hour)
                     }
                 }
             }
@@ -855,8 +887,20 @@ private fun ProposalReviewScaffold(
     }
 }
 
+/** Formats an ISO-8601 timestamp in `update.at` cleanly using the app clock preference, leaving plain labels as-is. */
+internal fun formatProposalUpdateTime(
+    raw: String,
+    use24Hour: Boolean,
+    nowMillis: Long = Clock.System.now().toEpochMilliseconds(),
+): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val instant = runCatching { Instant.parse(trimmed) }.getOrNull() ?: return trimmed
+    return messageTime(instant.toEpochMilliseconds() / 1000.0, use24Hour, nowMillis).ifBlank { trimmed }
+}
+
 @Composable
-private fun ProposalUpdateRow(update: InlineProposalUpdate) {
+private fun ProposalUpdateRow(update: InlineProposalUpdate, use24Hour: Boolean) {
     val secondaryColor = Theme[colors][textTertiary]
     val primaryColor = Theme[colors][textColor]
     Row(
@@ -886,9 +930,12 @@ private fun ProposalUpdateRow(update: InlineProposalUpdate) {
                 text = annotated,
                 style = Theme[typography][body].copy(fontSize = 14.sp, lineHeight = 20.sp),
             )
-            if (update.at.isNotBlank()) {
+            val timeLabel = remember(update.at, use24Hour) {
+                formatProposalUpdateTime(update.at, use24Hour)
+            }
+            if (timeLabel.isNotBlank()) {
                 Text(
-                    text = update.at,
+                    text = timeLabel,
                     style = Theme[typography][caption],
                     color = Theme[colors][textTertiary],
                 )
@@ -1112,7 +1159,7 @@ private fun ProposalReviewFooter(
                         if (proposal.isError) Res.string.inline_proposal_rerun else Res.string.inline_proposal_start_task,
                     ),
                     onClick = onTrigger,
-                    variant = ButtonVariant.Inverse,
+                    variant = if (proposal.status == InlineProposal.STATUS_DISMISSED) ButtonVariant.Secondary else ButtonVariant.Inverse,
                     size = ButtonSize.Large,
                     enabled = !busy,
                     loading = busy,

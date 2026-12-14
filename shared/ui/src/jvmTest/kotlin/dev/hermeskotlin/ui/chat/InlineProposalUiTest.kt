@@ -278,6 +278,59 @@ class InlineProposalUiTest {
     }
 
     @Test
+    fun formatProposalUpdateTimeFormatsIsoAndPreservesPlainLabels() {
+        val nowMs = 1_797_235_200_000L // 2026-12-14T08:00:00Z
+        val formatted = formatProposalUpdateTime("2026-12-14T14:20:00+07:00", use24Hour = true, nowMillis = nowMs)
+        assertTrue(formatted.isNotBlank())
+        assertTrue("T" !in formatted && "+07:00" !in formatted, "expected formatted clock time, got $formatted")
+        assertEquals("01:03", formatProposalUpdateTime("01:03", use24Hour = true, nowMillis = nowMs))
+        assertEquals("", formatProposalUpdateTime("   ", use24Hour = true, nowMillis = nowMs))
+    }
+
+    @Test
+    fun quickRailHidesDismissedPillAndShowsBriefFallbackWhenStepsEmpty() = runDesktopComposeUiTest(width = 420, height = 700) {
+        val proposal = InlineProposal(
+            id = "prop_legacy1",
+            title = "Draft architecture diagram",
+            summary = "Overdue by 6 days, not started.",
+            brief = "Collect system flow details from docs and draft the diagram before standup.",
+            status = InlineProposal.STATUS_DISMISSED,
+            createdAt = 1_700_000_000.0,
+            steps = emptyList(),
+            updates = listOf(InlineProposalUpdate("Reminder logged", "calendar", "2026-12-14T14:20:00+07:00")),
+        )
+
+        setContent {
+            HermesTheme(ColorScheme.Light) {
+                CompositionLocalProvider(LocalDesktopLayout provides true) {
+                    ProvideAppWords {
+                        Box(Modifier.width(340.dp).height(640.dp)) {
+                            InlineProposalQuickRail(
+                                proposal = proposal,
+                                loading = false,
+                                busy = false,
+                                availableProfiles = listOf("default"),
+                                onOpenThread = { _, _, _ -> },
+                                onOpenArtifact = {},
+                                onTrigger = { _, _ -> },
+                                onDismiss = {},
+                                onClose = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag("inline_proposal_rail").assertIsDisplayed()
+        onNodeWithText("Dismissed", substring = true).assertDoesNotExist()
+        onNodeWithTag("inline_proposal_brief_fallback").assertIsDisplayed()
+        onNodeWithText("Collect system flow details from docs and draft the diagram before standup.").assertIsDisplayed()
+        onNodeWithText("2026-12-14T14:20:00+07:00").assertDoesNotExist()
+    }
+
+    @Test
     fun mobileInlineCardFitsAt360dpAndOpensThread() = runDesktopComposeUiTest(width = 360, height = 420) {
         val openedThreads = mutableListOf<String>()
         val proposal = InlineProposal(

@@ -830,7 +830,10 @@ fun ChatScreen(
                     inlineProposalStatuses = inlineProposalStatuses + (id to updated)
                     if (res.inboxSynced) onInboxSynced?.invoke(updated.sourceRef)
                     if (mobileReviewProposalId == id) mobileReviewProposalId = null
-                    notice = getString(Res.string.inline_proposal_dismissed_notice, updated.title)
+                    if (inspectedProposalId == id) {
+                        inspectedProposalId = null
+                        if (rightRail.docked) railScope.launch { rightRail.close() }
+                    }
                 } else {
                     notice = res?.error ?: getString(Res.string.inline_proposal_not_found)
                 }
