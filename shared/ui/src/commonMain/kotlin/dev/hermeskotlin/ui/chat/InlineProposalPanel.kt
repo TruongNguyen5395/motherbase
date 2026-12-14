@@ -821,8 +821,8 @@ private fun ProposalReviewScaffold(
                 }
             }
 
-            // Optional brief & profile editor (collapsed by default)
-            if (editing) {
+            // Optional brief & profile editor (only before the task has started)
+            if (editing && proposal.isProposed) {
                 ProposalBriefEditor(
                     briefState = briefState,
                     availableProfiles = availableProfiles,
@@ -831,7 +831,7 @@ private fun ProposalReviewScaffold(
                     onSelectProfile = { selectedProfile = it },
                     onCancel = { editing = false },
                 )
-            } else if (!proposal.isRunning && proposal.brief.isNotBlank()) {
+            } else if (proposal.isProposed && proposal.brief.isNotBlank()) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Start,

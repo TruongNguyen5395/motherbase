@@ -184,6 +184,7 @@ class InlineProposalUiTest {
         onNodeWithText("All modules verified with zero warnings.").performScrollTo().assertIsDisplayed()
         onNodeWithText("Resources").performScrollTo().assertIsDisplayed()
         onNodeWithText("audit.md").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Edit").assertDoesNotExist()
 
         onNodeWithText("audit.md").performClick()
         waitForIdle()
@@ -263,6 +264,7 @@ class InlineProposalUiTest {
         onNodeWithText("Reminder to complete verification before expiry", substring = true).performScrollTo().assertIsDisplayed()
         onNodeWithText("Resources").performScrollTo().assertIsDisplayed()
         onNodeWithText("Domain suspension warning").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Edit").performScrollTo().assertIsDisplayed()
         onNodeWithText("Noticed ", substring = true).performScrollTo().assertIsDisplayed()
         assertEquals(0, triggered)
 
