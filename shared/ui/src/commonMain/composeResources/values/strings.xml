@@ -351,9 +351,6 @@
     <string name="settings_sidebar_multi_expand_detail">Keep multiple agents open at once. Off, opening one closes the others.</string>
     <string name="settings_open_primary_chat">Open primary assistant on launch</string>
     <string name="settings_open_primary_chat_detail">Focus the primary assistant’s direct chat automatically when starting the app.</string>
-    <string name="sessions_specialists_section">Specialist agents</string>
-    <string name="sessions_primary_open_direct">Open %1$s direct chat</string>
-    <string name="sessions_primary_toggle_chats">Toggle %1$s chats</string>
     <string name="inline_proposal_status_proposed">Ready</string>
     <string name="inline_proposal_status_running">Running</string>
     <string name="inline_proposal_status_needs_input">Needs input</string>
@@ -382,6 +379,13 @@
     <string name="inline_proposal_graduation_kept_notice">Will keep asking before running</string>
     <string name="inline_proposal_edit_brief">Edit</string>
     <string name="inline_proposal_cancel_edit">Cancel</string>
+    <string name="inline_proposal_start_task">Start task</string>
+    <string name="inline_proposal_suggested_steps">Suggested steps</string>
+    <string name="inline_proposal_decisions_updates">Decisions and updates</string>
+    <string name="inline_proposal_resources">Resources</string>
+    <string name="inline_proposal_noticed_at">Noticed %1$s</string>
+    <string name="inline_proposal_mark_done">Mark as done</string>
+    <string name="inline_proposal_back">Back</string>
     <string name="settings_proactive_pulse">Proactive Pulse</string>
     <string name="settings_proactive_pulse_detail">Configure automatic check-ins, signal sources, quiet hours, and thresholds.</string>
     <string name="pulse_title">Proactive Pulse</string>

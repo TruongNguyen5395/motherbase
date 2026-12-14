@@ -351,9 +351,6 @@
     <string name="settings_sidebar_multi_expand_detail">Garder plusieurs agents ouverts en même temps. Désactivé, en ouvrir un ferme les autres.</string>
     <string name="settings_open_primary_chat">Ouvrir l’assistant principal au lancement</string>
     <string name="settings_open_primary_chat_detail">Afficher automatiquement la discussion directe de l’assistant principal à l’ouverture.</string>
-    <string name="sessions_specialists_section">Agents spécialisés</string>
-    <string name="sessions_primary_open_direct">Ouvrir la discussion directe avec %1$s</string>
-    <string name="sessions_primary_toggle_chats">Afficher ou masquer les discussions de %1$s</string>
     <string name="inline_proposal_status_proposed">Prêt</string>
     <string name="inline_proposal_status_running">En cours</string>
     <string name="inline_proposal_status_needs_input">Action requise</string>
@@ -382,6 +379,13 @@
     <string name="inline_proposal_graduation_kept_notice">Une confirmation restera demandée</string>
     <string name="inline_proposal_edit_brief">Modifier</string>
     <string name="inline_proposal_cancel_edit">Annuler</string>
+    <string name="inline_proposal_start_task">Démarrer la tâche</string>
+    <string name="inline_proposal_suggested_steps">Étapes suggérées</string>
+    <string name="inline_proposal_decisions_updates">Décisions et mises à jour</string>
+    <string name="inline_proposal_resources">Ressources</string>
+    <string name="inline_proposal_noticed_at">Détecté à %1$s</string>
+    <string name="inline_proposal_mark_done">Marquer comme terminé</string>
+    <string name="inline_proposal_back">Retour</string>
     <string name="settings_proactive_pulse">Proactive Pulse</string>
     <string name="settings_proactive_pulse_detail">Configurer les bilans automatiques, sources de signaux, heures calmes et seuils.</string>
     <string name="pulse_title">Proactive Pulse</string>

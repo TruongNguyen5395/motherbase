@@ -2350,6 +2350,106 @@ class ChatSessionTest {
         assertEquals("2", transport.sent.value.last { it.isCall("session.branch") }.param("count"))
     }
 
+    @Test
+    fun branchingOnSessionAuthorityUsesSessionMutateBranch() = runTest {
+        val (connection, transport) = setup(
+            backgroundScope,
+            mapOf(
+                "session.resume" to """{"session_id":"stored-1","running":false,"revision":4,"execution_generation":2}""",
+                "session.mutate" to """{"session_id":"stored-1","operation":"branch","revision":5,"branched_session_id":"child-1","copied_messages":2}""",
+            ),
+            ready = AUTHORITY_READY,
+        )
+        val chat = ChatSession(url, "stored-1", "Greeting", connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "stored-1" && it.historyLoaded }
+
+        assertEquals("child-1" to null, chat.branch(null))
+        assertTrue(transport.sent.value.none { it.isCall("session.branch") || it.isCall("session.branch_whole") })
+        val mutate = transport.sent.value.last { it.isCall("session.mutate") }
+        val params = HermesJson.parseToJsonElement(mutate).jsonObject["params"]!!.jsonObject
+        assertEquals("stored-1", params["session_id"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("branch", params["operation"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("4", params["expected_revision"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("2", params["expected_generation"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(!params["request_id"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
+        assertEquals(0, params["payload"]!!.jsonObject.size)
+    }
+
+    @Test
+    fun branchingFromMessageOnSessionAuthorityPassesThroughMessageId() = runTest {
+        history = """{"session_id":"stored-1","messages":[
+            {"id":1,"role":"user","content":"Keep replies short.","display_kind":"hidden"},
+            {"id":2,"role":"user","content":"one","timestamp":10},
+            {"id":3,"role":"assistant","content":"Checking.","timestamp":11,"tool_calls":[{"id":"c1","function":{"name":"terminal","arguments":"{}"}}]},
+            {"id":4,"role":"tool","tool_call_id":"c1","content":"ok","timestamp":12},
+            {"id":5,"role":"assistant","content":"Done.","timestamp":13},
+            {"id":6,"role":"user","content":"two","timestamp":20},{"id":7,"role":"assistant","content":"Second","timestamp":21}]}"""
+        val (connection, transport) = setup(
+            backgroundScope,
+            mapOf(
+                "session.resume" to """{"session_id":"stored-1","running":false,"revision":7,"execution_generation":3}""",
+                "session.mutate" to """{"session_id":"stored-1","operation":"branch","revision":8,"branched_session_id":"child-2","copied_messages":5}""",
+            ),
+            ready = AUTHORITY_READY,
+        )
+        val chat = ChatSession(url, "stored-1", "Greeting", connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "stored-1" && it.historyLoaded }
+
+        // Branch from multi-step reply row-3: includes tool call (id 4) and final assistant step (id 5).
+        assertEquals("child-2" to null, chat.branchFrom("row-3"))
+        val midParams = HermesJson.parseToJsonElement(transport.sent.value.last { it.isCall("session.mutate") })
+            .jsonObject["params"]!!.jsonObject
+        assertEquals("5", midParams["payload"]!!.jsonObject["through_message_id"]?.jsonPrimitive?.contentOrNull)
+
+        // Branch from the last message row-7: omits through_message_id to copy full active transcript.
+        assertEquals("child-2" to null, chat.branchFrom("row-7"))
+        val tailParams = HermesJson.parseToJsonElement(transport.sent.value.last { it.isCall("session.mutate") })
+            .jsonObject["params"]!!.jsonObject
+        assertNull(tailParams["payload"]!!.jsonObject["through_message_id"])
+    }
+
+    @Test
+    fun branchingOnSessionAuthorityCarriesProfileAndRetriesStaleRevision() = runTest {
+        var resumeCalls = 0
+        var mutateCalls = 0
+        val gw = FakeGateway(backgroundScope, reconnects = false).also { gateway = it }.apply {
+            ready = { AUTHORITY_READY }
+            answer = { call ->
+                when (call.method) {
+                    "session.resume" -> {
+                        resumeCalls++
+                        val rev = if (resumeCalls <= 2) 1 else 2
+                        """{"session_id":"stored-1","running":false,"revision":$rev,"execution_generation":1}"""
+                    }
+                    "session.mutate" -> {
+                        mutateCalls++
+                        if (mutateCalls == 1) "error:4009:revision_conflict"
+                        else """{"session_id":"stored-1","operation":"branch","revision":3,"branched_session_id":"child-retry"}"""
+                    }
+                    else -> "{}"
+                }
+            }
+            http = { json(history) }
+            start(awaitConnected = false)
+        }
+        val chat = ChatSession(url, "stored-1", "Greeting", gw.connection, SessionsApi(client()), backgroundScope, profile = "coder")
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "stored-1" && it.historyLoaded }
+
+        assertEquals("child-retry" to null, chat.branch(null))
+        assertEquals(2, mutateCalls)
+        val mutates = gw.socket.sent.value.filter { it.isCall("session.mutate") }
+        assertEquals(2, mutates.size)
+        val secondParams = HermesJson.parseToJsonElement(mutates[1]).jsonObject["params"]!!.jsonObject
+        assertEquals("coder", secondParams["profile"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("2", secondParams["expected_revision"]?.jsonPrimitive?.contentOrNull)
+        val firstReqId = HermesJson.parseToJsonElement(mutates[0]).jsonObject["params"]!!.jsonObject["request_id"]?.jsonPrimitive?.contentOrNull
+        val secondReqId = secondParams["request_id"]?.jsonPrimitive?.contentOrNull
+        assertTrue(firstReqId != secondReqId, "retry must send a fresh request_id")
+    }
+
     private val threeTurns = """{"session_id":"stored-1","messages":[
         {"id":1,"role":"user","content":"one"},{"id":2,"role":"assistant","content":"First"},
         {"id":3,"role":"user","content":"two"},{"id":4,"role":"assistant","content":"Second"},

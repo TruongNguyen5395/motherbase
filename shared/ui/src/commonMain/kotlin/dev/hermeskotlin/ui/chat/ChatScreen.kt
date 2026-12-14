@@ -504,7 +504,8 @@ fun ChatScreen(
     var taskRailOpen by remember(target) { mutableStateOf(false) }
     var inspectedProposalId by remember(target) { mutableStateOf<String?>(null) }
     var inspectedProposalLoading by remember(target) { mutableStateOf(false) }
-    var mobileExpandedProposal by remember(target) { mutableStateOf<Pair<String, String>?>(null) }
+    var mobileReviewProposalId by remember(target) { mutableStateOf<String?>(null) }
+    var mobileReviewLoading by remember(target) { mutableStateOf(false) }
     var railExpanded by remember(target) { mutableStateOf(false) }
     var nextArtifactId by remember { mutableLongStateOf(0L) }
     val inlineProposalApi = koinInject<InlineProposalApi>()
@@ -572,7 +573,7 @@ fun ChatScreen(
     val artifacts = remember(state.messages, openedFiles.size) {
         extractChatArtifacts(state.messages, openedFiles.toList())
     }
-    val trackedProposalIds = remember(state.messages, inspectedProposalId, mobileExpandedProposal) {
+    val trackedProposalIds = remember(state.messages, inspectedProposalId, mobileReviewProposalId) {
         buildList {
             state.messages.forEach { msg ->
                 if (msg is ChatMessage.Assistant) {
@@ -581,7 +582,7 @@ fun ChatScreen(
                 }
             }
             inspectedProposalId?.let(::add)
-            mobileExpandedProposal?.second?.let(::add)
+            mobileReviewProposalId?.let(::add)
         }.distinct()
     }
     LaunchedEffect(connected, trackedProposalIds) {
@@ -595,14 +596,15 @@ fun ChatScreen(
                 val s = (fetched[id] ?: inlineProposalStatuses[id])?.status
                 s == InlineProposal.STATUS_RUNNING || s == InlineProposal.STATUS_NEEDS_INPUT
             }
-            if (!anyActive && inspectedProposalId == null) break
+            if (!anyActive && inspectedProposalId == null && mobileReviewProposalId == null) break
             delay(3_000)
         }
     }
     LaunchedEffect(target) {
         taskRailOpen = false
         inspectedProposalId = null
-        mobileExpandedProposal = null
+        mobileReviewProposalId = null
+        mobileReviewLoading = false
         if (!rightRail.docked && rightRail.isOpen) rightRail.close()
     }
     val docked = previewing?.let { rightRail.docked && it.dockedEligible } == true
@@ -611,6 +613,7 @@ fun ChatScreen(
     val proposalBusyIds by viewModel.proposalBusyIds.collectAsStateWithLifecycle()
     val dialogOpen = modelsOpen || attachOpen || petsOpen || journeyOpen || usageOpen || processesOpen ||
         checkpointsOpen || controlOpen || viewing != null || proposalConflict != null ||
+        mobileReviewProposalId != null ||
         (previewing != null && (!docked || railExpanded)) ||
         (screenOpenForChat && !rightRail.docked) ||
         (taskRailOpen && !rightRail.docked && rightRail.isOpen)
@@ -770,6 +773,15 @@ fun ChatScreen(
             inspectedProposalLoading = false
         }
     }
+    val openMobileProposalReview: (String) -> Unit = { id ->
+        mobileReviewProposalId = id
+        noticeScope.launch {
+            if (inlineProposalStatuses[id] == null) mobileReviewLoading = true
+            val fresh = runCatching { inlineProposalApi.get(id) }.getOrNull()
+            if (fresh != null) inlineProposalStatuses = inlineProposalStatuses + (id to fresh)
+            mobileReviewLoading = false
+        }
+    }
     val triggerInlineProposal: (String, String?, String?, Boolean) -> Unit = { id, brief, targetProfile, openDesktopRail ->
         if (id !in inlineProposalBusyIds) {
             noticeScope.launch {
@@ -817,7 +829,7 @@ fun ChatScreen(
                 if (res?.ok == true && updated != null) {
                     inlineProposalStatuses = inlineProposalStatuses + (id to updated)
                     if (res.inboxSynced) onInboxSynced?.invoke(updated.sourceRef)
-                    if (mobileExpandedProposal?.second == id) mobileExpandedProposal = null
+                    if (mobileReviewProposalId == id) mobileReviewProposalId = null
                     notice = getString(Res.string.inline_proposal_dismissed_notice, updated.title)
                 } else {
                     notice = res?.error ?: getString(Res.string.inline_proposal_not_found)
@@ -825,42 +837,22 @@ fun ChatScreen(
             }
         }
     }
-    val handleActionLink: (String?, String) -> Unit = { messageKey, uri ->
+    val handleActionLink: (String?, String) -> Unit = { _, uri ->
         when (val link = parseInlineActionLink(uri)) {
             is InlineActionLink.Artifact -> GatewayFile.fromLink("file://${link.path}")?.let(openPreviewFile)
             is InlineActionLink.Session -> openProposalThread(link.sessionId, link.sessionId, link.profile)
             is InlineActionLink.Proposal -> {
-                noticeScope.launch {
-                    val existing = inlineProposalStatuses[link.id] ?: runCatching { inlineProposalApi.get(link.id) }.getOrNull()?.also {
-                        inlineProposalStatuses = inlineProposalStatuses + (link.id to it)
-                    }
-                    if (existing == null) {
-                        notice = getString(Res.string.inline_proposal_not_found)
-                        return@launch
-                    }
-                    if (existing.isProposed) {
-                        // Mode B: clicking a proposed inline link launches it in background immediately.
-                        triggerInlineProposal(link.id, null, null, true)
-                    } else if (rightRail.docked) {
-                        openProposalInRail(link.id)
-                    } else if (messageKey != null) {
-                        val targetPair = messageKey to link.id
-                        mobileExpandedProposal = if (mobileExpandedProposal == targetPair) null else targetPair
-                        val fresh = runCatching { inlineProposalApi.get(link.id) }.getOrNull()
-                        if (fresh != null) inlineProposalStatuses = inlineProposalStatuses + (link.id to fresh)
-                    } else if (existing.linkedSessionId.isNotBlank()) {
-                        openProposalThread(
-                            existing.linkedSessionId,
-                            existing.title,
-                            existing.targetProfile.takeUnless { it.equals("default", ignoreCase = true) },
-                        )
-                    }
+                // Review-Before-Start: always open structured review first; execution starts only on "Start task".
+                if (rightRail.docked) {
+                    openProposalInRail(link.id)
+                } else {
+                    openMobileProposalReview(link.id)
                 }
             }
             null -> Unit
         }
     }
-    val handleOpenBackRef: (String, ThreadBackRef) -> Unit = { messageKey, ref ->
+    val handleOpenBackRef: (String, ThreadBackRef) -> Unit = { _, ref ->
         if (rightRail.docked && ref.proposalId.isNotBlank()) {
             openProposalInRail(ref.proposalId)
         } else if (ref.sessionId.isNotBlank()) {
@@ -870,12 +862,7 @@ fun ChatScreen(
                 ref.profile.takeUnless { it.equals("default", ignoreCase = true) },
             )
         } else if (ref.proposalId.isNotBlank()) {
-            val targetPair = messageKey to ref.proposalId
-            mobileExpandedProposal = if (mobileExpandedProposal == targetPair) null else targetPair
-            noticeScope.launch {
-                val fresh = runCatching { inlineProposalApi.get(ref.proposalId) }.getOrNull()
-                if (fresh != null) inlineProposalStatuses = inlineProposalStatuses + (ref.proposalId to fresh)
-            }
+            openMobileProposalReview(ref.proposalId)
         }
     }
     val handleGraduationDecision: (String, Boolean) -> Unit = { patternKey, autoRun ->
@@ -902,7 +889,7 @@ fun ChatScreen(
     val inlineProposalHost = InlineProposalHost(
         statuses = inlineProposalStatuses,
         busyIds = inlineProposalBusyIds,
-        mobileExpanded = mobileExpandedProposal,
+        mobileExpanded = null,
         resolvedGraduationPatterns = resolvedGraduationPatterns,
         graduationBusyPatterns = graduationBusyPatterns,
         onActionLink = handleActionLink,
@@ -911,7 +898,7 @@ fun ChatScreen(
         onOpenArtifact = { path -> GatewayFile.fromLink("file://$path")?.let(openPreviewFile) },
         onTrigger = { id -> triggerInlineProposal(id, null, null, false) },
         onDismiss = dismissInlineProposal,
-        onCloseMobileCard = { mobileExpandedProposal = null },
+        onCloseMobileCard = { mobileReviewProposalId = null },
         onGraduationDecision = handleGraduationDecision,
     )
     Box(Modifier.fillMaxSize()) {
@@ -1079,6 +1066,7 @@ fun ChatScreen(
                     availableProfiles = availableProposalProfiles,
                     onOpenThread = openProposalThread,
                     onOpenArtifact = { path -> GatewayFile.fromLink("file://$path")?.let(openPreviewFile) },
+                    onOpenActionUri = { uri -> handleActionLink(null, uri) },
                     onTrigger = { brief, prof -> triggerInlineProposal(railProposalId, brief, prof, false) },
                     onDismiss = { dismissInlineProposal(railProposalId) },
                     onClose = {
@@ -1176,6 +1164,31 @@ fun ChatScreen(
             viewModel = botScreen,
             title = screenTitle,
             fullScreenOverlay = true,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+    val reviewId = mobileReviewProposalId
+    if (!rightRail.docked && reviewId != null) {
+        InlineProposalReviewScreen(
+            proposal = inlineProposalStatuses[reviewId],
+            loading = mobileReviewLoading,
+            busy = reviewId in inlineProposalBusyIds,
+            availableProfiles = availableProposalProfiles,
+            onOpenThread = { sid, title, prof ->
+                mobileReviewProposalId = null
+                openProposalThread(sid, title, prof)
+            },
+            onOpenArtifact = { path ->
+                mobileReviewProposalId = null
+                GatewayFile.fromLink("file://$path")?.let(openPreviewFile)
+            },
+            onOpenActionUri = { uri ->
+                mobileReviewProposalId = null
+                handleActionLink(null, uri)
+            },
+            onTrigger = { brief, prof -> triggerInlineProposal(reviewId, brief, prof, false) },
+            onDismiss = { dismissInlineProposal(reviewId) },
+            onClose = { mobileReviewProposalId = null },
             modifier = Modifier.fillMaxSize(),
         )
     }

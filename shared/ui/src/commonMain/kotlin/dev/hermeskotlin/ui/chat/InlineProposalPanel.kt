@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -35,18 +36,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.composables.icons.lucide.ArrowLeft
+import com.composables.icons.lucide.Calendar
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.CircleDashed
 import com.composables.icons.lucide.CornerDownRight
 import com.composables.icons.lucide.ExternalLink
 import com.composables.icons.lucide.FileText
+import com.composables.icons.lucide.Link
+import com.composables.icons.lucide.ListChecks
+import com.composables.icons.lucide.ListTodo
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Mail
 import com.composables.icons.lucide.MessageCircle
 import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Play
@@ -59,11 +75,14 @@ import com.composeunstyled.UnstyledIcon
 import com.composeunstyled.theme.Theme
 import dev.hermeskotlin.core.chat.InlineActionLink
 import dev.hermeskotlin.core.chat.InlineProposal
+import dev.hermeskotlin.core.chat.InlineProposalResource
+import dev.hermeskotlin.core.chat.InlineProposalUpdate
 import dev.hermeskotlin.core.chat.ThreadBackRef
 import dev.hermeskotlin.core.chat.parseInlineActionLink
 import dev.hermeskotlin.designsystem.accentSoft
 import dev.hermeskotlin.designsystem.accentText
 import dev.hermeskotlin.designsystem.background
+import dev.hermeskotlin.designsystem.body
 import dev.hermeskotlin.designsystem.bodySmall
 import dev.hermeskotlin.designsystem.caption
 import dev.hermeskotlin.designsystem.colors
@@ -100,33 +119,41 @@ import dev.hermeskotlin.designsystem.title
 import dev.hermeskotlin.designsystem.typography
 import dev.hermeskotlin.designsystem.warning
 import dev.hermeskotlin.designsystem.warningSoft
-import dev.hermeskotlin.designsystem.well
+import dev.hermeskotlin.ui.PlatformBackHandler
 import dev.hermeskotlin.ui.clearOfWindowControls
+import dev.hermeskotlin.ui.components.messageTime
+import dev.hermeskotlin.ui.components.uses24HourClock
 import dev.hermeskotlin.ui.resources.Res
 import dev.hermeskotlin.ui.resources.chat_close
-import dev.hermeskotlin.ui.resources.inline_proposal_artifacts_label
+import dev.hermeskotlin.ui.resources.inline_proposal_back
 import dev.hermeskotlin.ui.resources.inline_proposal_brief_label
 import dev.hermeskotlin.ui.resources.inline_proposal_brief_placeholder
 import dev.hermeskotlin.ui.resources.inline_proposal_cancel_edit
+import dev.hermeskotlin.ui.resources.inline_proposal_decisions_updates
 import dev.hermeskotlin.ui.resources.inline_proposal_dismiss
 import dev.hermeskotlin.ui.resources.inline_proposal_edit_brief
 import dev.hermeskotlin.ui.resources.inline_proposal_graduation_enable
 import dev.hermeskotlin.ui.resources.inline_proposal_graduation_keep_asking
 import dev.hermeskotlin.ui.resources.inline_proposal_graduation_prompt
 import dev.hermeskotlin.ui.resources.inline_proposal_loading
+import dev.hermeskotlin.ui.resources.inline_proposal_mark_done
 import dev.hermeskotlin.ui.resources.inline_proposal_not_found
+import dev.hermeskotlin.ui.resources.inline_proposal_noticed_at
 import dev.hermeskotlin.ui.resources.inline_proposal_open_thread
 import dev.hermeskotlin.ui.resources.inline_proposal_panel_title
 import dev.hermeskotlin.ui.resources.inline_proposal_profile_label
 import dev.hermeskotlin.ui.resources.inline_proposal_rerun
+import dev.hermeskotlin.ui.resources.inline_proposal_resources
 import dev.hermeskotlin.ui.resources.inline_proposal_result_label
 import dev.hermeskotlin.ui.resources.inline_proposal_run_now
+import dev.hermeskotlin.ui.resources.inline_proposal_start_task
 import dev.hermeskotlin.ui.resources.inline_proposal_status_dismissed
 import dev.hermeskotlin.ui.resources.inline_proposal_status_done
 import dev.hermeskotlin.ui.resources.inline_proposal_status_error
 import dev.hermeskotlin.ui.resources.inline_proposal_status_needs_input
 import dev.hermeskotlin.ui.resources.inline_proposal_status_proposed
 import dev.hermeskotlin.ui.resources.inline_proposal_status_running
+import dev.hermeskotlin.ui.resources.inline_proposal_suggested_steps
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -157,7 +184,7 @@ internal fun resolveInlineLinkMeta(
     }
 }
 
-/** Ambient state & callbacks connecting inline proposal links, back-ref headers, and mobile quick cards inside chat. */
+/** Ambient state & callbacks connecting inline proposal links and back-ref headers inside chat. */
 @Immutable
 internal data class InlineProposalHost(
     val statuses: Map<String, InlineProposal> = emptyMap(),
@@ -325,10 +352,145 @@ internal fun GraduationOfferStrip(
 }
 
 /**
- * Desktop Right Rail inspector for an inline proposal: displays live status, result summary, generated
- * artifacts, editable brief/profile before re-run, and direct jump into the linked background thread.
+ * Mobile full-screen Review-Before-Start view for an inline proposal (`mb://proposal/<id>`).
+ * Displays structured task details (title, summary, noticed time, suggested steps, decisions/updates,
+ * resources) with a prominent pinned Start task / Open thread CTA at the bottom.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun InlineProposalReviewScreen(
+    proposal: InlineProposal?,
+    loading: Boolean,
+    busy: Boolean,
+    availableProfiles: List<String>,
+    onOpenThread: (sessionId: String, title: String, profile: String?) -> Unit,
+    onOpenArtifact: (String) -> Unit,
+    onOpenActionUri: (String) -> Unit = {},
+    onTrigger: (brief: String?, targetProfile: String?) -> Unit,
+    onDismiss: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    PlatformBackHandler(enabled = true) { onClose() }
+    val canMarkDone = proposal != null && !busy && !proposal.isRunning &&
+        !proposal.isDone && proposal.status != InlineProposal.STATUS_DISMISSED
+    val markedDone = proposal != null && (proposal.isDone || proposal.status == InlineProposal.STATUS_DISMISSED)
+
+    Column(
+        modifier
+            .testTag("inline_proposal_review_screen")
+            .fillMaxSize()
+            .background(Theme[colors][background])
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        // Top navigation bar: Back circle · Title pill · Mark-done circle
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .testTag("inline_proposal_review_back")
+                    .clip(CircleShape)
+                    .background(Theme[colors][surface2])
+                    .border(1.dp, Theme[colors][stroke], CircleShape)
+                    .handCursor()
+                    .clickable(role = Role.Button, onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                UnstyledIcon(
+                    Lucide.ArrowLeft,
+                    contentDescription = stringResource(Res.string.inline_proposal_back),
+                    tint = Theme[colors][textColor],
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            Box(
+                Modifier.weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(Theme[colors][surface2])
+                        .border(1.dp, Theme[colors][stroke], CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(Theme[radii][radiusSmall]))
+                            .background(Theme[colors][surface]),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        UnstyledIcon(
+                            Lucide.ListChecks,
+                            contentDescription = null,
+                            tint = Theme[colors][textSecondary],
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                    Text(
+                        text = proposal?.title?.ifBlank { null } ?: stringResource(Res.string.inline_proposal_panel_title),
+                        style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.Medium),
+                        color = Theme[colors][textColor],
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .testTag("inline_proposal_review_mark_done")
+                    .clip(CircleShape)
+                    .background(if (markedDone) Theme[colors][successSoft] else Theme[colors][surface2])
+                    .border(1.dp, if (markedDone) Theme[colors][success].copy(alpha = 0.4f) else Theme[colors][stroke], CircleShape)
+                    .handCursor(enabled = canMarkDone)
+                    .then(
+                        if (canMarkDone) {
+                            Modifier.clickable(role = Role.Button, onClick = onDismiss)
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                UnstyledIcon(
+                    Lucide.Check,
+                    contentDescription = stringResource(Res.string.inline_proposal_mark_done),
+                    tint = if (markedDone) Theme[colors][success] else Theme[colors][textSecondary],
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        ProposalReviewScaffold(
+            proposal = proposal,
+            loading = loading,
+            busy = busy,
+            availableProfiles = availableProfiles,
+            horizontalPadding = 20.dp,
+            onOpenThread = onOpenThread,
+            onOpenArtifact = onOpenArtifact,
+            onOpenActionUri = onOpenActionUri,
+            onTrigger = onTrigger,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/**
+ * Desktop Right Rail Review-Before-Start panel for an inline proposal: shares the same structured
+ * layout as mobile (Suggested steps, Decisions and updates, Resources, optional brief editor, pinned CTA).
+ */
 @Composable
 internal fun InlineProposalQuickRail(
     proposal: InlineProposal?,
@@ -337,11 +499,16 @@ internal fun InlineProposalQuickRail(
     availableProfiles: List<String>,
     onOpenThread: (sessionId: String, title: String, profile: String?) -> Unit,
     onOpenArtifact: (String) -> Unit,
+    onOpenActionUri: (String) -> Unit = {},
     onTrigger: (brief: String?, targetProfile: String?) -> Unit,
     onDismiss: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val canMarkDone = proposal != null && !busy && !proposal.isRunning &&
+        !proposal.isDone && proposal.status != InlineProposal.STATUS_DISMISSED
+    val markedDone = proposal != null && (proposal.isDone || proposal.status == InlineProposal.STATUS_DISMISSED)
+
     Column(
         modifier
             .testTag("inline_proposal_rail")
@@ -355,10 +522,10 @@ internal fun InlineProposalQuickRail(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             UnstyledIcon(
-                Lucide.MessageCircle,
+                Lucide.ListChecks,
                 contentDescription = null,
                 tint = Theme[colors][textSecondary],
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(17.dp),
             )
             Text(
                 stringResource(Res.string.inline_proposal_panel_title),
@@ -368,265 +535,597 @@ internal fun InlineProposalQuickRail(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).semantics { heading() },
             )
-            proposal?.let { ProposalStatusPill(it.status) }
+            proposal?.takeIf { !it.isProposed }?.let { ProposalStatusPill(it.status) }
+            if (canMarkDone || markedDone) {
+                IconButton(
+                    Lucide.Check,
+                    contentDescription = stringResource(Res.string.inline_proposal_mark_done),
+                    onClick = { if (canMarkDone) onDismiss() },
+                    tint = if (markedDone) Theme[colors][success] else Theme[colors][textSecondary],
+                )
+            }
             IconButton(Lucide.X, contentDescription = stringResource(Res.string.chat_close), onClick = onClose, tint = Theme[colors][textSecondary])
         }
 
-        if (loading && proposal == null) {
-            Box(Modifier.fillMaxWidth().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Spinner(Modifier.size(20.dp))
-                    Text(
-                        stringResource(Res.string.inline_proposal_loading),
-                        style = Theme[typography][caption],
-                        color = Theme[colors][textTertiary],
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-            return@Column
-        }
+        ProposalReviewScaffold(
+            proposal = proposal,
+            loading = loading,
+            busy = busy,
+            availableProfiles = availableProfiles,
+            horizontalPadding = 16.dp,
+            onOpenThread = onOpenThread,
+            onOpenArtifact = onOpenArtifact,
+            onOpenActionUri = onOpenActionUri,
+            onTrigger = onTrigger,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
 
-        if (proposal == null) {
-            Box(Modifier.fillMaxWidth().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProposalReviewScaffold(
+    proposal: InlineProposal?,
+    loading: Boolean,
+    busy: Boolean,
+    availableProfiles: List<String>,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+    onOpenThread: (sessionId: String, title: String, profile: String?) -> Unit,
+    onOpenArtifact: (String) -> Unit,
+    onOpenActionUri: (String) -> Unit,
+    onTrigger: (brief: String?, targetProfile: String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (loading && proposal == null) {
+        Box(modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Spinner(Modifier.size(20.dp))
                 Text(
-                    stringResource(Res.string.inline_proposal_not_found),
-                    style = Theme[typography][bodySmall],
-                    color = Theme[colors][textSecondary],
+                    stringResource(Res.string.inline_proposal_loading),
+                    style = Theme[typography][caption],
+                    color = Theme[colors][textTertiary],
                     textAlign = TextAlign.Center,
                 )
             }
-            return@Column
         }
+        return
+    }
 
-        var editing by remember(proposal.id) { mutableStateOf(false) }
-        val briefState = rememberTextFieldState(initialText = proposal.brief)
-        var selectedProfile by remember(proposal.id, proposal.targetProfile) {
-            mutableStateOf(proposal.targetProfile.ifBlank { "default" })
+    if (proposal == null) {
+        Box(modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                stringResource(Res.string.inline_proposal_not_found),
+                style = Theme[typography][bodySmall],
+                color = Theme[colors][textSecondary],
+                textAlign = TextAlign.Center,
+            )
         }
+        return
+    }
 
+    val use24Hour = uses24HourClock()
+    val uriHandler = LocalUriHandler.current
+    var editing by remember(proposal.id) { mutableStateOf(false) }
+    val briefState = rememberTextFieldState(initialText = proposal.brief)
+    var selectedProfile by remember(proposal.id, proposal.targetProfile) {
+        mutableStateOf(proposal.targetProfile.ifBlank { "default" })
+    }
+
+    val mergedResources = remember(proposal.resources, proposal.artifactPaths) {
+        val existingUris = proposal.resources.mapTo(HashSet()) { it.uri.removePrefix("file://").trim() }
+        val extraArtifacts = proposal.artifactPaths.mapNotNull { path ->
+            val trimmed = path.trim()
+            if (trimmed.isEmpty() || trimmed in existingUris) return@mapNotNull null
+            InlineProposalResource(
+                title = trimmed.substringAfterLast('/').ifBlank { trimmed },
+                subtitle = trimmed,
+                kind = "file",
+                uri = trimmed,
+            )
+        }
+        proposal.resources + extraArtifacts
+    }
+
+    val openResource: (InlineProposalResource) -> Unit = { res ->
+        val raw = res.uri.trim()
+        when {
+            raw.isEmpty() -> Unit
+            raw.startsWith("mb://", ignoreCase = true) -> onOpenActionUri(raw)
+            raw.startsWith("file://", ignoreCase = true) -> onOpenArtifact(raw.removePrefix("file://"))
+            raw.startsWith("/") -> onOpenArtifact(raw)
+            raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> {
+                runCatching { uriHandler.openUri(raw) }
+            }
+            else -> onOpenArtifact(raw)
+        }
+    }
+
+    Column(modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = horizontalPadding, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Hero header: large title, summary paragraph, noticed timestamp
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = proposal.title,
-                    style = Theme[typography][headingStyle].copy(fontWeight = FontWeight.SemiBold),
+                    style = Theme[typography][headingStyle].copy(
+                        fontSize = 21.sp,
+                        lineHeight = 27.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
                     color = Theme[colors][textColor],
                 )
+                val description = proposal.summary.ifBlank { proposal.brief }
+                if (description.isNotBlank()) {
+                    Text(
+                        text = description,
+                        style = Theme[typography][body].copy(fontSize = 14.5.sp, lineHeight = 22.sp),
+                        color = Theme[colors][textSecondary],
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = "@${proposal.targetProfile.ifBlank { "default" }}",
-                        style = Theme[typography][caption],
-                        color = Theme[colors][textTertiary],
-                    )
+                    if (proposal.createdAt > 0.0) {
+                        val timeText = remember(proposal.createdAt, use24Hour) {
+                            messageTime(proposal.createdAt, use24Hour)
+                        }
+                        if (timeText.isNotBlank()) {
+                            Text(
+                                text = stringResource(Res.string.inline_proposal_noticed_at, timeText),
+                                style = Theme[typography][caption],
+                                color = Theme[colors][textTertiary],
+                            )
+                        }
+                    }
+                    val nonDefaultProfile = proposal.targetProfile.takeIf {
+                        it.isNotBlank() && !it.equals("default", ignoreCase = true)
+                    }
+                    if (nonDefaultProfile != null) {
+                        Text(
+                            text = "@$nonDefaultProfile",
+                            style = Theme[typography][caption],
+                            color = Theme[colors][textTertiary],
+                        )
+                    }
+                    if (!proposal.isProposed) {
+                        ProposalStatusPill(proposal.status)
+                    }
                     if (proposal.isRunning) {
                         Spinner(Modifier.size(12.dp))
                     }
                 }
             }
 
-            if (proposal.summary.isNotBlank()) {
-                Text(
-                    text = proposal.summary,
-                    style = Theme[typography][bodySmall],
-                    color = Theme[colors][textSecondary],
+            // Suggested steps
+            if (proposal.steps.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(Res.string.inline_proposal_suggested_steps),
+                        style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.SemiBold),
+                        color = Theme[colors][textColor],
+                    )
+                    proposal.steps.forEach { step ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            UnstyledIcon(
+                                if (proposal.isDone) Lucide.CircleCheck else Lucide.CircleDashed,
+                                contentDescription = null,
+                                tint = if (proposal.isDone) Theme[colors][success] else Theme[colors][textTertiary],
+                                modifier = Modifier.padding(top = 3.dp).size(16.dp),
+                            )
+                            Text(
+                                text = step,
+                                style = Theme[typography][body].copy(fontSize = 14.5.sp, lineHeight = 21.sp),
+                                color = Theme[colors][textColor],
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val hasUpdatesOrResult = proposal.updates.isNotEmpty() || proposal.resultSummary.isNotBlank()
+            if (proposal.steps.isNotEmpty() && (hasUpdatesOrResult || mergedResources.isNotEmpty())) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(Theme[colors][stroke]),
                 )
             }
 
-            if (proposal.resultSummary.isNotBlank()) {
-                val cardShape = RoundedCornerShape(Theme[radii][radiusMedium])
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(cardShape)
-                        .background(Theme[colors][surface])
-                        .border(1.dp, Theme[colors][stroke], cardShape)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+            // Decisions and updates
+            if (hasUpdatesOrResult) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = stringResource(Res.string.inline_proposal_result_label).uppercase(),
-                        style = Theme[typography][eyebrow],
-                        color = Theme[colors][textTertiary],
-                    )
-                    Text(
-                        text = proposal.resultSummary,
-                        style = Theme[typography][bodySmall],
+                        text = stringResource(Res.string.inline_proposal_decisions_updates),
+                        style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.SemiBold),
                         color = Theme[colors][textColor],
                     )
-                }
-            }
-
-            if (proposal.artifactPaths.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(Res.string.inline_proposal_artifacts_label).uppercase(),
-                        style = Theme[typography][eyebrow],
-                        color = Theme[colors][textTertiary],
-                    )
-                    proposal.artifactPaths.forEach { path ->
-                        ArtifactLinkRow(path = path, onClick = { onOpenArtifact(path) })
-                    }
-                }
-            }
-
-            if (editing) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextField(
-                        state = briefState,
-                        label = stringResource(Res.string.inline_proposal_brief_label),
-                        placeholder = stringResource(Res.string.inline_proposal_brief_placeholder),
-                        singleLine = false,
-                        maxLines = 6,
-                        enabled = !busy,
-                    )
-                    val profiles = remember(availableProfiles, selectedProfile) {
-                        (availableProfiles + selectedProfile).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                    }
-                    if (profiles.size > 1) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (proposal.resultSummary.isNotBlank()) {
+                        val cardShape = RoundedCornerShape(Theme[radii][radiusMedium])
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .background(Theme[colors][surface])
+                                .border(1.dp, Theme[colors][stroke], cardShape)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             Text(
-                                text = stringResource(Res.string.inline_proposal_profile_label).uppercase(),
+                                text = stringResource(Res.string.inline_proposal_result_label).uppercase(),
                                 style = Theme[typography][eyebrow],
                                 color = Theme[colors][textTertiary],
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                profiles.forEach { prof ->
-                                    Chip(
-                                        text = prof,
-                                        selected = prof == selectedProfile,
-                                        onClick = { selectedProfile = prof },
-                                    )
-                                }
-                            }
+                            Text(
+                                text = proposal.resultSummary,
+                                style = Theme[typography][bodySmall],
+                                color = Theme[colors][textColor],
+                            )
                         }
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Button(
-                            text = stringResource(
-                                if (proposal.isProposed) Res.string.inline_proposal_run_now else Res.string.inline_proposal_rerun,
-                            ),
-                            onClick = {
-                                editing = false
-                                onTrigger(briefState.text.toString(), selectedProfile)
-                            },
-                            variant = ButtonVariant.Primary,
-                            size = ButtonSize.Small,
-                            leadingIcon = Lucide.Play,
-                            enabled = !busy,
-                            loading = busy,
-                        )
-                        Button(
-                            text = stringResource(Res.string.inline_proposal_cancel_edit),
-                            onClick = { editing = false },
-                            variant = ButtonVariant.Ghost,
-                            size = ButtonSize.Small,
-                            enabled = !busy,
+                    proposal.updates.forEach { update ->
+                        ProposalUpdateRow(update)
+                    }
+                }
+            }
+
+            // Resources & generated artifacts
+            if (mergedResources.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(Res.string.inline_proposal_resources),
+                        style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.SemiBold),
+                        color = Theme[colors][textColor],
+                    )
+                    mergedResources.forEach { resource ->
+                        ProposalResourceRow(
+                            resource = resource,
+                            onClick = if (resource.uri.isNotBlank()) ({ openResource(resource) }) else null,
                         )
                     }
                 }
-            } else if (proposal.brief.isNotBlank()) {
-                val wellShape = RoundedCornerShape(Theme[radii][radiusMedium])
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(wellShape)
-                        .background(Theme[colors][well])
-                        .border(1.dp, Theme[colors][stroke], wellShape)
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+            }
+
+            // Optional brief & profile editor (collapsed by default)
+            if (editing) {
+                ProposalBriefEditor(
+                    briefState = briefState,
+                    availableProfiles = availableProfiles,
+                    selectedProfile = selectedProfile,
+                    busy = busy,
+                    onSelectProfile = { selectedProfile = it },
+                    onCancel = { editing = false },
+                )
+            } else if (!proposal.isRunning && proposal.brief.isNotBlank()) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start,
                 ) {
-                    Text(
-                        text = stringResource(Res.string.inline_proposal_brief_label).uppercase(),
-                        style = Theme[typography][eyebrow],
-                        color = Theme[colors][textTertiary],
-                    )
-                    Text(
-                        text = proposal.brief,
-                        style = Theme[typography][caption],
-                        color = Theme[colors][textSecondary],
+                    Button(
+                        text = stringResource(Res.string.inline_proposal_edit_brief),
+                        onClick = { editing = true },
+                        variant = ButtonVariant.Ghost,
+                        size = ButtonSize.Small,
+                        leadingIcon = Lucide.Pencil,
+                        enabled = !busy,
                     )
                 }
             }
 
             Spacer(Modifier.height(4.dp))
+        }
 
-            if (!editing) {
+        // Pinned bottom CTA bar
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Theme[colors][stroke]),
+        )
+        ProposalReviewFooter(
+            proposal = proposal,
+            busy = busy,
+            horizontalPadding = horizontalPadding,
+            onOpenThread = {
+                onOpenThread(
+                    proposal.linkedSessionId,
+                    proposal.title,
+                    proposal.targetProfile.takeUnless { it.equals("default", ignoreCase = true) },
+                )
+            },
+            onTrigger = {
+                val editedBrief = if (editing) briefState.text.toString() else null
+                val editedProfile = if (editing) selectedProfile else null
+                editing = false
+                onTrigger(editedBrief, editedProfile)
+            },
+        )
+    }
+}
+
+@Composable
+private fun ProposalUpdateRow(update: InlineProposalUpdate) {
+    val secondaryColor = Theme[colors][textTertiary]
+    val primaryColor = Theme[colors][textColor]
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        UnstyledIcon(
+            Lucide.CornerDownRight,
+            contentDescription = null,
+            tint = Theme[colors][textTertiary],
+            modifier = Modifier.padding(top = 3.dp).size(14.dp),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val annotated = buildAnnotatedString {
+                withStyle(SpanStyle(color = primaryColor)) {
+                    append(update.text)
+                }
+                if (update.source.isNotBlank()) {
+                    withStyle(SpanStyle(color = secondaryColor)) {
+                        append(" · ")
+                        append(update.source)
+                    }
+                }
+            }
+            Text(
+                text = annotated,
+                style = Theme[typography][body].copy(fontSize = 14.sp, lineHeight = 20.sp),
+            )
+            if (update.at.isNotBlank()) {
+                Text(
+                    text = update.at,
+                    style = Theme[typography][caption],
+                    color = Theme[colors][textTertiary],
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProposalResourceRow(
+    resource: InlineProposalResource,
+    onClick: (() -> Unit)?,
+) {
+    val rowShape = RoundedCornerShape(Theme[radii][radiusMedium])
+    val iconShape = RoundedCornerShape(Theme[radii][radiusMedium])
+    val icon: ImageVector = when (resource.kind.trim().lowercase()) {
+        "mail", "email" -> Lucide.Mail
+        "file", "doc", "artifact" -> Lucide.FileText
+        "task", "directus" -> Lucide.ListTodo
+        "calendar", "event" -> Lucide.Calendar
+        else -> Lucide.Link
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .handCursor(enabled = onClick != null)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(iconShape)
+                .background(Theme[colors][surface2])
+                .border(1.dp, Theme[colors][stroke], iconShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            UnstyledIcon(
+                icon,
+                contentDescription = null,
+                tint = Theme[colors][textSecondary],
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = resource.title.ifBlank { resource.uri },
+                style = Theme[typography][body].copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                color = Theme[colors][textColor],
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (resource.subtitle.isNotBlank()) {
+                Text(
+                    text = resource.subtitle,
+                    style = Theme[typography][caption],
+                    color = Theme[colors][textTertiary],
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onClick != null) {
+            UnstyledIcon(
+                Lucide.ExternalLink,
+                contentDescription = null,
+                tint = Theme[colors][textTertiary],
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProposalBriefEditor(
+    briefState: TextFieldState,
+    availableProfiles: List<String>,
+    selectedProfile: String,
+    busy: Boolean,
+    onSelectProfile: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        TextField(
+            state = briefState,
+            label = stringResource(Res.string.inline_proposal_brief_label),
+            placeholder = stringResource(Res.string.inline_proposal_brief_placeholder),
+            singleLine = false,
+            maxLines = 6,
+            enabled = !busy,
+        )
+        val profiles = remember(availableProfiles, selectedProfile) {
+            (availableProfiles + selectedProfile).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        }
+        if (profiles.size > 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(Res.string.inline_proposal_profile_label).uppercase(),
+                    style = Theme[typography][eyebrow],
+                    color = Theme[colors][textTertiary],
+                )
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (proposal.linkedSessionId.isNotBlank()) {
-                        Button(
-                            text = stringResource(Res.string.inline_proposal_open_thread),
-                            onClick = {
-                                onOpenThread(
-                                    proposal.linkedSessionId,
-                                    proposal.title,
-                                    proposal.targetProfile.takeUnless { it.equals("default", ignoreCase = true) },
-                                )
-                            },
-                            variant = ButtonVariant.Primary,
-                            size = ButtonSize.Small,
-                            leadingIcon = Lucide.ExternalLink,
-                        )
-                    }
-                    if (proposal.isProposed || proposal.isError || proposal.isDone) {
-                        Button(
-                            text = stringResource(
-                                if (proposal.isProposed) Res.string.inline_proposal_run_now else Res.string.inline_proposal_rerun,
-                            ),
-                            onClick = { onTrigger(null, null) },
-                            variant = if (proposal.linkedSessionId.isBlank()) ButtonVariant.Primary else ButtonVariant.Secondary,
-                            size = ButtonSize.Small,
-                            leadingIcon = if (proposal.isProposed) Lucide.Play else Lucide.RefreshCw,
-                            enabled = !busy,
-                            loading = busy,
-                        )
-                    }
-                    if (!proposal.isRunning && proposal.brief.isNotBlank()) {
-                        Button(
-                            text = stringResource(Res.string.inline_proposal_edit_brief),
-                            onClick = { editing = true },
-                            variant = ButtonVariant.Outline,
-                            size = ButtonSize.Small,
-                            leadingIcon = Lucide.Pencil,
-                            enabled = !busy,
-                        )
-                    }
-                    if (!proposal.isRunning && !proposal.isDone && proposal.status != InlineProposal.STATUS_DISMISSED) {
-                        Button(
-                            text = stringResource(Res.string.inline_proposal_dismiss),
-                            onClick = onDismiss,
-                            variant = ButtonVariant.Ghost,
-                            size = ButtonSize.Small,
-                            enabled = !busy,
+                    profiles.forEach { prof ->
+                        Chip(
+                            text = prof,
+                            selected = prof == selectedProfile,
+                            onClick = { onSelectProfile(prof) },
                         )
                     }
                 }
+            }
+        }
+        Button(
+            text = stringResource(Res.string.inline_proposal_cancel_edit),
+            onClick = onCancel,
+            variant = ButtonVariant.Ghost,
+            size = ButtonSize.Small,
+            enabled = !busy,
+        )
+    }
+}
+
+@Composable
+private fun ProposalReviewFooter(
+    proposal: InlineProposal,
+    busy: Boolean,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+    onOpenThread: () -> Unit,
+    onTrigger: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding, vertical = 12.dp),
+    ) {
+        when {
+            proposal.isProposed -> {
+                Button(
+                    text = stringResource(Res.string.inline_proposal_start_task),
+                    onClick = onTrigger,
+                    variant = ButtonVariant.Inverse,
+                    size = ButtonSize.Large,
+                    enabled = !busy,
+                    loading = busy,
+                    modifier = Modifier.fillMaxWidth().testTag("inline_proposal_start_btn"),
+                )
+            }
+            proposal.isRunning -> {
+                if (proposal.linkedSessionId.isNotBlank()) {
+                    Button(
+                        text = stringResource(Res.string.inline_proposal_open_thread),
+                        onClick = onOpenThread,
+                        variant = ButtonVariant.Inverse,
+                        size = ButtonSize.Large,
+                        leadingIcon = Lucide.ExternalLink,
+                        modifier = Modifier.fillMaxWidth().testTag("inline_proposal_open_thread_btn"),
+                    )
+                } else {
+                    Button(
+                        text = stringResource(Res.string.inline_proposal_status_running),
+                        onClick = {},
+                        variant = ButtonVariant.Secondary,
+                        size = ButtonSize.Large,
+                        enabled = false,
+                        loading = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            proposal.isNeedsInput && proposal.linkedSessionId.isNotBlank() -> {
+                Button(
+                    text = stringResource(Res.string.inline_proposal_open_thread),
+                    onClick = onOpenThread,
+                    variant = ButtonVariant.Inverse,
+                    size = ButtonSize.Large,
+                    leadingIcon = Lucide.ExternalLink,
+                    modifier = Modifier.fillMaxWidth().testTag("inline_proposal_open_thread_btn"),
+                )
+            }
+            proposal.linkedSessionId.isNotBlank() -> {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        text = stringResource(Res.string.inline_proposal_open_thread),
+                        onClick = onOpenThread,
+                        variant = ButtonVariant.Inverse,
+                        size = ButtonSize.Medium,
+                        leadingIcon = Lucide.ExternalLink,
+                        modifier = Modifier.weight(1f).testTag("inline_proposal_open_thread_btn"),
+                    )
+                    Button(
+                        text = stringResource(Res.string.inline_proposal_rerun),
+                        onClick = onTrigger,
+                        variant = ButtonVariant.Secondary,
+                        size = ButtonSize.Medium,
+                        leadingIcon = Lucide.RefreshCw,
+                        enabled = !busy,
+                        loading = busy,
+                        modifier = Modifier.testTag("inline_proposal_rerun_btn"),
+                    )
+                }
+            }
+            else -> {
+                Button(
+                    text = stringResource(
+                        if (proposal.isError) Res.string.inline_proposal_rerun else Res.string.inline_proposal_start_task,
+                    ),
+                    onClick = onTrigger,
+                    variant = ButtonVariant.Inverse,
+                    size = ButtonSize.Large,
+                    enabled = !busy,
+                    loading = busy,
+                    modifier = Modifier.fillMaxWidth().testTag("inline_proposal_start_btn"),
+                )
             }
         }
     }
 }
 
 /**
- * Compact Mobile inline card expanded directly beneath an assistant message bubble (no bottom sheet)
- * when the user taps an inline proposal link in that message. Designed to fit cleanly at `360dp`.
+ * Compact Mobile inline card retained for lightweight inline display when needed; primary mobile tap flow
+ * uses [InlineProposalReviewScreen] for Review-Before-Start.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -790,46 +1289,5 @@ private fun ProposalStatusPill(status: String) {
             color = fg,
             maxLines = 1,
         )
-    }
-}
-
-@Composable
-private fun ArtifactLinkRow(path: String, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(Theme[radii][radiusSmall])
-    val name = path.substringAfterLast('/').ifBlank { path }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Theme[colors][surface])
-            .border(1.dp, Theme[colors][stroke], shape)
-            .handCursor()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        UnstyledIcon(
-            Lucide.FileText,
-            contentDescription = null,
-            tint = Theme[colors][accentText],
-            modifier = Modifier.size(15.dp),
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = name,
-                style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.Medium),
-                color = Theme[colors][textColor],
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = path,
-                style = Theme[typography][caption],
-                color = Theme[colors][textTertiary],
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }

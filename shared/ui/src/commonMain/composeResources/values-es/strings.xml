@@ -351,9 +351,6 @@
     <string name="settings_sidebar_multi_expand_detail">Mantener varios agentes abiertos a la vez. Desactivado, abrir uno cierra los demás.</string>
     <string name="settings_open_primary_chat">Abrir asistente principal al iniciar</string>
     <string name="settings_open_primary_chat_detail">Enfocar automáticamente el chat directo del asistente principal al abrir la app.</string>
-    <string name="sessions_specialists_section">Agentes especialistas</string>
-    <string name="sessions_primary_open_direct">Abrir chat directo con %1$s</string>
-    <string name="sessions_primary_toggle_chats">Mostrar u ocultar chats de %1$s</string>
     <string name="inline_proposal_status_proposed">Listo</string>
     <string name="inline_proposal_status_running">En curso</string>
     <string name="inline_proposal_status_needs_input">Requiere respuesta</string>
@@ -382,6 +379,13 @@
     <string name="inline_proposal_graduation_kept_notice">Se seguirá preguntando antes de ejecutar</string>
     <string name="inline_proposal_edit_brief">Editar</string>
     <string name="inline_proposal_cancel_edit">Cancelar</string>
+    <string name="inline_proposal_start_task">Iniciar tarea</string>
+    <string name="inline_proposal_suggested_steps">Pasos sugeridos</string>
+    <string name="inline_proposal_decisions_updates">Decisiones y novedades</string>
+    <string name="inline_proposal_resources">Recursos</string>
+    <string name="inline_proposal_noticed_at">Detectado %1$s</string>
+    <string name="inline_proposal_mark_done">Marcar como hecho</string>
+    <string name="inline_proposal_back">Atrás</string>
     <string name="settings_proactive_pulse">Proactive Pulse</string>
     <string name="settings_proactive_pulse_detail">Configura avisos automáticos, fuentes de señales, horas de silencio y umbrales.</string>
     <string name="pulse_title">Proactive Pulse</string>

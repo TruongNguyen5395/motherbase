@@ -12,11 +12,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.composeunstyled.theme.ColorScheme
 import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.InlineProposal
+import dev.hermeskotlin.core.chat.InlineProposalResource
+import dev.hermeskotlin.core.chat.InlineProposalUpdate
 import dev.hermeskotlin.core.chat.ThreadBackRef
 import dev.hermeskotlin.core.settings.AppSettings
 import dev.hermeskotlin.designsystem.HermesTheme
@@ -134,7 +137,7 @@ class InlineProposalUiTest {
     }
 
     @Test
-    fun quickRailDisplaysDetailsArtifactsAndActions() = runDesktopComposeUiTest(width = 420, height = 640) {
+    fun quickRailDisplaysDetailsArtifactsAndActions() = runDesktopComposeUiTest(width = 420, height = 760) {
         val openedThreads = mutableListOf<Triple<String, String, String?>>()
         val openedArtifacts = mutableListOf<String>()
         val proposal = InlineProposal(
@@ -147,13 +150,15 @@ class InlineProposalUiTest {
             linkedSessionId = "sess_coder_9",
             resultSummary = "All modules verified with zero warnings.",
             artifactPaths = listOf("/workspace/reports/audit.md"),
+            steps = listOf("Check module plugins", "Verify shrinking rules"),
+            updates = listOf(InlineProposalUpdate("Build verified cleanly", "CI", "09:15")),
         )
 
         setContent {
             HermesTheme(ColorScheme.Dark) {
                 CompositionLocalProvider(LocalDesktopLayout provides true) {
                     ProvideAppWords {
-                        Box(Modifier.width(340.dp).height(580.dp)) {
+                        Box(Modifier.width(340.dp).height(720.dp)) {
                             InlineProposalQuickRail(
                                 proposal = proposal,
                                 loading = false,
@@ -174,16 +179,102 @@ class InlineProposalUiTest {
 
         onNodeWithTag("inline_proposal_rail").assertIsDisplayed()
         onNodeWithText("Audit build config").assertIsDisplayed()
-        onNodeWithText("All modules verified with zero warnings.").assertIsDisplayed()
-        onNodeWithText("audit.md").assertIsDisplayed()
+        onNodeWithText("Suggested steps").assertIsDisplayed()
+        onNodeWithText("Check module plugins").assertIsDisplayed()
+        onNodeWithText("Decisions and updates").performScrollTo().assertIsDisplayed()
+        onNodeWithText("All modules verified with zero warnings.").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Resources").performScrollTo().assertIsDisplayed()
+        onNodeWithText("audit.md").performScrollTo().assertIsDisplayed()
 
         onNodeWithText("audit.md").performClick()
         waitForIdle()
         assertEquals(listOf("/workspace/reports/audit.md"), openedArtifacts)
 
-        onNodeWithText("Open thread").performClick()
+        onNodeWithTag("inline_proposal_open_thread_btn").performClick()
         waitForIdle()
         assertEquals(listOf(Triple<String, String, String?>("sess_coder_9", "Audit build config", "coder")), openedThreads)
+    }
+
+    @Test
+    fun mobileReviewScreenDisplaysStructuredSectionsAndTriggersOnlyOnStartTask() = runDesktopComposeUiTest(width = 360, height = 740) {
+        var triggered = 0
+        var dismissed = 0
+        var closed = 0
+        val openedArtifacts = mutableListOf<String>()
+        val proposal = InlineProposal(
+            id = "prop_rev1",
+            title = "Renew domain verification",
+            summary = "Registrar notice reports domain suspension pending identity verification.",
+            brief = "Summarize missing verification steps and exact deadline from the registrar notice.",
+            status = InlineProposal.STATUS_PROPOSED,
+            createdAt = 1_700_000_000.0,
+            steps = listOf(
+                "Summarize registrar notice details",
+                "List missing verification steps and deadline",
+            ),
+            updates = listOf(
+                InlineProposalUpdate(
+                    text = "Reminder to complete verification before expiry",
+                    source = "Registrar Mail",
+                    at = "01:03",
+                ),
+            ),
+            resources = listOf(
+                InlineProposalResource(
+                    title = "Domain suspension warning",
+                    subtitle = "16/11",
+                    kind = "mail",
+                    uri = "/workspace/notes/domain-warning.md",
+                ),
+            ),
+        )
+
+        setContent {
+            HermesTheme(ColorScheme.Dark) {
+                CompositionLocalProvider(LocalDesktopLayout provides false) {
+                    ProvideAppWords {
+                        InlineProposalReviewScreen(
+                            proposal = proposal,
+                            loading = false,
+                            busy = false,
+                            availableProfiles = listOf("default", "coder"),
+                            onOpenThread = { _, _, _ -> },
+                            onOpenArtifact = { openedArtifacts += it },
+                            onTrigger = { _, _ -> triggered++ },
+                            onDismiss = { dismissed++ },
+                            onClose = { closed++ },
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag("inline_proposal_review_screen").assertIsDisplayed()
+        onNodeWithText("Suggested steps").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Summarize registrar notice details").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Decisions and updates").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Reminder to complete verification before expiry", substring = true).performScrollTo().assertIsDisplayed()
+        onNodeWithText("Resources").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Domain suspension warning").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Noticed ", substring = true).performScrollTo().assertIsDisplayed()
+        assertEquals(0, triggered)
+
+        onNodeWithText("Domain suspension warning").performScrollTo().performClick()
+        waitForIdle()
+        assertEquals(listOf("/workspace/notes/domain-warning.md"), openedArtifacts)
+
+        onNodeWithTag("inline_proposal_start_btn").performClick()
+        waitForIdle()
+        assertEquals(1, triggered)
+
+        onNodeWithTag("inline_proposal_review_mark_done").performClick()
+        waitForIdle()
+        assertEquals(1, dismissed)
+
+        onNodeWithTag("inline_proposal_review_back").performClick()
+        waitForIdle()
+        assertEquals(1, closed)
     }
 
     @Test

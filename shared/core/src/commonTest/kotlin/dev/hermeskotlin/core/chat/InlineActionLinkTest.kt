@@ -1,5 +1,6 @@
 package dev.hermeskotlin.core.chat
 
+import dev.hermeskotlin.core.network.HermesJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -64,5 +65,41 @@ class InlineActionLinkTest {
         assertEquals("weekly_agenda", parsed.ref.patternKey)
         assertEquals("Agenda draft is ready in [agenda.md](file:///workspace/agenda.md). Missing sales numbers.", parsed.body)
         assertNull(parseThreadBackRef("Regular assistant reply with no header."))
+    }
+
+    @Test
+    fun decodesInlineProposalReviewFieldsAndDefaultsGracefully() {
+        val fullJson = """
+            {
+                "id": "p_review01",
+                "title": "Verify domain renewal",
+                "summary": "Registrar notice indicates pending verification.",
+                "brief": "Summarize missing steps and deadline from the registrar email.",
+                "status": "proposed",
+                "steps": ["Summarize the notice", "List missing verification steps and deadline"],
+                "updates": [
+                    {"text": "Reminder to complete domain verification", "source": "Registrar Email", "at": "1:03 AM"}
+                ],
+                "resources": [
+                    {"title": "Domain suspension warning", "subtitle": "16/11", "kind": "mail", "uri": ""}
+                ],
+                "created_at": 1700000000.0
+            }
+        """.trimIndent()
+        val parsed = HermesJson.decodeFromString(InlineProposal.serializer(), fullJson)
+        assertEquals(2, parsed.steps.size)
+        assertEquals("Summarize the notice", parsed.steps[0])
+        assertEquals(1, parsed.updates.size)
+        assertEquals("Registrar Email", parsed.updates[0].source)
+        assertEquals("1:03 AM", parsed.updates[0].at)
+        assertEquals(1, parsed.resources.size)
+        assertEquals("mail", parsed.resources[0].kind)
+        assertEquals("16/11", parsed.resources[0].subtitle)
+
+        val legacyJson = """{"id":"p_old","title":"Legacy task"}"""
+        val legacy = HermesJson.decodeFromString(InlineProposal.serializer(), legacyJson)
+        assertTrue(legacy.steps.isEmpty())
+        assertTrue(legacy.updates.isEmpty())
+        assertTrue(legacy.resources.isEmpty())
     }
 }

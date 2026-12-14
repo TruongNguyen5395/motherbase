@@ -14,6 +14,23 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 
+/** One timeline note or decision attached to an [InlineProposal] review card. */
+@Serializable
+data class InlineProposalUpdate(
+    val text: String = "",
+    val source: String = "",
+    val at: String = "",
+)
+
+/** One referenced email, document, task, calendar event, or link attached to an [InlineProposal]. */
+@Serializable
+data class InlineProposalResource(
+    val title: String = "",
+    val subtitle: String = "",
+    val kind: String = "link",
+    val uri: String = "",
+)
+
 /** Server-stored inline proposal record from `motherbase-interact` (`/opt/data/state/inline_proposals.db`). */
 @Serializable
 data class InlineProposal(
@@ -33,6 +50,9 @@ data class InlineProposal(
     @SerialName("parent_profile") val parentProfile: String = "default",
     @SerialName("result_summary") val resultSummary: String = "",
     @SerialName("artifact_paths") val artifactPaths: List<String> = emptyList(),
+    val steps: List<String> = emptyList(),
+    val updates: List<InlineProposalUpdate> = emptyList(),
+    val resources: List<InlineProposalResource> = emptyList(),
     @SerialName("created_at") val createdAt: Double = 0.0,
     @SerialName("updated_at") val updatedAt: Double = 0.0,
     @SerialName("consecutive_untweaked") val consecutiveUntweaked: Int = 0,

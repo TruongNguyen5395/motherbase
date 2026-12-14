@@ -349,9 +349,6 @@
     <string name="settings_sidebar_multi_expand_detail">允许同时展开多个智能体。关闭时，展开一个会自动收起其余智能体。</string>
     <string name="settings_open_primary_chat">启动时打开主助手对话</string>
     <string name="settings_open_primary_chat_detail">启动应用时自动定位到主助手的直接对话。</string>
-    <string name="sessions_specialists_section">专业智能体</string>
-    <string name="sessions_primary_open_direct">打开与 %1$s 的直接对话</string>
-    <string name="sessions_primary_toggle_chats">展开或收起 %1$s 的会话</string>
     <string name="inline_proposal_status_proposed">就绪</string>
     <string name="inline_proposal_status_running">运行中</string>
     <string name="inline_proposal_status_needs_input">等待回复</string>
@@ -380,6 +377,13 @@
     <string name="inline_proposal_graduation_kept_notice">运行前将继续询问</string>
     <string name="inline_proposal_edit_brief">编辑</string>
     <string name="inline_proposal_cancel_edit">取消</string>
+    <string name="inline_proposal_start_task">开始任务</string>
+    <string name="inline_proposal_suggested_steps">建议步骤</string>
+    <string name="inline_proposal_decisions_updates">决策与更新</string>
+    <string name="inline_proposal_resources">相关资源</string>
+    <string name="inline_proposal_noticed_at">发现于 %1$s</string>
+    <string name="inline_proposal_mark_done">标记为已完成</string>
+    <string name="inline_proposal_back">返回</string>
     <string name="settings_proactive_pulse">主动脉搏 (Pulse)</string>
     <string name="settings_proactive_pulse_detail">配置自动巡检、信号源、免打扰时段与触发阈值。</string>
     <string name="pulse_title">主动脉搏 (Pulse)</string>

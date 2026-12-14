@@ -48,9 +48,12 @@ internal class AuthorityRequests(private val newId: () -> String = ::randomId) {
 
     /** Notes the chat [method] opened with [params] (as sent) and answered with [result]. */
     suspend fun answered(method: String, params: JsonObject, result: JsonElement) {
-        if (method != "session.create" && method != "session.resume") return
         val profile = params.text("profile") ?: return
-        val sessionId = (result as? JsonObject)?.text("session_id") ?: return
+        val sessionId = when (method) {
+            "session.create", "session.resume" -> (result as? JsonObject)?.text("session_id")
+            "session.mutate" -> (result as? JsonObject)?.text("branched_session_id")
+            else -> null
+        } ?: return
         lock.withLock { profiles[sessionId] = profile }
     }
 

@@ -4114,8 +4114,6 @@ internal fun List<ChannelChatLine>.discardedAfterLine(promptKey: String): Int {
     return subList(nextPrompt, size).count { it.fromUser || (!it.notice && it.event == null) }
 }
 
-private const val RPC_METHOD_NOT_FOUND = -32601
-
 internal suspend fun branchSessionFromLine(
     sessionsApi: SessionsApi,
     gatewayUrl: GatewayUrl,
@@ -4126,9 +4124,9 @@ internal suspend fun branchSessionFromLine(
     lineKey: String,
     isLastLine: Boolean,
 ): Pair<String, String?>? {
-    val keepCount: Int? = if (isLastLine) {
-        null
-    } else {
+    var keepCount: Int? = null
+    var throughMessageId: Long? = null
+    if (!isLastLine) {
         val pageSize = 500
         val allRows = ArrayList<SessionMessage>()
         var offset = 0
@@ -4156,21 +4154,17 @@ internal suspend fun branchSessionFromLine(
             storedChannelRowId(((message as? ChatMessage.Event)?.event as? TranscriptEvent.SystemMessages)?.firstKey ?: message.key)
         }
         val end = next?.let { id -> allRows.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: allRows.size
-        allRows.take(end).count { (it.role == "user" || it.role == "assistant") && it.text.isNotBlank() }
+        keepCount = allRows.take(end).count { (it.role == "user" || it.role == "assistant") && it.text.isNotBlank() }
+        throughMessageId = if (next == null) null else allRows.take(end).lastOrNull { it.id != null }?.id
     }
-    val params = buildJsonObject {
-        put("session_id", runtimeId)
-        keepCount?.let { put("count", it) }
-    }
-    val result = try {
-        client.request(if (keepCount == null) "session.branch_whole" else "session.branch", params) as? JsonObject
-    } catch (e: RpcException) {
-        if (e.code != RPC_METHOD_NOT_FOUND) throw e
-        client.request("session.branch", params) as? JsonObject
-    }
-    val stored = result.str("stored_session_id") ?: return null
-    val title = result.str("title")?.takeIf { it.isNotBlank() }
-    return stored to title
+    return dev.hermeskotlin.core.chat.branchSession(
+        client = client,
+        storedSessionId = sessionId,
+        runtimeId = runtimeId,
+        profile = profile,
+        keepCount = keepCount,
+        throughMessageId = throughMessageId,
+    )
 }
 
 internal fun mergeChannelToolUpdate(

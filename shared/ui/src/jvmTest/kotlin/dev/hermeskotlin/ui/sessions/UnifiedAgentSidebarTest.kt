@@ -25,6 +25,7 @@ import dev.hermeskotlin.core.bots.BotMeta
 import dev.hermeskotlin.core.bots.BotSession
 import dev.hermeskotlin.core.calendar.CalendarAgentConfig
 import dev.hermeskotlin.core.chat.Waiting
+import dev.hermeskotlin.core.cron.CronJob
 import dev.hermeskotlin.core.rooms.Room
 import dev.hermeskotlin.core.rooms.RoomMember
 import dev.hermeskotlin.core.sessions.SessionSummary
@@ -84,6 +85,13 @@ class UnifiedAgentSidebarTest {
             canonicalSession = BotSession(id = "c-coder"),
             workerSession = BotSession(id = "w-coder", lastActive = 995.0, title = "Worker"),
         )
+        val staleWorkerBot = Bot(
+            name = "ops",
+            displayName = "Ops",
+            canonicalSession = BotSession(id = "c-ops"),
+            // Recent timestamp within 120s, but NOT liveRunning: must not spin as Working.
+            workerSession = BotSession(id = "w-ops", lastActive = 998.0, title = "Finished cron"),
+        )
         val researcher = Bot(
             name = "research",
             displayName = "Researcher",
@@ -92,6 +100,7 @@ class UnifiedAgentSidebarTest {
         val dispatchSessions = mapOf(
             "d-wait" to DispatchSessionEntry("d-wait", "t-1", "Approve migration", profile = "research"),
             "d-run" to DispatchSessionEntry("d-run", "t-2", "Refactor sidebar", profile = "coder"),
+            "d-viewed" to DispatchSessionEntry("d-viewed", "t-3", "Current active task", profile = "research"),
         )
         val room = Room(
             roomId = "room-1",
@@ -101,21 +110,25 @@ class UnifiedAgentSidebarTest {
         val dispatchRooms = mapOf("room-1" to DispatchRoomEntry("room-1", "t-2", "Refactor sidebar"))
 
         val items = buildActiveAttentionItems(
-            bots = listOf(coord, coder, researcher),
-            needsYou = listOf(NeedsYou.Answer(coord, Waiting.Question)),
+            bots = listOf(coord, coder, staleWorkerBot, researcher),
+            needsYou = listOf(
+                NeedsYou.Answer(coord, Waiting.Question),
+                NeedsYou.Routine(staleWorkerBot, CronJob(id = "job-1", name = "Nightly check", lastStatus = "error")),
+            ),
             dispatchSessions = dispatchSessions,
             dispatchRooms = dispatchRooms,
             rooms = listOf(room),
             desktopRooms = emptyList(),
             unreadRooms = setOf("room-1"),
             liveWaiting = mapOf("d-wait" to Waiting.Approval, "c-def" to Waiting.Question),
-            liveRunning = mapOf("d-run" to true),
+            liveRunning = mapOf("d-run" to true, "d-viewed" to true, "w-coder" to true),
             agentBranches = emptyMap(),
             nowSeconds = 1000.0,
             launchProfile = "default",
+            viewedSessionId = "d-viewed",
         )
 
-        // Waiting Dispatch -> NeedsYou Bot -> Running Dispatch -> Working Bot -> Unread Dispatch Room
+        // Waiting Dispatch -> NeedsYou.Answer (Routine filtered) -> Running background Dispatch (viewed excluded) -> Live Working Bot (stale timestamp excluded) -> Unread Dispatch Room
         assertEquals(
             listOf(
                 "dispatch:d-wait",
@@ -126,6 +139,9 @@ class UnifiedAgentSidebarTest {
             ),
             items.map { it.key },
         )
+        val working = items.filterIsInstance<ActiveAttentionItem.BotWorking>().single()
+        assertFalse(working.isCanonical)
+        assertEquals("w-coder", working.sessionId)
     }
 
     @Test
@@ -190,7 +206,6 @@ class UnifiedAgentSidebarTest {
         )
 
         var toggledBot: String? = null
-        var openedPrimaryBot: String? = null
         var newChatBot: String? = null
         var openedDispatchTask: String? = null
         var openedConfigFor: String? = null
@@ -222,8 +237,8 @@ class UnifiedAgentSidebarTest {
                             dispatchRooms = mapOf("room-1" to DispatchRoomEntry("room-1", "task-1", "Deploy sidebar")),
                             calendarAgent = null,
                             attentionFilter = AttentionFilter.All,
-                            selectedId = "d-1",
-                            selectedRunning = true,
+                            selectedId = "r-1",
+                            selectedRunning = false,
                             nowSeconds = 100.0,
                             showActiveOverview = true,
                             reorderingThreads = false,
@@ -267,7 +282,6 @@ class UnifiedAgentSidebarTest {
                             onDismissRoomsNotice = {},
                             onRetryBots = {},
                             onDismissBotsNotice = {},
-                            onOpenPrimaryDirect = { openedPrimaryBot = it.name },
                             top = {},
                         )
                     }
@@ -276,16 +290,19 @@ class UnifiedAgentSidebarTest {
         }
         waitForIdle()
 
-        // Pinned primary hub sits above Active & needs you; specialist agents sit below it.
+        // Active & needs you sits above the unified Agents section, with Coordinator first inside Agents.
         onNodeWithText("ACTIVE & NEEDS YOU").assertIsDisplayed()
-        onNodeWithText("SPECIALIST AGENTS").assertIsDisplayed()
+        onNodeWithText("AGENTS").assertIsDisplayed()
+        onNodeWithText("SPECIALIST AGENTS").assertDoesNotExist()
         onNodeWithText("Coordinator").assertIsDisplayed()
         onNodeWithText("Direct chat").assertIsDisplayed()
-        val primaryTop = onNodeWithTag("primary_hub_row_default").getUnclippedBoundsInRoot().top.value
         val activeTop = onNodeWithText("ACTIVE & NEEDS YOU").getUnclippedBoundsInRoot().top.value
-        val specialistTop = onNodeWithTag("agent_row_coder").getUnclippedBoundsInRoot().top.value
-        assertTrue(primaryTop < activeTop, "expected primary hub ($primaryTop) above ACTIVE & NEEDS YOU ($activeTop)")
-        assertTrue(activeTop < specialistTop, "expected ACTIVE & NEEDS YOU ($activeTop) above specialist ($specialistTop)")
+        val agentsTop = onNodeWithText("AGENTS").getUnclippedBoundsInRoot().top.value
+        val coordTop = onNodeWithTag("agent_row_default").getUnclippedBoundsInRoot().top.value
+        val coderTop = onNodeWithTag("agent_row_coder").getUnclippedBoundsInRoot().top.value
+        assertTrue(activeTop < agentsTop, "expected ACTIVE & NEEDS YOU ($activeTop) above AGENTS ($agentsTop)")
+        assertTrue(agentsTop < coordTop, "expected AGENTS ($agentsTop) above default agent ($coordTop)")
+        assertTrue(coordTop < coderTop, "expected default agent ($coordTop) above coder ($coderTop)")
         onNodeWithText("Working on UI").assertDoesNotExist()
         onNodeWithText("CI Pipeline").assertIsDisplayed()
         onNodeWithText("Pinned note").assertIsDisplayed()
@@ -304,10 +321,8 @@ class UnifiedAgentSidebarTest {
         list.performScrollToKey("room:room-1")
         onNodeWithText("Architecture Room").assertIsDisplayed()
 
-        // Primary hub opens direct chat on body click, toggles child chats on chevron, + starts new chat
+        // Coordinator agent row toggles expansion, + starts new chat
         list.performScrollToKey("agent:default")
-        onNodeWithTag("primary_hub_row_default").performClick()
-        assertEquals("default", openedPrimaryBot)
         onNodeWithContentDescription("New chat with Hermes").performClick()
         assertEquals("default", newChatBot)
 
@@ -513,48 +528,57 @@ class UnifiedAgentSidebarTest {
     }
 
     @Test
-    fun activeAttentionRetainerKeepsFinishedTaskUntilViewedAndLeft() {
-        val retainer = ActiveAttentionRetainer()
+    fun activeAttentionRetainerClearsOnOpenExpiresAfterTtlCapsAtThreeAndSupportsDismiss() {
+        var nowMs = 10_000L
+        val retainer = ActiveAttentionRetainer(maxRetained = 3, doneTtlMillis = 300_000L, clockMillis = { nowMs })
         val bot = Bot(name = "coder", displayName = "Coder", canonicalSession = BotSession(id = "c-coder"))
-        val runningTask = ActiveAttentionItem.Dispatch(
-            entry = DispatchSessionEntry("d-run", "t-1", "Build pipeline", profile = "coder"),
+        fun runningTask(id: String) = ActiveAttentionItem.Dispatch(
+            entry = DispatchSessionEntry(id, "t-$id", "Task $id", profile = "coder"),
             bot = bot,
             waiting = null,
             running = true,
         )
 
-        // 1. Running while user is on another session.
-        val step1 = retainer.reconcile(listOf(runningTask), viewedSessionId = "other-1")
+        // 1. Running while user is on another session -> finishes -> retained as completed.
+        val step1 = retainer.reconcile(listOf(runningTask("d-1")), viewedSessionId = "other-1")
         assertEquals(1, step1.size)
         assertFalse(step1.first().isCompletedItem)
 
-        // 2. Finishes in background: retained as completed & unseen.
         val step2 = retainer.reconcile(emptyList(), viewedSessionId = "other-1")
         assertEquals(1, step2.size)
         assertTrue(step2.first().isCompletedItem)
-        assertEquals("dispatch:d-run", step2.first().key)
+        assertEquals("dispatch:d-1", step2.first().key)
 
-        // 3. Switching to yet another session does NOT dismiss unseen item.
+        // 2. Switching to another unrelated session keeps unseen item.
         val step3 = retainer.reconcile(emptyList(), viewedSessionId = "other-2")
         assertEquals(1, step3.size)
-        assertTrue(step3.first().isCompletedItem)
 
-        // 4. User clicks/opens the finished session: marked seen, stays visible while viewing it.
-        val step4 = retainer.reconcile(emptyList(), viewedSessionId = "d-run")
-        assertEquals(1, step4.size)
-        assertTrue(step4.first().isCompletedItem)
+        // 3. Opening the finished session clears the Done card immediately.
+        val step4 = retainer.reconcile(emptyList(), viewedSessionId = "d-1")
+        assertTrue(step4.isEmpty())
 
-        // 5. User navigates away to another session: now dismissed.
-        val step5 = retainer.reconcile(emptyList(), viewedSessionId = "other-3")
+        // 4. Task that finishes while user is already viewing it is NEVER retained as Done.
+        retainer.reconcile(listOf(runningTask("d-2")), viewedSessionId = "other-1")
+        val step5 = retainer.reconcile(emptyList(), viewedSessionId = "d-2")
         assertTrue(step5.isEmpty())
 
-        // 6. Task that finishes while user is already viewing it stays until user leaves.
-        retainer.reconcile(listOf(runningTask), viewedSessionId = "d-run")
-        val step6Done = retainer.reconcile(emptyList(), viewedSessionId = "d-run")
-        assertEquals(1, step6Done.size)
-        assertTrue(step6Done.first().isCompletedItem)
-        val step6Left = retainer.reconcile(emptyList(), viewedSessionId = null)
-        assertTrue(step6Left.isEmpty())
+        // 5. Manual dismiss clears a retained Done card immediately.
+        retainer.reconcile(listOf(runningTask("d-3")), viewedSessionId = "other-1")
+        assertEquals(listOf("dispatch:d-3"), retainer.reconcile(emptyList(), viewedSessionId = "other-1").map { it.key })
+        retainer.dismiss("dispatch:d-3")
+        assertTrue(retainer.reconcile(emptyList(), viewedSessionId = "other-1").isEmpty())
+
+        // 6. Cap at 3 retained Done items (oldest evicted first) and auto-expire after 5 min TTL.
+        listOf("a", "b", "c", "d").forEach { id ->
+            retainer.reconcile(listOf(runningTask(id)), viewedSessionId = "other-1")
+            retainer.reconcile(emptyList(), viewedSessionId = "other-1")
+            nowMs += 1_000L
+        }
+        val capped = retainer.reconcile(emptyList(), viewedSessionId = "other-1")
+        assertEquals(listOf("dispatch:b", "dispatch:c", "dispatch:d"), capped.map { it.key })
+
+        nowMs += 300_000L
+        assertTrue(retainer.reconcile(emptyList(), viewedSessionId = "other-1").isEmpty())
     }
 
     @Test

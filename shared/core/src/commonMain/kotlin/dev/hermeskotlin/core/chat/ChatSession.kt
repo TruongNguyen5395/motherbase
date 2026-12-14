@@ -1300,50 +1300,94 @@ class ChatSession(
             return null
         }
         // The gateway's count takes in the hidden rows (a starting instruction, compaction wrappers) the chat doesn't show.
-        val keep = count?.let {
+        var keep: Int? = null
+        var throughMessageId: Long? = null
+        if (count != null) {
             if (!loadAllHistory()) return null
-            withHiddenRows(it)
+            keep = withHiddenRows(count)
+            throughMessageId = throughRowIdForVisibleCount(count)
         }
-        return branchKeeping(keep)
+        return branchKeeping(keep = keep, throughMessageId = throughMessageId)
     }
 
     /**
      * "Branch from here": a new chat with this one up to and with the message [key], a reply with all its steps.
-     * Counted on the stored rows, as the gateway counts them: a reply split by its tool calls is one message here
-     * but a row per step there, and hidden rows show nowhere. Null when it failed.
+     * On Hermes 1.0+ session authority this branches via `session.mutate` with `through_message_id` (and skips
+     * full-history pagination when the boundary is already in the loaded rows or at the tail); on legacy gateways
+     * it counts stored rows from the start (`session.branch`). Null when it failed.
      */
     suspend fun branchFrom(key: String): Pair<String, String?>? {
         if (!rowExists) return branch(null)
+        val authority = connectedClient()?.sessionAuthority == true
+        if (authority) {
+            var messages = _state.value.messages
+            var index = messages.indexOfFirst { it.key == key }
+            if (index < 0) return null
+            val trailingReal = messages.drop(index + 1).count { !it.isLocalOnly }
+            if (trailingReal == 0) {
+                return branchKeeping(keep = null, throughMessageId = null)
+            }
+            var next = nextStoredRowIdAfter(messages, index)
+            if (next == null || rows.none { it.id == next }) {
+                loadHistory()
+                messages = _state.value.messages
+                index = messages.indexOfFirst { it.key == key }
+                if (index < 0) {
+                    val nonLocal = messages.withIndex().filterNot { it.value.isLocalOnly }
+                    index = nonLocal.getOrNull(nonLocal.size - 1 - trailingReal)?.index ?: return null
+                }
+                next = nextStoredRowIdAfter(messages, index)
+            }
+            val end = next?.let { id -> rows.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: rows.size
+            val throughMessageId = if (next == null) null else rows.take(end).lastOrNull { it.id != null }?.id
+            return branchKeeping(keep = null, throughMessageId = throughMessageId)
+        }
         // Counted from the first row, so the pages not scrolled back to yet are read first.
         if (!loadAllHistory()) return null
         val messages = _state.value.messages
         val index = messages.indexOfFirst { it.key == key }
         if (index < 0) return null
         // Up to the row the next message starts at; the last message keeps every row.
-        val next = messages.drop(index + 1).firstNotNullOfOrNull { message ->
+        val next = nextStoredRowIdAfter(messages, index)
+        val end = next?.let { id -> rows.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: rows.size
+        val keep = rows.take(end).count { it.countsInBranch }
+        val throughMessageId = if (next == null) null else rows.take(end).lastOrNull { it.id != null }?.id
+        return branchKeeping(keep = keep, throughMessageId = throughMessageId)
+    }
+
+    private fun nextStoredRowIdAfter(messages: List<ChatMessage>, index: Int): Long? =
+        messages.drop(index + 1).firstNotNullOfOrNull { message ->
             // A folded group is keyed by its newest row; it starts at its first.
             storedRowId(((message as? ChatMessage.Event)?.event as? TranscriptEvent.SystemMessages)?.firstKey ?: message.key)
         }
-        val end = next?.let { id -> rows.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: rows.size
-        return branchKeeping(rows.take(end).count { it.countsInBranch })
+
+    private fun throughRowIdForVisibleCount(visible: Int): Long? {
+        if (visible <= 0) return null
+        var seen = 0
+        var lastId: Long? = null
+        for (row in rows) {
+            if (!row.countsInBranch) continue
+            if (row.id != null) lastId = row.id
+            if (!row.isHidden) {
+                seen++
+                if (seen >= visible) break
+            }
+        }
+        return lastId
     }
 
-    private suspend fun branchKeeping(keep: Int?): Pair<String, String?>? {
+    private suspend fun branchKeeping(keep: Int?, throughMessageId: Long? = null): Pair<String, String?>? {
         var branched: Pair<String, String?>? = null
         runOnGateway("/branch") { client, runtimeId ->
-            val params = buildJsonObject {
-                put("session_id", runtimeId)
-                keep?.let { put("count", it) }
-            }
-            val result = try {
-                client.request(if (keep == null) "session.branch_whole" else "session.branch", params) as? JsonObject
-            } catch (e: RpcException) {
-                // Gateways older than branch_whole only have session.branch.
-                if (e.code != METHOD_NOT_FOUND) throw e
-                client.request("session.branch", params) as? JsonObject
-            }
-            val stored = result.string("stored_session_id") ?: throw RpcException(0, "The gateway didn't say where the branch went.")
-            val title = result.string("title")?.takeIf { it.isNotBlank() }
+            val storedId = _state.value.storedSessionId ?: runtimeId
+            val (stored, title) = branchSession(
+                client = client,
+                storedSessionId = storedId,
+                runtimeId = runtimeId,
+                profile = profile,
+                keepCount = keep,
+                throughMessageId = throughMessageId,
+            )
             branched = stored to title
             "Branched into ${title?.let { "“$it”" } ?: "a new chat"}."
         }
