@@ -2367,7 +2367,7 @@ class ChatSessionTest {
         assertEquals("child-1" to null, chat.branch(null))
         assertTrue(transport.sent.value.none { it.isCall("session.branch") || it.isCall("session.branch_whole") })
         val mutate = transport.sent.value.last { it.isCall("session.mutate") }
-        val params = HermesJson.parseToJsonElement(mutate).jsonObject["params"]!!.jsonObject
+        val params = mutate["params"]!!.jsonObject
         assertEquals("stored-1", params["session_id"]?.jsonPrimitive?.contentOrNull)
         assertEquals("branch", params["operation"]?.jsonPrimitive?.contentOrNull)
         assertEquals("4", params["expected_revision"]?.jsonPrimitive?.contentOrNull)
@@ -2399,14 +2399,12 @@ class ChatSessionTest {
 
         // Branch from multi-step reply row-3: includes tool call (id 4) and final assistant step (id 5).
         assertEquals("child-2" to null, chat.branchFrom("row-3"))
-        val midParams = HermesJson.parseToJsonElement(transport.sent.value.last { it.isCall("session.mutate") })
-            .jsonObject["params"]!!.jsonObject
+        val midParams = transport.sent.value.last { it.isCall("session.mutate") }["params"]!!.jsonObject
         assertEquals("5", midParams["payload"]!!.jsonObject["through_message_id"]?.jsonPrimitive?.contentOrNull)
 
         // Branch from the last message row-7: omits through_message_id to copy full active transcript.
         assertEquals("child-2" to null, chat.branchFrom("row-7"))
-        val tailParams = HermesJson.parseToJsonElement(transport.sent.value.last { it.isCall("session.mutate") })
-            .jsonObject["params"]!!.jsonObject
+        val tailParams = transport.sent.value.last { it.isCall("session.mutate") }["params"]!!.jsonObject
         assertNull(tailParams["payload"]!!.jsonObject["through_message_id"])
     }
 
@@ -2442,10 +2440,10 @@ class ChatSessionTest {
         assertEquals(2, mutateCalls)
         val mutates = gw.socket.sent.value.filter { it.isCall("session.mutate") }
         assertEquals(2, mutates.size)
-        val secondParams = HermesJson.parseToJsonElement(mutates[1]).jsonObject["params"]!!.jsonObject
+        val secondParams = mutates[1]["params"]!!.jsonObject
         assertEquals("coder", secondParams["profile"]?.jsonPrimitive?.contentOrNull)
         assertEquals("2", secondParams["expected_revision"]?.jsonPrimitive?.contentOrNull)
-        val firstReqId = HermesJson.parseToJsonElement(mutates[0]).jsonObject["params"]!!.jsonObject["request_id"]?.jsonPrimitive?.contentOrNull
+        val firstReqId = mutates[0]["params"]!!.jsonObject["request_id"]?.jsonPrimitive?.contentOrNull
         val secondReqId = secondParams["request_id"]?.jsonPrimitive?.contentOrNull
         assertTrue(firstReqId != secondReqId, "retry must send a fresh request_id")
     }
