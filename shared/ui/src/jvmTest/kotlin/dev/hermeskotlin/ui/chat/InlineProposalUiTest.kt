@@ -167,7 +167,6 @@ class InlineProposalUiTest {
                                 onOpenThread = { sid, title, prof -> openedThreads += Triple(sid, title, prof) },
                                 onOpenArtifact = { openedArtifacts += it },
                                 onTrigger = { _, _ -> },
-                                onDismiss = {},
                                 onClose = {},
                             )
                         }
@@ -198,9 +197,9 @@ class InlineProposalUiTest {
     @Test
     fun mobileReviewScreenDisplaysStructuredSectionsAndTriggersOnlyOnStartTask() = runDesktopComposeUiTest(width = 360, height = 740) {
         var triggered = 0
-        var dismissed = 0
         var closed = 0
         val openedArtifacts = mutableListOf<String>()
+        val openedInbox = mutableListOf<String>()
         val proposal = InlineProposal(
             id = "prop_rev1",
             title = "Renew domain verification",
@@ -226,6 +225,12 @@ class InlineProposalUiTest {
                     kind = "mail",
                     uri = "/workspace/notes/domain-warning.md",
                 ),
+                InlineProposalResource(
+                    title = "Inbox thread reference",
+                    subtitle = "Inbox",
+                    kind = "mail",
+                    uri = "inbox:47307014bacf:1",
+                ),
             ),
         )
 
@@ -240,8 +245,8 @@ class InlineProposalUiTest {
                             availableProfiles = listOf("default", "coder"),
                             onOpenThread = { _, _, _ -> },
                             onOpenArtifact = { openedArtifacts += it },
+                            onOpenInbox = { openedInbox += it },
                             onTrigger = { _, _ -> triggered++ },
-                            onDismiss = { dismissed++ },
                             onClose = { closed++ },
                         )
                     }
@@ -251,6 +256,7 @@ class InlineProposalUiTest {
         waitForIdle()
 
         onNodeWithTag("inline_proposal_review_screen").assertIsDisplayed()
+        onNodeWithTag("inline_proposal_review_mark_done").assertDoesNotExist()
         onNodeWithText("Suggested steps").performScrollTo().assertIsDisplayed()
         onNodeWithText("Summarize registrar notice details").performScrollTo().assertIsDisplayed()
         onNodeWithText("Decisions and updates").performScrollTo().assertIsDisplayed()
@@ -264,17 +270,32 @@ class InlineProposalUiTest {
         waitForIdle()
         assertEquals(listOf("/workspace/notes/domain-warning.md"), openedArtifacts)
 
+        onNodeWithText("Inbox thread reference").performScrollTo().performClick()
+        waitForIdle()
+        assertEquals(listOf("action_inbox:47307014bacf:1"), openedInbox)
+
         onNodeWithTag("inline_proposal_start_btn").performClick()
         waitForIdle()
         assertEquals(1, triggered)
 
-        onNodeWithTag("inline_proposal_review_mark_done").performClick()
-        waitForIdle()
-        assertEquals(1, dismissed)
-
         onNodeWithTag("inline_proposal_review_back").performClick()
         waitForIdle()
         assertEquals(1, closed)
+    }
+
+    @Test
+    fun resourceOpenableHelperRoutesSupportedUrisAndRejectsUnopenableRefs() {
+        assertTrue(isResourceOpenable("https://example.com/doc"))
+        assertTrue(isResourceOpenable("/workspace/report.md"))
+        assertTrue(isResourceOpenable("~/notes.md"))
+        assertTrue(isResourceOpenable("file:///workspace/report.md"))
+        assertTrue(isResourceOpenable("mb://artifact/workspace/report.md"))
+        assertTrue(isResourceOpenable("inbox:47307014bacf:1"))
+        assertEquals("action_inbox:47307014bacf:1", resolveInboxOpenKey("inbox:47307014bacf:1"))
+        assertEquals("action_inbox:abc", resolveInboxOpenKey("action_inbox:abc"))
+        assertTrue(!isResourceOpenable(""))
+        assertTrue(!isResourceOpenable("directus:c6453f06"))
+        assertTrue(!isResourceOpenable("calendar:event-1"))
     }
 
     @Test
@@ -313,7 +334,6 @@ class InlineProposalUiTest {
                                 onOpenThread = { _, _, _ -> },
                                 onOpenArtifact = {},
                                 onTrigger = { _, _ -> },
-                                onDismiss = {},
                                 onClose = {},
                             )
                         }

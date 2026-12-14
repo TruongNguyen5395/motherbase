@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.Calendar
-import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.CircleDashed
 import com.composables.icons.lucide.CornerDownRight
@@ -94,6 +93,7 @@ import dev.hermeskotlin.designsystem.components.IconButton
 import dev.hermeskotlin.designsystem.components.InlineLinkKind
 import dev.hermeskotlin.designsystem.components.InlineLinkMeta
 import dev.hermeskotlin.designsystem.components.InlineLinkStatus
+import dev.hermeskotlin.designsystem.components.MarkdownText
 import dev.hermeskotlin.designsystem.components.Spinner
 import dev.hermeskotlin.designsystem.components.TextField
 import dev.hermeskotlin.designsystem.components.handCursor
@@ -139,7 +139,6 @@ import dev.hermeskotlin.ui.resources.inline_proposal_graduation_enable
 import dev.hermeskotlin.ui.resources.inline_proposal_graduation_keep_asking
 import dev.hermeskotlin.ui.resources.inline_proposal_graduation_prompt
 import dev.hermeskotlin.ui.resources.inline_proposal_loading
-import dev.hermeskotlin.ui.resources.inline_proposal_mark_done
 import dev.hermeskotlin.ui.resources.inline_proposal_not_found
 import dev.hermeskotlin.ui.resources.inline_proposal_noticed_at
 import dev.hermeskotlin.ui.resources.inline_proposal_open_thread
@@ -354,6 +353,36 @@ internal fun GraduationOfferStrip(
     }
 }
 
+/** Whether a proposal resource [uri] resolves to a real action (browser, file viewer, chat action, or Action Inbox). */
+internal fun isResourceOpenable(uri: String): Boolean {
+    val raw = uri.trim()
+    if (raw.isEmpty()) return false
+    return raw.startsWith("http://", ignoreCase = true) ||
+        raw.startsWith("https://", ignoreCase = true) ||
+        raw.startsWith("mb://", ignoreCase = true) ||
+        raw.startsWith("file://", ignoreCase = true) ||
+        raw.startsWith("/") ||
+        raw.startsWith("~/") ||
+        raw.startsWith("inbox:", ignoreCase = true) ||
+        raw.startsWith("action_inbox:", ignoreCase = true)
+}
+
+/** Normalizes `inbox:<id>` / `action_inbox:<id>` URIs into the key expected by `InboxLinks.open(...)`. */
+internal fun resolveInboxOpenKey(uri: String): String? {
+    val raw = uri.trim()
+    return when {
+        raw.startsWith("action_inbox:", ignoreCase = true) -> {
+            val id = raw.substringAfter(':').trim()
+            if (id.isNotEmpty()) "action_inbox:$id" else "action_inbox"
+        }
+        raw.startsWith("inbox:", ignoreCase = true) -> {
+            val id = raw.substringAfter(':').trim()
+            if (id.isNotEmpty()) "action_inbox:$id" else "action_inbox"
+        }
+        else -> null
+    }
+}
+
 /**
  * Mobile full-screen Review-Before-Start view for an inline proposal (`mb://proposal/<id>`).
  * Displays structured task details (title, summary, noticed time, suggested steps, decisions/updates,
@@ -368,15 +397,12 @@ internal fun InlineProposalReviewScreen(
     onOpenThread: (sessionId: String, title: String, profile: String?) -> Unit,
     onOpenArtifact: (String) -> Unit,
     onOpenActionUri: (String) -> Unit = {},
+    onOpenInbox: (String) -> Unit = {},
     onTrigger: (brief: String?, targetProfile: String?) -> Unit,
-    onDismiss: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     PlatformBackHandler(enabled = true) { onClose() }
-    val canMarkDone = proposal != null && !busy && !proposal.isRunning &&
-        !proposal.isDone && proposal.status != InlineProposal.STATUS_DISMISSED
-    val markedDone = proposal != null && (proposal.isDone || proposal.status == InlineProposal.STATUS_DISMISSED)
 
     Column(
         modifier
@@ -385,7 +411,7 @@ internal fun InlineProposalReviewScreen(
             .background(Theme[colors][background])
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        // Top navigation bar: Back circle · Title pill · Mark-done circle
+        // Top navigation bar: Back circle · Title pill
         Row(
             Modifier
                 .fillMaxWidth()
@@ -449,30 +475,7 @@ internal fun InlineProposalReviewScreen(
                 }
             }
 
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .testTag("inline_proposal_review_mark_done")
-                    .clip(CircleShape)
-                    .background(if (markedDone) Theme[colors][successSoft] else Theme[colors][surface2])
-                    .border(1.dp, if (markedDone) Theme[colors][success].copy(alpha = 0.4f) else Theme[colors][stroke], CircleShape)
-                    .handCursor(enabled = canMarkDone)
-                    .then(
-                        if (canMarkDone) {
-                            Modifier.clickable(role = Role.Button, onClick = onDismiss)
-                        } else {
-                            Modifier
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                UnstyledIcon(
-                    Lucide.Check,
-                    contentDescription = stringResource(Res.string.inline_proposal_mark_done),
-                    tint = if (markedDone) Theme[colors][success] else Theme[colors][textSecondary],
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Spacer(Modifier.size(40.dp))
         }
 
         ProposalReviewScaffold(
@@ -484,6 +487,7 @@ internal fun InlineProposalReviewScreen(
             onOpenThread = onOpenThread,
             onOpenArtifact = onOpenArtifact,
             onOpenActionUri = onOpenActionUri,
+            onOpenInbox = onOpenInbox,
             onTrigger = onTrigger,
             modifier = Modifier.weight(1f),
         )
@@ -503,15 +507,11 @@ internal fun InlineProposalQuickRail(
     onOpenThread: (sessionId: String, title: String, profile: String?) -> Unit,
     onOpenArtifact: (String) -> Unit,
     onOpenActionUri: (String) -> Unit = {},
+    onOpenInbox: (String) -> Unit = {},
     onTrigger: (brief: String?, targetProfile: String?) -> Unit,
-    onDismiss: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canMarkDone = proposal != null && !busy && !proposal.isRunning &&
-        !proposal.isDone && proposal.status != InlineProposal.STATUS_DISMISSED
-    val markedDone = proposal != null && (proposal.isDone || proposal.status == InlineProposal.STATUS_DISMISSED)
-
     Column(
         modifier
             .testTag("inline_proposal_rail")
@@ -538,14 +538,6 @@ internal fun InlineProposalQuickRail(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).semantics { heading() },
             )
-            if (canMarkDone || markedDone) {
-                IconButton(
-                    Lucide.Check,
-                    contentDescription = stringResource(Res.string.inline_proposal_mark_done),
-                    onClick = { if (canMarkDone) onDismiss() },
-                    tint = if (markedDone) Theme[colors][success] else Theme[colors][textSecondary],
-                )
-            }
             IconButton(Lucide.X, contentDescription = stringResource(Res.string.chat_close), onClick = onClose, tint = Theme[colors][textSecondary])
         }
 
@@ -558,6 +550,7 @@ internal fun InlineProposalQuickRail(
             onOpenThread = onOpenThread,
             onOpenArtifact = onOpenArtifact,
             onOpenActionUri = onOpenActionUri,
+            onOpenInbox = onOpenInbox,
             onTrigger = onTrigger,
             modifier = Modifier.weight(1f),
         )
@@ -575,6 +568,7 @@ private fun ProposalReviewScaffold(
     onOpenThread: (sessionId: String, title: String, profile: String?) -> Unit,
     onOpenArtifact: (String) -> Unit,
     onOpenActionUri: (String) -> Unit,
+    onOpenInbox: (String) -> Unit,
     onTrigger: (brief: String?, targetProfile: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -630,15 +624,16 @@ private fun ProposalReviewScaffold(
 
     val openResource: (InlineProposalResource) -> Unit = { res ->
         val raw = res.uri.trim()
+        val inboxKey = resolveInboxOpenKey(raw)
         when {
             raw.isEmpty() -> Unit
+            inboxKey != null -> onOpenInbox(inboxKey)
             raw.startsWith("mb://", ignoreCase = true) -> onOpenActionUri(raw)
             raw.startsWith("file://", ignoreCase = true) -> onOpenArtifact(raw.removePrefix("file://"))
-            raw.startsWith("/") -> onOpenArtifact(raw)
+            raw.startsWith("/") || raw.startsWith("~/") -> onOpenArtifact(raw)
             raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> {
                 runCatching { uriHandler.openUri(raw) }
             }
-            else -> onOpenArtifact(raw)
         }
     }
 
@@ -800,11 +795,7 @@ private fun ProposalReviewScaffold(
                                 style = Theme[typography][eyebrow],
                                 color = Theme[colors][textTertiary],
                             )
-                            Text(
-                                text = proposal.resultSummary,
-                                style = Theme[typography][bodySmall],
-                                color = Theme[colors][textColor],
-                            )
+                            MarkdownText(proposal.resultSummary)
                         }
                     }
                     proposal.updates.forEach { update ->
@@ -824,7 +815,7 @@ private fun ProposalReviewScaffold(
                     mergedResources.forEach { resource ->
                         ProposalResourceRow(
                             resource = resource,
-                            onClick = if (resource.uri.isNotBlank()) ({ openResource(resource) }) else null,
+                            onClick = if (isResourceOpenable(resource.uri)) ({ openResource(resource) }) else null,
                         )
                     }
                 }

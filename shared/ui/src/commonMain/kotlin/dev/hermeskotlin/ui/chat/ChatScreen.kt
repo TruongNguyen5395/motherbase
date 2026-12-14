@@ -46,6 +46,7 @@ import dev.hermeskotlin.core.chat.ThreadBackRef
 import dev.hermeskotlin.core.chat.extractInlineProposalIds
 import dev.hermeskotlin.core.chat.parseInlineActionLink
 import dev.hermeskotlin.core.chat.parseThreadBackRef
+import dev.hermeskotlin.core.inbox.InboxLinks
 import dev.hermeskotlin.ui.calendar.ScheduleProposalConflictDialog
 import kotlin.coroutines.cancellation.CancellationException
 import dev.hermeskotlin.core.media.GatewayFileKind
@@ -509,6 +510,7 @@ fun ChatScreen(
     var railExpanded by remember(target) { mutableStateOf(false) }
     var nextArtifactId by remember { mutableLongStateOf(0L) }
     val inlineProposalApi = koinInject<InlineProposalApi>()
+    val inboxLinks = koinInject<InboxLinks>()
     var inlineProposalStatuses by remember(target.gateway.gatewayUrl) { mutableStateOf<Map<String, InlineProposal>>(emptyMap()) }
     var inlineProposalBusyIds by remember(target.gateway.gatewayUrl) { mutableStateOf<Set<String>>(emptySet()) }
     var resolvedGraduationPatterns by remember(target.gateway.gatewayUrl) { mutableStateOf<Set<String>>(emptySet()) }
@@ -898,7 +900,9 @@ fun ChatScreen(
         onActionLink = handleActionLink,
         onOpenBackRef = handleOpenBackRef,
         onOpenThread = openProposalThread,
-        onOpenArtifact = { path -> GatewayFile.fromLink("file://$path")?.let(openPreviewFile) },
+        onOpenArtifact = { path ->
+            (GatewayFile.fromLink(path) ?: GatewayFile.fromLink("file://$path"))?.let(openPreviewFile)
+        },
         onTrigger = { id -> triggerInlineProposal(id, null, null, false) },
         onDismiss = dismissInlineProposal,
         onCloseMobileCard = { mobileReviewProposalId = null },
@@ -1068,10 +1072,12 @@ fun ChatScreen(
                     busy = railProposalId in inlineProposalBusyIds,
                     availableProfiles = availableProposalProfiles,
                     onOpenThread = openProposalThread,
-                    onOpenArtifact = { path -> GatewayFile.fromLink("file://$path")?.let(openPreviewFile) },
+                    onOpenArtifact = { path ->
+                        (GatewayFile.fromLink(path) ?: GatewayFile.fromLink("file://$path"))?.let(openPreviewFile)
+                    },
                     onOpenActionUri = { uri -> handleActionLink(null, uri) },
+                    onOpenInbox = { key -> inboxLinks.open(key) },
                     onTrigger = { brief, prof -> triggerInlineProposal(railProposalId, brief, prof, false) },
-                    onDismiss = { dismissInlineProposal(railProposalId) },
                     onClose = {
                         inspectedProposalId = null
                         railScope.launch { rightRail.close() }
@@ -1183,14 +1189,17 @@ fun ChatScreen(
             },
             onOpenArtifact = { path ->
                 mobileReviewProposalId = null
-                GatewayFile.fromLink("file://$path")?.let(openPreviewFile)
+                (GatewayFile.fromLink(path) ?: GatewayFile.fromLink("file://$path"))?.let(openPreviewFile)
             },
             onOpenActionUri = { uri ->
                 mobileReviewProposalId = null
                 handleActionLink(null, uri)
             },
+            onOpenInbox = { key ->
+                mobileReviewProposalId = null
+                inboxLinks.open(key)
+            },
             onTrigger = { brief, prof -> triggerInlineProposal(reviewId, brief, prof, false) },
-            onDismiss = { dismissInlineProposal(reviewId) },
             onClose = { mobileReviewProposalId = null },
             modifier = Modifier.fillMaxSize(),
         )
