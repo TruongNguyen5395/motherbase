@@ -694,20 +694,24 @@ class InboxViewModelTest {
         assertEquals("Alex", item.sender)
         assertEquals(3, item.mergedCount)
 
-        // 1. Submit action when server fails -> keeps card visible, reverts status and sets bounceError
+        // 1. Open detail & submit when server fails -> keeps detail open with bounceError
+        vm.openActionSheet(item)
+        assertEquals("s1:1", vm.state.value.selectedActionItem?.id)
         failAct = true
         vm.submitActionItem(item, "A", "Approved the new drawing.")
         runCurrent()
         assertNull(vm.state.value.pendingUndo)
         assertEquals(1, vm.state.value.actionItems.size)
         assertEquals("gateway offline", vm.state.value.actionItems.single().bounceError)
+        assertEquals("gateway offline", vm.state.value.selectedActionItem?.bounceError)
         assertFalse(vm.state.value.actionItems.single().isRunning)
         assertEquals(1, store.actionState.value.attentionCount)
 
-        // 2. Submit action succeeds -> stays visible as 'running', push updates to 'replied', duplicate submit locked
+        // 2. Submit action succeeds -> keeps detail open as 'running', push updates detail live to 'replied', duplicate submit locked
         failAct = false
         vm.submitActionItem(vm.state.value.actionItems.single(), "A", "Approved the new drawing.")
         assertTrue(vm.state.value.actionItems.single().isRunning)
+        assertTrue(vm.state.value.selectedActionItem?.isRunning == true)
         assertEquals(0, store.actionState.value.attentionCount)
         assertEquals(1, vm.state.value.visibleActionItems.size)
         vm.submitActionItem(vm.state.value.actionItems.single(), "B", "Spam")
@@ -717,12 +721,15 @@ class InboxViewModelTest {
         store.notifyActionInboxUpdate("s1:1")
         runCurrent()
         assertTrue(vm.state.value.actionItems.single().isReplied)
+        assertTrue(vm.state.value.selectedActionItem?.isReplied == true)
         assertEquals(1, store.actionState.value.attentionCount)
         assertEquals(1, store.actionState.value.repliedCount)
         assertEquals("Sent Zalo message to Alex.", vm.state.value.actionItems.single().agentReply)
+        assertEquals("Sent Zalo message to Alex.", vm.state.value.selectedActionItem?.agentReply)
 
-        // 3. Dismiss uses pendingUndo and supports undo before 3s
+        // 3. Dismissing the selected item clears selection, uses pendingUndo, and supports undo before 3s
         vm.dismissActionItem(vm.state.value.actionItems.single())
+        assertNull(vm.state.value.selectedActionItem)
         assertNotNull(vm.state.value.pendingUndo)
         assertEquals(0, store.actionState.value.attentionCount)
         assertTrue(vm.state.value.visibleActionItems.isEmpty())
@@ -898,5 +905,39 @@ class InboxViewModelTest {
         runCurrent()
         assertTrue(vm.state.value.runs.isEmpty())
         assertTrue(stateOps.any { """"op":"dismiss"""" in it })
+    }
+
+    @Test
+    fun dismissingAnotherActionItemKeepsCurrentSelectionOpen() = runTest(dispatcher) {
+        val itemsJson = """
+            [
+              {"id":"a1","channel":"Email","sender":"Alice","summary":"First","raw_text":"First"},
+              {"id":"b2","channel":"Slack","sender":"Bob","summary":"Second","raw_text":"Second"}
+            ]
+        """.trimIndent().replace("\n", "")
+        val socket = PluginGateway(CoroutineScope(dispatcher)) { arg ->
+            when {
+                arg.startsWith("mb_inbox list") -> """{"ok":true,"items":$itemsJson}"""
+                arg.startsWith("mb_inbox resolve") -> """{"ok":true,"resolved_count":1}"""
+                else -> """{"ok":true,"runs":[]}"""
+            }
+        }
+        val vm = viewModel(socket)
+        vm.bind(one)
+        vm.loadActionItems()
+        val first = vm.state.value.actionItems.first { it.id == "a1" }
+        val second = vm.state.value.actionItems.first { it.id == "b2" }
+
+        vm.openActionSheet(first)
+        assertEquals("a1", vm.state.value.selectedActionItem?.id)
+
+        // Dismissing Bob from the list pane must not close Alice in the detail pane.
+        vm.dismissActionItem(second)
+        assertEquals("a1", vm.state.value.selectedActionItem?.id)
+        assertEquals(listOf("a1"), vm.state.value.visibleActionItems.map { it.id })
+
+        // Dismissing Alice herself clears the detail pane.
+        vm.dismissActionItem(first)
+        assertNull(vm.state.value.selectedActionItem)
     }
 }

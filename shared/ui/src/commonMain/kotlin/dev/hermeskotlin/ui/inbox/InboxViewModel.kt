@@ -710,7 +710,7 @@ class InboxViewModel(
         )
         _state.update { state ->
             state.copy(
-                selectedActionItem = null,
+                selectedActionItem = if (state.selectedActionItem?.id == item.id) optimistic else state.selectedActionItem,
                 actionItems = state.actionItems.map { x -> if (x.id == item.id) optimistic else x },
             )
         }
@@ -732,6 +732,7 @@ class InboxViewModel(
                 val bounced = previous.copy(bounceError = reason)
                 _state.update { state ->
                     state.copy(
+                        selectedActionItem = if (state.selectedActionItem?.id == item.id) bounced else state.selectedActionItem,
                         actionItems = state.actionItems.map { x -> if (x.id == item.id) bounced else x },
                         message = Words.Raw("Error for ${item.sender}: $reason"),
                     )
@@ -759,7 +760,12 @@ class InboxViewModel(
             val gen = generation
             viewModelScope.launch { commitUndoNow(existing, gen) }
         }
-        _state.update { it.copy(selectedActionItem = null, pendingUndo = nextUndo) }
+        _state.update { state ->
+            state.copy(
+                selectedActionItem = if (state.selectedActionItem?.id == nextUndo.item.id) null else state.selectedActionItem,
+                pendingUndo = nextUndo,
+            )
+        }
         gateway?.gatewayUrl?.value?.let { url -> store.setActionItems(url, _state.value.visibleActionItems) }
         val gen = generation
         undoJob = viewModelScope.launch {
@@ -813,7 +819,7 @@ class InboxViewModel(
         val gen = generation
         _state.update {
             it.copy(
-                selectedActionItem = null,
+                selectedActionItem = if (it.selectedActionItem?.id == item.id) null else it.selectedActionItem,
                 actionItems = it.actionItems.filter { x -> x.id != item.id },
             )
         }

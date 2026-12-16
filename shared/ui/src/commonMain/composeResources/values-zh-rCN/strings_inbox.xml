@@ -204,6 +204,9 @@
     <string name="inbox_reports_no_unread_detail">此视图中的所有报告均已读。</string>
     <string name="inbox_reports_pick">选择一份报告</string>
     <string name="inbox_reports_pick_detail">在左侧选择一次运行以查看完整输出。</string>
+    <string name="inbox_channels_pick">选择一个项目</string>
+    <string name="inbox_channels_pick_detail">在左侧选择一个项目以查看上下文并采取操作。</string>
+    <string name="inbox_action_open_in_chat">在聊天中打开</string>
     <string name="inbox_channels_settings_title">频道来源</string>
     <string name="inbox_channels_settings_subtitle">连接并管理行动收件箱频道。定时任务报告请在自动化中直接配置。</string>
     <string name="inbox_refresh">刷新</string>

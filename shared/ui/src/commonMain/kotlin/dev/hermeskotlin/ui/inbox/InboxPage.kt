@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -235,16 +234,27 @@ internal fun InboxPage(
             viewModel.dismissMessage()
         }
     }
-    PlatformBackHandler(enabled = visible && state.selectedActionItem != null) { viewModel.closeActionSheet() }
-    PlatformBackHandler(enabled = visible && state.selectedActionItem == null && state.open != null) { viewModel.closeRun() }
-    PlatformBackHandler(enabled = visible && state.selectedActionItem == null && state.open == null && state.choosing) { viewModel.closeJobs() }
+    PlatformBackHandler(enabled = visible && state.choosing) { viewModel.closeJobs() }
+    PlatformBackHandler(enabled = visible && !state.choosing && state.selectedTab == InboxTab.Channels && state.selectedActionItem != null) { viewModel.closeActionSheet() }
+    PlatformBackHandler(enabled = visible && !state.choosing && state.selectedTab == InboxTab.Reports && state.open != null) { viewModel.closeRun() }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val splitReports = isDesktop && maxWidth >= INBOX_SPLIT_WIDTH && state.selectedTab == InboxTab.Reports && !state.choosing
+        val splitLayout = isDesktop && maxWidth >= INBOX_SPLIT_WIDTH && !state.choosing
+        val splitReports = splitLayout && state.selectedTab == InboxTab.Reports
+        val splitChannels = splitLayout && state.selectedTab == InboxTab.Channels
         Column(Modifier.fillMaxSize()) {
             when {
                 state.choosing -> FollowView(state, viewModel)
-                state.open != null && !splitReports -> RunView(
+                state.selectedTab == InboxTab.Channels && state.selectedActionItem != null && !splitChannels -> key(state.selectedActionItem.id) {
+                    ActionItemView(
+                        item = state.selectedActionItem,
+                        onBack = viewModel::closeActionSheet,
+                        onSubmit = viewModel::submitActionItem,
+                        onDismissItem = viewModel::dismissActionItem,
+                        onEscalateToChat = viewModel::escalateActionItemToChat,
+                    )
+                }
+                state.selectedTab == InboxTab.Reports && state.open != null && !splitReports -> RunView(
                     run = state.open,
                     name = state.nameOf(state.open),
                     loading = state.openLoading,
@@ -266,6 +276,7 @@ internal fun InboxPage(
                     channelsList = channelsList,
                     profiles = profiles,
                     splitReports = splitReports,
+                    splitChannels = splitChannels,
                 )
             }
         }
@@ -294,6 +305,7 @@ internal fun InboxView(
     channelsList: LazyListState = rememberLazyListState(),
     profiles: List<Profile> = emptyList(),
     splitReports: Boolean = false,
+    splitChannels: Boolean = false,
 ) {
     val unread = state.unread
     val inbox = stringResource(Res.string.inbox_title)
@@ -395,51 +407,68 @@ internal fun InboxView(
 
     when (state.selectedTab) {
         InboxTab.Channels -> {
-            if (state.actionChannels.size >= 2 || state.selectedChannel != null) {
-                ActionChannelChips(
-                    channels = state.actionChannels,
-                    totalCount = state.visibleActionItems.size,
-                    selectedChannel = state.selectedChannel,
-                    onSelect = viewModel::selectActionChannel,
-                )
-            }
             val actionShown = state.filteredActionItems
-            when {
-                state.actionLoading && actionShown.isEmpty() -> ListSkeleton()
-                state.actionError != null && actionShown.isEmpty() -> {
-                    Box(Modifier.fillMaxSize().padding(12.dp)) {
-                        ActionErrorBanner(state.actionError, onRetry = { viewModel.loadActionItems(quiet = false) })
-                    }
-                }
-                actionShown.isEmpty() -> EmptyState(
-                    Lucide.Inbox,
-                    stringResource(Res.string.inbox_channels_empty_title),
-                    stringResource(Res.string.inbox_channels_empty_detail),
-                )
-                else -> LazyColumn(
-                    Modifier.fillMaxSize(),
-                    state = channelsList,
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(actionShown, key = { "act-${it.id}" }) { item ->
-                        val dismissSwipe = SwipeAction("Done · Dismiss", Lucide.Check, SwipeKind.Archive) {
-                            viewModel.dismissActionItem(item)
-                        }
-                        SwipeRow(
-                            start = dismissSwipe,
-                            end = dismissSwipe,
-                            shape = RoundedCornerShape(Theme[radii][radiusLarge]),
-                        ) { swipeMod ->
-                            ActionIssueCard(
-                                item = item,
-                                onClick = { viewModel.openActionSheet(item) },
-                                onDismiss = { viewModel.dismissActionItem(item) },
-                                modifier = swipeMod,
+            val canSplit = splitChannels && !state.actionLoading && state.actionError == null && state.visibleActionItems.isNotEmpty()
+            if (canSplit) {
+                Row(Modifier.fillMaxSize()) {
+                    Column(Modifier.width(INBOX_SPLIT_LIST_WIDTH).fillMaxHeight()) {
+                        if (state.actionChannels.size >= 2 || state.selectedChannel != null) {
+                            ActionChannelChips(
+                                channels = state.actionChannels,
+                                totalCount = state.visibleActionItems.size,
+                                selectedChannel = state.selectedChannel,
+                                onSelect = viewModel::selectActionChannel,
                             )
                         }
+                        ChannelsListBody(
+                            state = state,
+                            actionShown = actionShown,
+                            channelsList = channelsList,
+                            viewModel = viewModel,
+                            selectedId = state.selectedActionItem?.id,
+                        )
+                    }
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(Theme[colors][stroke]))
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        val selected = state.selectedActionItem
+                        if (selected == null) {
+                            EmptyState(
+                                Lucide.Inbox,
+                                stringResource(Res.string.inbox_channels_pick),
+                                stringResource(Res.string.inbox_channels_pick_detail),
+                            )
+                        } else {
+                            key(selected.id) {
+                                Column(Modifier.fillMaxSize()) {
+                                    ActionItemView(
+                                        item = selected,
+                                        onBack = viewModel::closeActionSheet,
+                                        onSubmit = viewModel::submitActionItem,
+                                        onDismissItem = viewModel::dismissActionItem,
+                                        onEscalateToChat = viewModel::escalateActionItemToChat,
+                                        inline = true,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+            } else {
+                if (state.actionChannels.size >= 2 || state.selectedChannel != null) {
+                    ActionChannelChips(
+                        channels = state.actionChannels,
+                        totalCount = state.visibleActionItems.size,
+                        selectedChannel = state.selectedChannel,
+                        onSelect = viewModel::selectActionChannel,
+                    )
+                }
+                ChannelsListBody(
+                    state = state,
+                    actionShown = actionShown,
+                    channelsList = channelsList,
+                    viewModel = viewModel,
+                    selectedId = null,
+                )
             }
         }
 
@@ -508,13 +537,6 @@ internal fun InboxView(
         }
     }
 
-    ActionSolutionSheet(
-        item = state.selectedActionItem,
-        onDismiss = viewModel::closeActionSheet,
-        onSubmit = viewModel::submitActionItem,
-        onDismissItem = viewModel::dismissActionItem,
-        onEscalateToChat = viewModel::escalateActionItemToChat,
-    )
     // The run as the list has it now: read or not, and with its chat once a read in full learned it.
     val menuRun = runMenu?.let { r -> state.runs.firstOrNull { it.key == r.key } ?: r }
     RunMenu(
@@ -530,6 +552,64 @@ internal fun InboxView(
         onManageJob = { runMenu = null; viewModel.openAutomation(it.bot, it.job) },
         onDismissRun = { runMenu = null; viewModel.dismissRun(it) },
     )
+}
+
+@Composable
+private fun ChannelsListBody(
+    state: InboxUiState,
+    actionShown: List<ActionInboxItem>,
+    channelsList: LazyListState,
+    viewModel: InboxActions,
+    selectedId: String?,
+) {
+    when {
+        state.actionLoading && actionShown.isEmpty() -> ListSkeleton()
+        state.actionError != null && actionShown.isEmpty() -> {
+            Box(Modifier.fillMaxSize().padding(12.dp)) {
+                ActionErrorBanner(state.actionError, onRetry = { viewModel.loadActionItems(quiet = false) })
+            }
+        }
+        actionShown.isEmpty() -> EmptyState(
+            Lucide.Inbox,
+            stringResource(Res.string.inbox_channels_empty_title),
+            stringResource(Res.string.inbox_channels_empty_detail),
+        )
+        else -> LazyColumn(
+            Modifier.fillMaxSize(),
+            state = channelsList,
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            var lastDay: String? = null
+            var daySection = 0
+            actionShown.forEach { item ->
+                val day = if (item.created > 0L) dayHeading(item.created) else null
+                if (day != null && day != lastDay) {
+                    lastDay = day
+                    val sectionKey = "act-day-${daySection++}-$day"
+                    item(key = sectionKey) { DayLabel(day) }
+                }
+                item(key = "act-${item.id}") {
+                    val dismissSwipe = SwipeAction("Done · Dismiss", Lucide.Check, SwipeKind.Archive) {
+                        viewModel.dismissActionItem(item)
+                    }
+                    SwipeRow(
+                        start = dismissSwipe,
+                        end = dismissSwipe,
+                        shape = RoundedCornerShape(Theme[radii][radiusLarge]),
+                    ) { swipeMod ->
+                        ActionIssueCard(
+                            item = item,
+                            selected = selectedId != null && selectedId == item.id,
+                            onClick = { viewModel.openActionSheet(item) },
+                            onDismiss = { viewModel.dismissActionItem(item) },
+                            modifier = swipeMod,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1225,15 +1305,19 @@ private fun ActionIssueCard(
     onClick: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    selected: Boolean = false,
 ) {
     val shape = RoundedCornerShape(Theme[radii][radiusLarge])
     val hasBounce = !item.bounceError.isNullOrBlank() || item.isError
     val borderColor = when {
+        selected -> Theme[colors][accent]
         hasBounce -> Theme[colors][danger]
         item.isRunning || item.isReplied -> Theme[colors][accentText].copy(alpha = 0.65f)
         item.isOpen -> Theme[colors][accentText].copy(alpha = 0.45f)
         else -> Theme[colors][stroke]
     }
+    val bgColor = if (selected) Theme[colors][surface2] else Theme[colors][surface]
+    val innerBg = if (selected) Theme[colors][surface] else Theme[colors][surface2]
     val (tileBg, tileTint) = when {
         hasBounce -> Theme[colors][dangerSoft] to Theme[colors][danger]
         item.channel.contains("mail", ignoreCase = true) -> Theme[colors][accentSoft] to Theme[colors][accentText]
@@ -1251,7 +1335,7 @@ private fun ActionIssueCard(
         modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Theme[colors][surface])
+            .background(bgColor)
             .border(1.dp, borderColor, shape)
             .clickable(onClick = onClick)
             .padding(14.dp),
@@ -1347,14 +1431,24 @@ private fun ActionIssueCard(
                     }
                 }
             }
-            if (!item.isRunning && (item.isReplied || item.isError)) {
-                Button(
-                    text = "Done",
-                    onClick = onDismiss,
-                    variant = ButtonVariant.Ghost,
-                    size = ButtonSize.Small,
-                    leadingIcon = Lucide.Check,
-                )
+            if (!item.isRunning) {
+                if (isDesktop) {
+                    IconButton(
+                        Lucide.X,
+                        contentDescription = stringResource(Res.string.inbox_dismiss),
+                        onClick = onDismiss,
+                        tint = Theme[colors][textMuted],
+                        iconSize = 15.dp,
+                    )
+                } else if (item.isReplied || item.isError) {
+                    Button(
+                        text = "Done",
+                        onClick = onDismiss,
+                        variant = ButtonVariant.Ghost,
+                        size = ButtonSize.Small,
+                        leadingIcon = Lucide.Check,
+                    )
+                }
             }
         }
 
@@ -1409,7 +1503,7 @@ private fun ActionIssueCard(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(if (item.isError) Theme[colors][dangerSoft] else Theme[colors][surface2], RoundedCornerShape(Theme[radii][radiusSmall]))
+                    .background(if (item.isError) Theme[colors][dangerSoft] else innerBg, RoundedCornerShape(Theme[radii][radiusSmall]))
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -1443,7 +1537,7 @@ private fun ActionIssueCard(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Theme[colors][surface2], RoundedCornerShape(Theme[radii][radiusSmall]))
+                    .background(innerBg, RoundedCornerShape(Theme[radii][radiusSmall]))
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1462,288 +1556,344 @@ private fun ActionIssueCard(
     }
 }
 
+/**
+ * One Action Inbox item in full, matching [RunView]'s layout: inline on Desktop wide split-view,
+ * or full-screen with a back button on Mobile / narrow windows.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActionSolutionSheet(
-    item: ActionInboxItem?,
-    onDismiss: () -> Unit,
+internal fun ActionItemView(
+    item: ActionInboxItem,
+    onBack: () -> Unit,
     onSubmit: (ActionInboxItem, String, String) -> Unit,
     onDismissItem: (ActionInboxItem) -> Unit,
     onEscalateToChat: (ActionInboxItem) -> Unit,
+    inline: Boolean = false,
 ) {
-    var shown by remember { mutableStateOf(item) }
-    if (item != null) shown = item
-    BottomSheet(visible = item != null, onDismiss = onDismiss) {
-        val current = shown ?: return@BottomSheet
-        val options = current.options.ifEmpty {
-            listOf(
-                ActionOption(key = "A", label = "Handle as recommended", recommended = true, draft = "Accepted and processing this request."),
-                ActionOption(key = "B", label = "Remind me later", recommended = false, draft = "Set a reminder for 2 hours later."),
-                ActionOption(key = "C", label = "Archive / Dismiss", recommended = false, draft = "Marked as reviewed; no reply needed."),
+    val options = item.options.ifEmpty {
+        listOf(
+            ActionOption(key = "A", label = "Handle as recommended", recommended = true, draft = "Accepted and processing this request."),
+            ActionOption(key = "B", label = "Remind me later", recommended = false, draft = "Set a reminder for 2 hours later."),
+            ActionOption(key = "C", label = "Archive / Dismiss", recommended = false, draft = "Marked as reviewed; no reply needed."),
+        )
+    }
+    val initialOption = remember(item.id) {
+        options.firstOrNull { it.recommended } ?: options.first()
+    }
+    var selectedKey by remember(item.id) { mutableStateOf(initialOption.key) }
+    var showRaw by remember(item.id) { mutableStateOf(false) }
+    var showOptions by remember(item.id, item.hasReply) { mutableStateOf(!item.hasReply) }
+    val draftState = rememberTextFieldState(initialOption.draft)
+    val followupState = rememberTextFieldState("")
+
+    val title = item.sender.ifBlank { item.channel }
+    val timePart = item.timeLabel.ifBlank { if (item.created > 0) messageTime(item.created.toDouble(), uses24HourClock()) else "" }
+    val subtitle = buildString {
+        append(item.channel)
+        if (timePart.isNotBlank()) append(" · $timePart")
+        if (item.mergedCount > 1) append(" · ${item.mergedCount} merged")
+    }
+    val hasError = !item.bounceError.isNullOrBlank() || item.isError
+
+    if (inline) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = Theme[typography][body].copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                    color = Theme[colors][text],
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    subtitle,
+                    style = Theme[typography][bodySmall].copy(fontSize = 12.5.sp),
+                    color = if (hasError) Theme[colors][danger] else Theme[colors][textTertiary],
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                Lucide.MessageSquarePlus,
+                contentDescription = stringResource(Res.string.inbox_action_open_in_chat),
+                onClick = { onEscalateToChat(item) },
             )
+            if (!item.isRunning) {
+                IconButton(
+                    Lucide.Check,
+                    contentDescription = stringResource(Res.string.inbox_dismiss),
+                    onClick = { onDismissItem(item) },
+                )
+            }
         }
-        val initialOption = remember(current.id) {
-            options.firstOrNull { it.recommended } ?: options.first()
+    } else {
+        SubpageHeader(title, onBack = onBack, subtitle = subtitle) {
+            IconButton(
+                Lucide.MessageSquarePlus,
+                contentDescription = stringResource(Res.string.inbox_action_open_in_chat),
+                onClick = { onEscalateToChat(item) },
+            )
+            if (!item.isRunning) {
+                IconButton(
+                    Lucide.Check,
+                    contentDescription = stringResource(Res.string.inbox_dismiss),
+                    onClick = { onDismissItem(item) },
+                )
+            }
         }
-        var selectedKey by remember(current.id) { mutableStateOf(initialOption.key) }
-        var showRaw by remember(current.id) { mutableStateOf(false) }
-        var showOptions by remember(current.id, current.hasReply) { mutableStateOf(!current.hasReply) }
-        val draftState = rememberTextFieldState(initialOption.draft)
-        val followupState = rememberTextFieldState("")
+    }
 
-        LaunchedEffect(current.id) {
-            val def = options.firstOrNull { it.recommended } ?: options.first()
-            selectedKey = def.key
-            draftState.edit { replace(0, length, def.draft) }
-            followupState.edit { replace(0, length, "") }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScrollWithBar()
+            .padding(start = if (inline) 20.dp else 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                text = stringResource(Res.string.inbox_action_open_in_chat),
+                onClick = { onEscalateToChat(item) },
+                variant = ButtonVariant.Secondary,
+                size = ButtonSize.Small,
+                leadingIcon = Lucide.MessageSquarePlus,
+            )
+            if (!item.isRunning) {
+                Button(
+                    text = if (item.hasReply) "Done · Remove from Inbox" else stringResource(Res.string.inbox_dismiss),
+                    onClick = { onDismissItem(item) },
+                    variant = ButtonVariant.Ghost,
+                    size = ButtonSize.Small,
+                    leadingIcon = Lucide.Check,
+                )
+            }
         }
-
-        val subtitle = buildString {
-            append(current.channel)
-            if (current.timeLabel.isNotBlank()) append(" · ${current.timeLabel}")
-            if (current.mergedCount > 1) append(" · ${current.mergedCount} merged")
-        }
-        SheetHeader(title = current.sender, subtitle = subtitle)
 
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .verticalScrollWithBar()
-                .padding(horizontal = 18.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .background(Theme[colors][surface2], RoundedCornerShape(Theme[radii][radiusLarge]))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Text(
+                item.summary,
+                style = Theme[typography][bodySmall].copy(fontSize = 13.5.sp, lineHeight = 20.sp),
+                color = Theme[colors][text],
+            )
+            if (item.rawText.isNotBlank() && item.rawText != item.summary) {
+                Text(
+                    if (showRaw) "Hide full context" else "View full context (${item.mergedCount} messages)",
+                    style = Theme[typography][bodySmall].copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    color = Theme[colors][accentText],
+                    modifier = Modifier.clickable { showRaw = !showRaw }.padding(vertical = 2.dp),
+                )
+                if (showRaw) {
+                    Text(
+                        item.rawText,
+                        style = Theme[typography][code].copy(fontSize = 11.5.sp, lineHeight = 17.sp),
+                        color = Theme[colors][textSecondary],
+                    )
+                }
+            }
+        }
+
+        if (!item.bounceError.isNullOrBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Theme[colors][dangerSoft], RoundedCornerShape(Theme[radii][radiusLarge]))
+                    .border(1.dp, Theme[colors][danger], RoundedCornerShape(Theme[radii][radiusLarge]))
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                UnstyledIcon(Lucide.TriangleAlert, contentDescription = null, tint = Theme[colors][danger], modifier = Modifier.size(16.dp))
+                Text(
+                    "Execution error: ${item.bounceError}",
+                    style = Theme[typography][bodySmall].copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                    color = Theme[colors][danger],
+                )
+            }
+        }
+
+        if (item.isRunning) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Theme[colors][accentSoft], RoundedCornerShape(Theme[radii][radiusLarge]))
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Spinner(Modifier.size(16.dp), color = Theme[colors][accentText])
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Miller is processing in the ${item.channel} session...",
+                        style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.SemiBold),
+                        color = Theme[colors][accentText],
+                    )
+                    if (item.lastDraft.isNotBlank()) {
+                        Text(
+                            item.lastDraft,
+                            style = Theme[typography][bodySmall].copy(fontSize = 12.sp),
+                            color = Theme[colors][textSecondary],
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (item.hasReply) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(Theme[colors][surface2], RoundedCornerShape(Theme[radii][radiusLarge]))
+                    .background(if (item.isError) Theme[colors][dangerSoft] else Theme[colors][accentSoft], RoundedCornerShape(Theme[radii][radiusLarge]))
+                    .border(1.dp, if (item.isError) Theme[colors][danger] else Theme[colors][accentText].copy(alpha = 0.45f), RoundedCornerShape(Theme[radii][radiusLarge]))
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    current.summary,
-                    style = Theme[typography][bodySmall].copy(fontSize = 13.5.sp, lineHeight = 20.sp),
-                    color = Theme[colors][text],
-                )
-                if (current.rawText.isNotBlank() && current.rawText != current.summary) {
-                    Text(
-                        if (showRaw) "Hide full context" else "View full context (${current.mergedCount} messages)",
-                        style = Theme[typography][bodySmall].copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = Theme[colors][accentText],
-                        modifier = Modifier.clickable { showRaw = !showRaw }.padding(vertical = 2.dp),
-                    )
-                    if (showRaw) {
-                        Text(
-                            current.rawText,
-                            style = Theme[typography][code].copy(fontSize = 11.5.sp, lineHeight = 17.sp),
-                            color = Theme[colors][textSecondary],
-                        )
-                    }
-                }
-            }
-
-            if (current.isRunning) {
                 Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Theme[colors][accentSoft], RoundedCornerShape(Theme[radii][radiusLarge]))
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Spinner(Modifier.size(16.dp), color = Theme[colors][accentText])
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            "Miller is processing in the ${current.channel} session...",
-                            style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.SemiBold),
-                            color = Theme[colors][accentText],
-                        )
-                        if (current.lastDraft.isNotBlank()) {
-                            Text(
-                                current.lastDraft,
-                                style = Theme[typography][bodySmall].copy(fontSize = 12.sp),
-                                color = Theme[colors][textSecondary],
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (current.hasReply) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(if (current.isError) Theme[colors][dangerSoft] else Theme[colors][accentSoft], RoundedCornerShape(Theme[radii][radiusLarge]))
-                        .border(1.dp, if (current.isError) Theme[colors][danger] else Theme[colors][accentText].copy(alpha = 0.45f), RoundedCornerShape(Theme[radii][radiusLarge]))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (current.isError) "EXECUTION ERROR" else "REPLY FROM MILLER (${current.channel.uppercase()})",
-                            style = Theme[typography][eyebrow],
-                            color = if (current.isError) Theme[colors][danger] else Theme[colors][accentText],
-                        )
-                        if (current.replyAt > 0) {
-                            Text(
-                                timeLabel(current.replyAt),
-                                style = Theme[typography][code].copy(fontSize = 11.sp),
-                                color = Theme[colors][textMuted],
-                            )
-                        }
-                    }
-                    MarkdownText(
-                        current.agentReply,
-                        textStyle = Theme[typography][bodySmall].copy(fontSize = 13.5.sp, lineHeight = 20.sp),
-                    )
-                }
-
-                if (!current.isRunning) {
-                    TextField(
-                        state = followupState,
-                        label = "Reply to Miller (e.g. Send now / Change time to 2 PM)",
-                        placeholder = "Enter follow-up instructions...",
-                        singleLine = false,
-                        maxLines = 4,
-                    )
-                    Button(
-                        text = "Send follow-up",
-                        onClick = {
-                            val txt = followupState.text.toString().trim()
-                            if (txt.isNotEmpty()) onSubmit(current, "FOLLOWUP", txt)
-                        },
-                        enabled = followupState.text.toString().isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        variant = ButtonVariant.Primary,
-                        size = ButtonSize.Medium,
-                        leadingIcon = Lucide.Send,
-                    )
-                    Button(
-                        text = "Done · Remove from Inbox",
-                        onClick = { onDismissItem(current) },
-                        modifier = Modifier.fillMaxWidth(),
-                        variant = ButtonVariant.Secondary,
-                        size = ButtonSize.Medium,
-                        leadingIcon = Lucide.Check,
-                    )
                     Text(
-                        if (showOptions) "Hide A/B/C options" else "Or choose option A/B/C",
-                        style = Theme[typography][bodySmall].copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = Theme[colors][accentText],
-                        modifier = Modifier.clickable { showOptions = !showOptions }.padding(vertical = 2.dp),
+                        if (item.isError) "EXECUTION ERROR" else "REPLY FROM MILLER (${item.channel.uppercase()})",
+                        style = Theme[typography][eyebrow],
+                        color = if (item.isError) Theme[colors][danger] else Theme[colors][accentText],
                     )
-                }
-            }
-
-            if (!current.isRunning && showOptions) {
-                Text(
-                    "CHOOSE AN ACTION",
-                    style = Theme[typography][eyebrow],
-                    color = Theme[colors][textTertiary],
-                )
-
-                options.forEach { opt ->
-                    val isSelected = selectedKey == opt.key
-                    val shape = RoundedCornerShape(Theme[radii][radiusLarge])
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(shape)
-                            .background(if (isSelected) Theme[colors][accentSoft] else Theme[colors][surface])
-                            .border(if (isSelected) 1.5.dp else 1.dp, if (isSelected) Theme[colors][accentText] else Theme[colors][stroke], shape)
-                            .clickable {
-                                selectedKey = opt.key
-                                draftState.edit { replace(0, length, opt.draft) }
-                            }
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(26.dp)
-                                .background(if (isSelected) Theme[colors][accent] else Theme[colors][surface2], CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                opt.key,
-                                style = Theme[typography][code].copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                                color = if (isSelected) Theme[colors][onAccent] else Theme[colors][textSecondary],
-                            )
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    opt.label,
-                                    style = Theme[typography][bodySmall].copy(
-                                        fontSize = 13.5.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = Theme[colors][text],
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (opt.recommended) {
-                                    Text(
-                                        "Recommended",
-                                        style = Theme[typography][code].copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                        color = Theme[colors][accentText],
-                                    )
-                                }
-                            }
-                        }
+                    if (item.replyAt > 0) {
+                        Text(
+                            timeLabel(item.replyAt),
+                            style = Theme[typography][code].copy(fontSize = 11.sp),
+                            color = Theme[colors][textMuted],
+                        )
                     }
                 }
+                MarkdownText(
+                    remember(item.agentReply) { keepLineBreaks(item.agentReply) },
+                    textStyle = Theme[typography][bodySmall].copy(fontSize = 13.5.sp, lineHeight = 20.sp),
+                )
+            }
 
+            if (!item.isRunning) {
                 TextField(
-                    state = draftState,
-                    label = "Response or instructions for Miller (editable before sending)",
-                    placeholder = "Enter a reply or instructions...",
+                    state = followupState,
+                    label = "Reply to Miller (e.g. Send now / Change time to 2 PM)",
+                    placeholder = "Enter follow-up instructions...",
                     singleLine = false,
                     maxLines = 4,
                 )
-
                 Button(
-                    text = "Send to Miller (${selectedKey})",
-                    onClick = { onSubmit(current, selectedKey, draftState.text.toString()) },
+                    text = "Send follow-up",
+                    onClick = {
+                        val txt = followupState.text.toString().trim()
+                        if (txt.isNotEmpty()) {
+                            followupState.edit { replace(0, length, "") }
+                            onSubmit(item, "FOLLOWUP", txt)
+                        }
+                    },
+                    enabled = followupState.text.toString().isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                     variant = ButtonVariant.Primary,
                     size = ButtonSize.Medium,
                     leadingIcon = Lucide.Send,
                 )
-            }
-
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    text = "Open in Chat",
-                    onClick = { onEscalateToChat(current) },
-                    modifier = Modifier.weight(1f),
-                    variant = ButtonVariant.Secondary,
-                    size = ButtonSize.Small,
-                    leadingIcon = Lucide.MessageSquarePlus,
+                Text(
+                    if (showOptions) "Hide A/B/C options" else "Or choose option A/B/C",
+                    style = Theme[typography][bodySmall].copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    color = Theme[colors][accentText],
+                    modifier = Modifier.clickable { showOptions = !showOptions }.padding(vertical = 2.dp),
                 )
-                if (!current.hasReply && !current.isRunning) {
-                    Button(
-                        text = "Dismiss",
-                        onClick = { onDismissItem(current) },
-                        variant = ButtonVariant.Ghost,
-                        size = ButtonSize.Small,
-                        leadingIcon = Lucide.Check,
-                    )
+            }
+        }
+
+        if (!item.isRunning && showOptions) {
+            Text(
+                "CHOOSE AN ACTION",
+                style = Theme[typography][eyebrow],
+                color = Theme[colors][textTertiary],
+            )
+
+            options.forEach { opt ->
+                val isSelected = selectedKey == opt.key
+                val shape = RoundedCornerShape(Theme[radii][radiusLarge])
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(if (isSelected) Theme[colors][accentSoft] else Theme[colors][surface])
+                        .border(if (isSelected) 1.5.dp else 1.dp, if (isSelected) Theme[colors][accentText] else Theme[colors][stroke], shape)
+                        .clickable {
+                            selectedKey = opt.key
+                            draftState.edit { replace(0, length, opt.draft) }
+                        }
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .background(if (isSelected) Theme[colors][accent] else Theme[colors][surface2], CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            opt.key,
+                            style = Theme[typography][code].copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            color = if (isSelected) Theme[colors][onAccent] else Theme[colors][textSecondary],
+                        )
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                opt.label,
+                                style = Theme[typography][bodySmall].copy(
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = Theme[colors][text],
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (opt.recommended) {
+                                Text(
+                                    "Recommended",
+                                    style = Theme[typography][code].copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                    color = Theme[colors][accentText],
+                                )
+                            }
+                        }
+                    }
                 }
             }
+
+            TextField(
+                state = draftState,
+                label = "Response or instructions for Miller (editable before sending)",
+                placeholder = "Enter a reply or instructions...",
+                singleLine = false,
+                maxLines = 4,
+            )
+
+            Button(
+                text = "Send to Miller ($selectedKey)",
+                onClick = { onSubmit(item, selectedKey, draftState.text.toString()) },
+                modifier = Modifier.fillMaxWidth(),
+                variant = ButtonVariant.Primary,
+                size = ButtonSize.Medium,
+                leadingIcon = Lucide.Send,
+            )
         }
     }
 }

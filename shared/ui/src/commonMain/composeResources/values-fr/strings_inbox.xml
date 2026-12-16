@@ -212,6 +212,9 @@
     <string name="inbox_reports_no_unread_detail">Tous les rapports de cette vue ont été lus.</string>
     <string name="inbox_reports_pick">Sélectionnez un rapport</string>
     <string name="inbox_reports_pick_detail">Choisissez une exécution à gauche pour lire sa sortie complète.</string>
+    <string name="inbox_channels_pick">Sélectionner un élément</string>
+    <string name="inbox_channels_pick_detail">Choisissez un élément à gauche pour voir le contexte et agir.</string>
+    <string name="inbox_action_open_in_chat">Ouvrir dans le chat</string>
     <string name="inbox_channels_settings_title">Sources de canaux</string>
     <string name="inbox_channels_settings_subtitle">Connectez et gérez les canaux de la boîte de réception. Configurez les rapports de tâches dans Automatisation.</string>
     <string name="inbox_refresh">Actualiser</string>

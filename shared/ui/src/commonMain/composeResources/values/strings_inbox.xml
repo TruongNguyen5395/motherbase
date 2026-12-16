@@ -228,6 +228,9 @@
     <string name="inbox_reports_no_unread_detail">Every report in this view has been read.</string>
     <string name="inbox_reports_pick">Select a report</string>
     <string name="inbox_reports_pick_detail">Choose a run on the left to read its full output.</string>
+    <string name="inbox_channels_pick">Select an item</string>
+    <string name="inbox_channels_pick_detail">Choose an item on the left to review context and take action.</string>
+    <string name="inbox_action_open_in_chat">Open in Chat</string>
     <string name="inbox_channels_settings_title">Channel sources</string>
     <string name="inbox_channels_settings_subtitle">Connect and manage Action Inbox channels. Configure scheduled job reports directly in Automation.</string>
     <string name="inbox_refresh">Refresh</string>

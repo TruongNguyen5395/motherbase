@@ -212,6 +212,9 @@
     <string name="inbox_reports_no_unread_detail">Todos los informes de esta vista ya se leyeron.</string>
     <string name="inbox_reports_pick">Selecciona un informe</string>
     <string name="inbox_reports_pick_detail">Elige una ejecución a la izquierda para leer su salida completa.</string>
+    <string name="inbox_channels_pick">Selecciona un elemento</string>
+    <string name="inbox_channels_pick_detail">Elige un elemento a la izquierda para revisar el contexto y actuar.</string>
+    <string name="inbox_action_open_in_chat">Abrir en chat</string>
     <string name="inbox_channels_settings_title">Fuentes de canales</string>
     <string name="inbox_channels_settings_subtitle">Conecta y gestiona los canales de la bandeja. Configura los informes de tareas directamente en Automatización.</string>
     <string name="inbox_refresh">Actualizar</string>

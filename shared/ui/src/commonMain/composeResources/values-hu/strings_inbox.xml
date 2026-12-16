@@ -212,6 +212,9 @@
     <string name="inbox_reports_no_unread_detail">Ebben a nézetben minden jelentést elolvastál.</string>
     <string name="inbox_reports_pick">Válassz egy jelentést</string>
     <string name="inbox_reports_pick_detail">Válassz egy futtatást bal oldalon a teljes kimenet megtekintéséhez.</string>
+    <string name="inbox_channels_pick">Válassz egy elemet</string>
+    <string name="inbox_channels_pick_detail">Válassz egy elemet balról a részletek megtekintéséhez és a művelethez.</string>
+    <string name="inbox_action_open_in_chat">Megnyitás csevegésben</string>
     <string name="inbox_channels_settings_title">Csatornaforrások</string>
     <string name="inbox_channels_settings_subtitle">Csatlakoztasd és kezeld a bejövő csatornákat. Az ütemezett feladatok jelentéseit az Automatizálás alatt állíthatod be.</string>
     <string name="inbox_refresh">Frissítés</string>
