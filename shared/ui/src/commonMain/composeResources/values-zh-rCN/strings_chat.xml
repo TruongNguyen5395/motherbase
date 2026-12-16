@@ -242,6 +242,13 @@
     <string name="chat_event_no_reply">%1$s 已读，选择不回复</string>
     <string name="chat_event_still_waiting">仍在等待 %1$s · 请勿重复发送</string>
     <string name="chat_event_unreachable">无法联系 %1$s · %2$s</string>
+    <string name="chat_event_trigger_pulse">Pulse</string>
+    <string name="chat_event_trigger_cron">定时任务</string>
+    <string name="chat_event_trigger_webhook">Webhook</string>
+    <string name="chat_event_trigger_inbox">收件箱</string>
+    <string name="chat_event_trigger_task">任务</string>
+    <string name="chat_event_trigger_discussion">讨论</string>
+    <string name="chat_event_trigger_auto">自动</string>
     <string name="chat_to_bot_to">发给</string>
     <string name="chat_to_bot_another">另一个机器人</string>
     <string name="chat_to_bot_reply">回复</string>

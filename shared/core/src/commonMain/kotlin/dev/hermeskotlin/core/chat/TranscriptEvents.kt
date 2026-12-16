@@ -1,9 +1,20 @@
 package dev.hermeskotlin.core.chat
 
 import dev.hermeskotlin.core.network.HermesJson
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+
+enum class TriggerKind {
+    Pulse,
+    Cron,
+    Webhook,
+    Inbox,
+    Task,
+    Discussion,
+    Auto,
+}
 
 /**
  * A transcript row the machinery wrote rather than the person: Hermes stores most of them as user turns,
@@ -33,6 +44,16 @@ sealed interface TranscriptEvent {
 
     /** A one-line fact about the session, e.g. that the model changed. */
     data class Label(val text: String) : TranscriptEvent
+
+    /** An automated trigger envelope (pulse, scheduled cron prompt, webhook, inbox action, task, discussion, or auto). */
+    data class AutomatedTrigger(
+        val kind: TriggerKind,
+        val source: String,
+        val title: String,
+        val summary: String? = null,
+        val body: String = "",
+        val monospaceBody: Boolean = false,
+    ) : TranscriptEvent
 }
 
 sealed interface DeliveryOutcome {
@@ -84,6 +105,7 @@ object TranscriptRows {
             val parts = row.split(BATCH_SPLIT).mapNotNull { processEvent(it, deliveries) }
             if (parts.isNotEmpty()) return parts
         }
+        automatedTrigger(row)?.let { return listOf(it) }
         return when (displayKind) {
             "model_switch" -> listOf(TranscriptEvent.Label("Model changed"))
             "personality_switch" -> listOf(TranscriptEvent.Label("Personality changed"))
@@ -169,6 +191,191 @@ object TranscriptRows {
         return TranscriptEvent.Routine(match.groupValues[1], match.groupValues[2].trim())
     }
 
+    private fun automatedTrigger(row: String): TranscriptEvent.AutomatedTrigger? =
+        parseAutoTrigger(row)
+            ?: parsePulseTrigger(row)
+            ?: parseCronPromptTrigger(row)
+            ?: parseWebhookTrigger(row)
+            ?: parseInboxTrigger(row)
+            ?: parseTaskTrigger(row)
+            ?: parseDiscussionTrigger(row)
+
+    private fun parseAutoTrigger(row: String): TranscriptEvent.AutomatedTrigger? {
+        val match = AUTO_TRIGGER.matchEntire(row) ?: return null
+        val parts = match.groupValues[1].split('·', '|').map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return null
+        val (source, title) = if (parts.size >= 2) {
+            parts[0] to parts.drop(1).joinToString(" · ")
+        } else {
+            "Auto" to parts[0]
+        }
+        val (summary, body) = extractLeadingSummary(match.groupValues[2].trim())
+        val monospace = body.trimStart().startsWith("{") || body.trimStart().startsWith("[")
+        return TranscriptEvent.AutomatedTrigger(
+            kind = TriggerKind.Auto,
+            source = source,
+            title = title,
+            summary = summary,
+            body = body,
+            monospaceBody = monospace,
+        )
+    }
+
+    private fun extractLeadingSummary(rawBody: String): Pair<String?, String> {
+        if (rawBody.isEmpty()) return null to ""
+        val firstLineEnd = rawBody.indexOf('\n')
+        val firstLine = (if (firstLineEnd >= 0) rawBody.substring(0, firstLineEnd) else rawBody).trimEnd('\r').trim()
+        val match = AUTO_SUMMARY_LINE.matchEntire(firstLine) ?: return null to rawBody
+        val summary = match.groupValues[1].trim().takeIf { it.isNotEmpty() }
+        val rest = if (firstLineEnd >= 0) rawBody.substring(firstLineEnd + 1).trim() else ""
+        return summary to rest
+    }
+
+    private fun parsePulseTrigger(row: String): TranscriptEvent.AutomatedTrigger? {
+        val match = PULSE_TRIGGER.matchEntire(row) ?: return null
+        val cleanHeader = match.groupValues[1].replace(PULSE_STATE_DIFF_SUFFIX, "").trim()
+        val parts = cleanHeader.split('·').map { it.trim() }.filter { it.isNotEmpty() }
+        val title = parts.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Proactive Pulse"
+        val timestampPart = parts.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+        val body = match.groupValues[2].trim()
+        val signalCountText = countPulseSignals(body)?.takeIf { it > 0 }?.let { n ->
+            "$n signal${if (n == 1) "" else "s"}"
+        }
+        val summary = listOfNotNull(signalCountText, timestampPart).joinToString(" · ").takeIf { it.isNotBlank() }
+        return TranscriptEvent.AutomatedTrigger(
+            kind = TriggerKind.Pulse,
+            source = "Pulse",
+            title = title,
+            summary = summary,
+            body = body,
+            monospaceBody = true,
+        )
+    }
+
+    private fun countPulseSignals(body: String): Int? {
+        val marker = "Changed/actionable signals:"
+        val markerIndex = body.indexOf(marker)
+        if (markerIndex < 0) return null
+        val afterMarker = body.substring(markerIndex + marker.length)
+        val section = PULSE_NEXT_SECTION.find(afterMarker)?.let { afterMarker.substring(0, it.range.first) } ?: afterMarker
+        val arrayStart = section.indexOf('[')
+        val arrayEnd = section.lastIndexOf(']')
+        if (arrayStart < 0 || arrayEnd <= arrayStart) return null
+        val jsonSlice = section.substring(arrayStart, arrayEnd + 1)
+        return runCatching { (HermesJson.parseToJsonElement(jsonSlice) as? JsonArray)?.size }.getOrNull()
+    }
+
+    private fun parseCronPromptTrigger(row: String): TranscriptEvent.AutomatedTrigger? {
+        val match = CRON_PROMPT_TRIGGER.matchEntire(row) ?: return null
+        var body = match.groupValues[1].trim()
+        var runTime: String? = null
+        CRON_RUN_TIME.matchEntire(body)?.let { rtMatch ->
+            runTime = rtMatch.groupValues[1].trim().takeIf { it.isNotEmpty() }
+            body = rtMatch.groupValues[2].trim()
+        }
+        val rawTitle = firstNonBlankLine(body)
+            ?.replace(CRON_TITLE_PREFIX, "")
+            ?.replace(COLLAPSE_WS, " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val title = when {
+            rawTitle == null -> "Scheduled cron job"
+            rawTitle.length > 90 -> rawTitle.take(89).trimEnd() + "…"
+            else -> rawTitle
+        }
+        return TranscriptEvent.AutomatedTrigger(
+            kind = TriggerKind.Cron,
+            source = "Cron",
+            title = title,
+            summary = runTime,
+            body = body,
+            monospaceBody = false,
+        )
+    }
+
+    private fun parseWebhookTrigger(row: String): TranscriptEvent.AutomatedTrigger? {
+        val match = WEBHOOK_TRIGGER.matchEntire(row) ?: return null
+        val title = match.groupValues[1].trim().takeIf { it.isNotEmpty() } ?: return null
+        val body = match.groupValues[2].trim()
+        return TranscriptEvent.AutomatedTrigger(
+            kind = TriggerKind.Webhook,
+            source = "Webhook",
+            title = title,
+            summary = firstNonBlankLine(body)?.take(80),
+            body = body,
+            monospaceBody = false,
+        )
+    }
+
+    private fun parseInboxTrigger(row: String): TranscriptEvent.AutomatedTrigger? {
+        val match = INBOX_TRIGGER.matchEntire(row) ?: return null
+        val parts = match.groupValues[1].split('·').map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return null
+        val channel = parts.first()
+        val sender = parts.drop(1).joinToString(" · ")
+        val body = match.groupValues[2].trim()
+        val approvedLine = INBOX_APPROVED.find(body)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        val (title, summary) = if (approvedLine != null) {
+            approvedLine.take(100) to listOf(channel, sender).filter { it.isNotEmpty() }.joinToString(" · ")
+        } else {
+            sender.ifBlank { channel } to channel.takeIf { sender.isNotEmpty() }
+        }
+        return TranscriptEvent.AutomatedTrigger(
+            kind = TriggerKind.Inbox,
+            source = "Inbox",
+            title = title,
+            summary = summary,
+            body = body,
+            monospaceBody = false,
+        )
+    }
+
+    private fun parseTaskTrigger(row: String): TranscriptEvent.AutomatedTrigger? {
+        val match = TASK_TRIGGER.matchEntire(row) ?: return null
+        val proposalId = match.groupValues[1].trim().takeIf { it.isNotEmpty() }
+        val body = match.groupValues[2].trim()
+        val topLines = body.lineSequence().take(8).toList()
+        val extractedTitle = topLines.firstNotNullOfOrNull { line ->
+            TASK_TITLE_LINE.matchEntire(line.trim())?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        val autonomyMode = topLines.firstNotNullOfOrNull { line ->
+            TASK_AUTONOMY_LINE.matchEntire(line.trim())?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        val title = extractedTitle ?: proposalId?.let { "Task $it" } ?: "Background Task"
+        val summary = listOfNotNull(proposalId, autonomyMode).joinToString(" · ").takeIf { it.isNotEmpty() }
+        return TranscriptEvent.AutomatedTrigger(
+            kind = TriggerKind.Task,
+            source = "Task",
+            title = title,
+            summary = summary,
+            body = body,
+            monospaceBody = false,
+        )
+    }
+
+    private fun parseDiscussionTrigger(row: String): TranscriptEvent.AutomatedTrigger? {
+        val match = DISCUSSION_TRIGGER.matchEntire(row) ?: return null
+        val title = match.groupValues[1].trim().takeIf { it.isNotEmpty() } ?: return null
+        val body = match.groupValues[2].trim()
+        val newMessagesIndex = body.indexOf("New messages in this thread")
+        val summary = if (newMessagesIndex >= 0) {
+            DISCUSSION_SPEAKER.find(body.substring(newMessagesIndex))?.groupValues?.get(1)
+        } else {
+            null
+        }
+        return TranscriptEvent.AutomatedTrigger(
+            kind = TriggerKind.Discussion,
+            source = "Discussion",
+            title = title,
+            summary = summary,
+            body = body,
+            monospaceBody = false,
+        )
+    }
+
+    private fun firstNonBlankLine(text: String): String? =
+        text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+
     private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
     /** agent/context_compressor.py: the start of SUMMARY_PREFIX and its historical ones, the end they share, the oldest prefix. */
@@ -197,6 +404,23 @@ object TranscriptRows {
     private val NOT_YET = Regex("""^No reply from .+ within|has its Bot Chat open|Do NOT resend|do not resend""", RegexOption.IGNORE_CASE)
     private val WAITING_STATUSES = setOf("queued", "claimed", "ambiguous")
     private val SILENCE = setOf("[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默")
+    private val AUTO_TRIGGER = Regex("""^\[Auto(?::|\s*·)\s*([^\]\r\n]+)][ \t]*(?:\r?\n([\s\S]*))?$""")
+    private val AUTO_SUMMARY_LINE = Regex("""^Summary:\s*(.*)$""")
+    private val PULSE_TRIGGER = Regex("""^\[Proactive Pulse\s*·\s*([^\]\r\n]+)][ \t]*(?:\r?\n([\s\S]*))?$""")
+    private val PULSE_STATE_DIFF_SUFFIX = Regex("""\s*[—–-]\s*system state-diff[\s\S]*$""", RegexOption.IGNORE_CASE)
+    private val PULSE_NEXT_SECTION = Regex("""\r?\n\r?\n(?:Instructions|User preferences):""")
+    private val CRON_PROMPT_TRIGGER = Regex("""^\[IMPORTANT:\s*You are running as a scheduled cron job\.[\s\S]*?][ \t]*(?:\r?\n([\s\S]*))?$""")
+    private val CRON_RUN_TIME = Regex("""^\[CURRENT RUN TIME:\s*([^\]\r\n]+)][ \t]*(?:\r?\n([\s\S]*))?$""")
+    private val CRON_TITLE_PREFIX = Regex("""^[#*\-\s]+""")
+    private val COLLAPSE_WS = Regex("""\s+""")
+    private val WEBHOOK_TRIGGER = Regex("""^\[Webhook delivery:\s*([^\]\r\n]+)][ \t]*(?:\r?\n([\s\S]*))?$""")
+    private val INBOX_TRIGGER = Regex("""^\[MotherBase Action Inbox\s*·\s*([^\]\r\n]+)]\s*([\s\S]*)$""")
+    private val INBOX_APPROVED = Regex("""(?:Approved reply / instructions from MotherBase|Approved follow-up instructions):[ \t]*\r?\n([^\r\n]+)""")
+    private val TASK_TRIGGER = Regex("""^\[Background Task triggered from MotherBase Inline Proposal(?:\s+`?([^`\]\r\n]+)`?\s*)?][ \t]*(?:\r?\n([\s\S]*))?$""")
+    private val TASK_TITLE_LINE = Regex("""^Title:\s*(.+)$""")
+    private val TASK_AUTONOMY_LINE = Regex("""^Autonomy mode:\s*(.+)$""", RegexOption.IGNORE_CASE)
+    private val DISCUSSION_TRIGGER = Regex("""^\[Discussion:\s*"([^"\r\n]+)"]\s*(You are @[\s\S]*)$""")
+    private val DISCUSSION_SPEAKER = Regex("""^[ \t]*(@[A-Za-z0-9_.-]+):""", RegexOption.MULTILINE)
 }
 
 private val REASON_LABELS = mapOf(

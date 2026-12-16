@@ -313,4 +313,66 @@ class HistoryToMessagesTest {
         assertIs<TranscriptEvent.FromBot>(event.event)
         assertEquals(200.0, event.timestamp)
     }
+
+    @Test
+    fun automatedTriggerFollowedBySilenceHidesBothTriggerAndSilentReply() {
+        val pulse = "[Proactive Pulse · Urgent Interrupt · 2026-12-16 09:00 — system state-diff for Default Agent]\n\nChanged/actionable signals:\n[{\"id\":\"s1\"}]"
+        val cron = "[IMPORTANT: You are running as a scheduled cron job. Use [SILENT].]\n\nWeekly backup"
+        val messages = historyToMessages(
+            listOf(
+                SessionMessage(id = 1, role = "user", content = JsonPrimitive("Hello")),
+                SessionMessage(id = 2, role = "assistant", content = JsonPrimitive("Hi there.")),
+                SessionMessage(id = 3, role = "user", content = JsonPrimitive(pulse)),
+                SessionMessage(id = 4, role = "assistant", content = JsonPrimitive("[SILENT]")),
+                SessionMessage(id = 5, role = "user", content = JsonPrimitive(cron)),
+                SessionMessage(id = 6, role = "assistant", content = JsonPrimitive("NO_REPLY")),
+            ),
+        )
+        assertEquals(2, messages.size)
+        assertEquals("Hello", assertIs<ChatMessage.User>(messages[0]).text)
+        assertEquals("Hi there.", assertIs<ChatMessage.Assistant>(messages[1]).text)
+
+        // When tools ran before a final silent step, the trigger and tool card stay visible.
+        val withTools = historyToMessages(
+            listOf(
+                SessionMessage(id = 10, role = "user", content = JsonPrimitive(cron)),
+                SessionMessage(id = 11, role = "assistant", content = JsonPrimitive(""), toolCalls = toolCall("terminal")),
+                SessionMessage(id = 12, role = "tool", content = JsonPrimitive("ok"), toolCallId = "c-terminal"),
+                SessionMessage(id = 13, role = "assistant", content = JsonPrimitive("[SILENT]")),
+            ),
+        )
+        assertEquals(2, withTools.size)
+        assertIs<TranscriptEvent.AutomatedTrigger>(assertIs<ChatMessage.Event>(withTools[0]).event)
+        assertEquals(1, assertIs<ChatMessage.Assistant>(withTools[1]).tools.size)
+    }
+
+    @Test
+    fun automatedTriggerFollowedByReplyKeepsBothWithoutFolding() {
+        val webhook = "[Webhook delivery: CI Runner]\nBuild #104 failed"
+        val auto = "[Auto: Monitor · Disk threshold]\nSummary: 92% used\n\nCheck disk"
+        val messages = historyToMessages(
+            listOf(
+                SessionMessage(id = 1, role = "user", content = JsonPrimitive(webhook)),
+                SessionMessage(id = 2, role = "user", content = JsonPrimitive(auto)),
+                SessionMessage(id = 3, role = "assistant", content = JsonPrimitive("Investigating the build failure.")),
+            ),
+        )
+        assertEquals(3, messages.size)
+        assertEquals(TriggerKind.Webhook, assertIs<TranscriptEvent.AutomatedTrigger>(assertIs<ChatMessage.Event>(messages[0]).event).kind)
+        assertEquals(TriggerKind.Auto, assertIs<TranscriptEvent.AutomatedTrigger>(assertIs<ChatMessage.Event>(messages[1]).event).kind)
+        assertEquals("Investigating the build failure.", assertIs<ChatMessage.Assistant>(messages[2]).text)
+    }
+
+    @Test
+    fun internalNotificationPulseStaysHiddenEvenWhenFollowedByReply() {
+        val pulse = "[Proactive Pulse · Urgent Interrupt · 2026-12-16 09:00]\n\nChanged/actionable signals:\n[]"
+        val messages = historyToMessages(
+            listOf(
+                SessionMessage(id = 1, role = "user", content = JsonPrimitive(pulse), displayKind = "internal_notification"),
+                SessionMessage(id = 2, role = "assistant", content = JsonPrimitive("Handled the pulse.")),
+            ),
+        )
+        assertEquals(1, messages.size)
+        assertEquals("Handled the pulse.", assertIs<ChatMessage.Assistant>(messages.single()).text)
+    }
 }

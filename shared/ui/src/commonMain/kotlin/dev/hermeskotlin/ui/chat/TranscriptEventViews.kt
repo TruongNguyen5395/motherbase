@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -26,9 +28,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.Activity
 import com.composables.icons.lucide.AlarmClock
 import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.CheckCheck
@@ -39,10 +43,15 @@ import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CornerDownRight
 import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Hourglass
+import com.composables.icons.lucide.Inbox
+import com.composables.icons.lucide.ListTodo
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageCircle
 import com.composables.icons.lucide.MessageCircleOff
+import com.composables.icons.lucide.MessagesSquare
+import com.composables.icons.lucide.PlugZap
 import com.composables.icons.lucide.SquareTerminal
+import com.composables.icons.lucide.Zap
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledIcon
 import com.composeunstyled.theme.Theme
@@ -51,6 +60,7 @@ import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.DeliveryOutcome
 import dev.hermeskotlin.core.chat.ToolActivity
 import dev.hermeskotlin.core.chat.TranscriptEvent
+import dev.hermeskotlin.core.chat.TriggerKind
 import dev.hermeskotlin.core.chat.messageTarget
 import dev.hermeskotlin.core.network.HermesJson
 import kotlinx.serialization.json.JsonObject
@@ -65,8 +75,10 @@ import dev.hermeskotlin.designsystem.components.MinTouchTarget
 import dev.hermeskotlin.designsystem.danger
 import dev.hermeskotlin.designsystem.radii
 import dev.hermeskotlin.designsystem.radiusMedium
+import dev.hermeskotlin.designsystem.radiusSmall
 import dev.hermeskotlin.designsystem.stroke
 import dev.hermeskotlin.designsystem.surface
+import dev.hermeskotlin.designsystem.surface2
 import dev.hermeskotlin.designsystem.text
 import dev.hermeskotlin.designsystem.textSecondary
 import dev.hermeskotlin.designsystem.textTertiary
@@ -82,6 +94,7 @@ import dev.hermeskotlin.ui.isDesktop
 import dev.hermeskotlin.ui.bots.BotAvatar
 import dev.hermeskotlin.ui.bots.LocalBotFaces
 import dev.hermeskotlin.ui.resources.*
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -111,6 +124,7 @@ internal fun TranscriptEventRow(event: TranscriptEvent) {
             title = stringResource(Res.string.chat_event_routine, event.name),
             body = event.body.takeIf { it.isNotBlank() }?.let { { MarkdownText(it) } },
         )
+        is TranscriptEvent.AutomatedTrigger -> AutomatedTriggerCard(event)
         is TranscriptEvent.FailedTurn -> FoldedLine(
             icon = Lucide.CircleAlert,
             title = event.text.ifBlank { stringResource(Res.string.chat_event_failed_turn) },
@@ -406,6 +420,122 @@ private fun Monospace(text: String) {
         // The desktop's bar along the bottom, for a line wider than the chat.
         if (isDesktop) Box(Modifier.matchParentSize()) { HorizontalScrollbar(sideways, Modifier.align(Alignment.BottomStart).fillMaxWidth()) }
     }
+}
+
+/**
+ * Compact collapsible card for an automated trigger turn (Pulse, Cron, Webhook, Inbox, Task, Discussion, or Auto).
+ * Starts collapsed so large JSON payloads or scheduled prompts never clutter the transcript.
+ */
+@Composable
+internal fun AutomatedTriggerCard(event: TranscriptEvent.AutomatedTrigger) {
+    var open by remember { mutableStateOf(false) }
+    val hasBody = event.body.isNotBlank()
+    val shape = RoundedCornerShape(Theme[radii][radiusMedium])
+    val detailsAction = stringResource(if (open) Res.string.chat_hide_details else Res.string.chat_show_details)
+    val badgeLabel = if (event.kind == TriggerKind.Auto && event.source.isNotBlank() && !event.source.equals("Auto", ignoreCase = true)) {
+        event.source
+    } else {
+        stringResource(triggerBadgeRes(event.kind))
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Theme[colors][surface], shape)
+            .border(1.dp, Theme[colors][stroke], shape),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .testTag("automated-trigger-header")
+                .handCursor(hasBody)
+                .then(if (hasBody) Modifier.clickable(onClickLabel = detailsAction) { open = !open } else Modifier)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            UnstyledIcon(
+                triggerIcon(event.kind),
+                contentDescription = null,
+                tint = Theme[colors][textSecondary],
+                modifier = Modifier.size(15.dp),
+            )
+            Box(
+                Modifier
+                    .background(Theme[colors][surface2], RoundedCornerShape(Theme[radii][radiusSmall]))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    badgeLabel,
+                    style = Theme[typography][caption].copy(fontWeight = FontWeight.Medium),
+                    color = Theme[colors][textSecondary],
+                    maxLines = 1,
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    event.title,
+                    style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.Medium),
+                    color = Theme[colors][text],
+                    maxLines = if (open) 3 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val summary = event.summary?.takeIf { it.isNotBlank() }
+                if (summary != null) {
+                    Text(
+                        summary,
+                        style = Theme[typography][caption],
+                        color = Theme[colors][textTertiary],
+                        maxLines = if (open) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (hasBody) Chevron(open)
+        }
+        AnimatedVisibility(visible = open && hasBody) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Theme[colors][stroke]))
+                CopyableOnDesktop {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp)
+                            .testTag("automated-trigger-body"),
+                    ) {
+                        if (event.monospaceBody) {
+                            Monospace(event.body)
+                        } else {
+                            MarkdownText(event.body)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun triggerIcon(kind: TriggerKind): ImageVector = when (kind) {
+    TriggerKind.Pulse -> Lucide.Activity
+    TriggerKind.Cron -> Lucide.AlarmClock
+    TriggerKind.Webhook -> Lucide.PlugZap
+    TriggerKind.Inbox -> Lucide.Inbox
+    TriggerKind.Task -> Lucide.ListTodo
+    TriggerKind.Discussion -> Lucide.MessagesSquare
+    TriggerKind.Auto -> Lucide.Zap
+}
+
+private fun triggerBadgeRes(kind: TriggerKind): StringResource = when (kind) {
+    TriggerKind.Pulse -> Res.string.chat_event_trigger_pulse
+    TriggerKind.Cron -> Res.string.chat_event_trigger_cron
+    TriggerKind.Webhook -> Res.string.chat_event_trigger_webhook
+    TriggerKind.Inbox -> Res.string.chat_event_trigger_inbox
+    TriggerKind.Task -> Res.string.chat_event_trigger_task
+    TriggerKind.Discussion -> Res.string.chat_event_trigger_discussion
+    TriggerKind.Auto -> Res.string.chat_event_trigger_auto
 }
 
 @Composable

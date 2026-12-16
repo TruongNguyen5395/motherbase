@@ -248,6 +248,13 @@
     <string name="chat_event_no_reply">%1$s hat es gelesen und nicht geantwortet</string>
     <string name="chat_event_still_waiting">Wartet noch auf %1$s · nicht erneut senden</string>
     <string name="chat_event_unreachable">%1$s nicht erreichbar · %2$s</string>
+    <string name="chat_event_trigger_pulse">Pulse</string>
+    <string name="chat_event_trigger_cron">Cron</string>
+    <string name="chat_event_trigger_webhook">Webhook</string>
+    <string name="chat_event_trigger_inbox">Eingang</string>
+    <string name="chat_event_trigger_task">Aufgabe</string>
+    <string name="chat_event_trigger_discussion">Diskussion</string>
+    <string name="chat_event_trigger_auto">Auto</string>
     <string name="chat_to_bot_to">An</string>
     <string name="chat_to_bot_another">einen anderen Bot</string>
     <string name="chat_to_bot_reply">Antwort</string>

@@ -285,6 +285,13 @@
     <string name="chat_event_no_reply">%1$s read it and chose not to reply</string>
     <string name="chat_event_still_waiting">Still waiting on %1$s · don’t send it again</string>
     <string name="chat_event_unreachable">Couldn’t reach %1$s · %2$s</string>
+    <string name="chat_event_trigger_pulse">Pulse</string>
+    <string name="chat_event_trigger_cron">Cron</string>
+    <string name="chat_event_trigger_webhook">Webhook</string>
+    <string name="chat_event_trigger_inbox">Inbox</string>
+    <string name="chat_event_trigger_task">Task</string>
+    <string name="chat_event_trigger_discussion">Discussion</string>
+    <string name="chat_event_trigger_auto">Auto</string>
     <string name="chat_to_bot_to">To</string>
     <string name="chat_to_bot_another">another bot</string>
     <string name="chat_to_bot_reply">reply</string>

@@ -142,4 +142,255 @@ Output:
         assertIs<TranscriptEvent.FailedTurn>((messages.last() as ChatMessage.Event).event)
         assertEquals(3, messages.count { (it as? ChatMessage.Event)?.event is TranscriptEvent.FromBot })
     }
+
+    @Test
+    fun autoTriggerParsesSourceTitleSummaryAndMonospaceBody() {
+        val jsonTrigger = TranscriptRows.classify(
+            "[Auto: Monitor · Disk threshold]\nSummary: Root volume at 92%\n\n{\"host\":\"node-1\",\"usage\":92}",
+            null,
+        )?.single()
+        assertEquals(
+            TranscriptEvent.AutomatedTrigger(
+                kind = TriggerKind.Auto,
+                source = "Monitor",
+                title = "Disk threshold",
+                summary = "Root volume at 92%",
+                body = """{"host":"node-1","usage":92}""",
+                monospaceBody = true,
+            ),
+            jsonTrigger,
+        )
+
+        val singlePart = TranscriptRows.classify(
+            "[Auto · Weekly backup]\nBackup finished.",
+            null,
+        )?.single()
+        assertEquals(
+            TranscriptEvent.AutomatedTrigger(
+                kind = TriggerKind.Auto,
+                source = "Auto",
+                title = "Weekly backup",
+                summary = null,
+                body = "Backup finished.",
+                monospaceBody = false,
+            ),
+            singlePart,
+        )
+
+        val piped = TranscriptRows.classify("[Auto: CI | Build failed | main]\n[1, 2]", null)?.single()
+        assertEquals(
+            TranscriptEvent.AutomatedTrigger(
+                kind = TriggerKind.Auto,
+                source = "CI",
+                title = "Build failed · main",
+                summary = null,
+                body = "[1, 2]",
+                monospaceBody = true,
+            ),
+            piped,
+        )
+
+        assertNull(TranscriptRows.classify("[Auto:   ]\nBody", null))
+    }
+
+    @Test
+    fun proactivePulseParsesSignalsAndStaysNoiseWhenInternalNotification() {
+        val pulse = """[Proactive Pulse · Urgent Interrupt · 2026-12-16 09:00 — system state-diff for Default Agent, not the user]
+
+Changed/actionable signals:
+[{"id":"sig-1"},{"id":"sig-2"}]
+
+Instructions:
+Review and reply with [SILENT] if nothing is urgent."""
+        val event = TranscriptRows.classify(pulse, null)?.single()
+        assertEquals(
+            TranscriptEvent.AutomatedTrigger(
+                kind = TriggerKind.Pulse,
+                source = "Pulse",
+                title = "Urgent Interrupt",
+                summary = "2 signals · 2026-12-16 09:00",
+                body = pulse.substringAfter("]\n\n").trim(),
+                monospaceBody = true,
+            ),
+            event,
+        )
+
+        val singleSignalPulse = """[Proactive Pulse · Check-in · 2026-12-16 10:00 - system state-diff for Default Agent]
+
+Changed/actionable signals:
+[{"id":"sig-1"}]
+
+User preferences:
+Keep concise."""
+        val singleEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(singleSignalPulse, null)?.single())
+        assertEquals("1 signal · 2026-12-16 10:00", singleEvent.summary)
+
+        val malformedPulse = """[Proactive Pulse · Check-in · 2026-12-16 11:00]
+
+Changed/actionable signals:
+not-json
+
+Instructions:
+Check."""
+        val malformedEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(malformedPulse, null)?.single())
+        assertEquals("2026-12-16 11:00", malformedEvent.summary)
+
+        assertTrue(TranscriptRows.isNoise(pulse, "internal_notification"))
+    }
+
+    @Test
+    fun scheduledCronPromptExtractsRunTimeAndSanitizesTitle() {
+        val cronPrompt = """[IMPORTANT: You are running as a scheduled cron job. If nothing needs attention, respond with [SILENT]. On error, prefix with [CRON_FAILURE].]
+
+[CURRENT RUN TIME: 2026-12-16 09:00 UTC]
+
+# Weekly   backup   report
+Verify snapshots completed."""
+        assertEquals(
+            TranscriptEvent.AutomatedTrigger(
+                kind = TriggerKind.Cron,
+                source = "Cron",
+                title = "Weekly backup report",
+                summary = "2026-12-16 09:00 UTC",
+                body = "# Weekly   backup   report\nVerify snapshots completed.",
+                monospaceBody = false,
+            ),
+            TranscriptRows.classify(cronPrompt, null)?.single(),
+        )
+
+        val longTitle = "word ".repeat(25).trim()
+        val longCron = "[IMPORTANT: You are running as a scheduled cron job. Use [SILENT].]\n\n$longTitle"
+        val longEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(longCron, null)?.single())
+        assertTrue(longEvent.title.length <= 90)
+        assertTrue(longEvent.title.endsWith("…"))
+        assertNull(longEvent.summary)
+
+        val emptyCron = "[IMPORTANT: You are running as a scheduled cron job. Use [SILENT].]"
+        val emptyEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(emptyCron, null)?.single())
+        assertEquals("Scheduled cron job", emptyEvent.title)
+        assertEquals("", emptyEvent.body)
+    }
+
+    @Test
+    fun webhookDeliveryParsesTitleAndFirstLineSummary() {
+        val webhook = "[Webhook delivery: CI Runner]\nPipeline #104 failed on main\nSee logs for details."
+        assertEquals(
+            TranscriptEvent.AutomatedTrigger(
+                kind = TriggerKind.Webhook,
+                source = "Webhook",
+                title = "CI Runner",
+                summary = "Pipeline #104 failed on main",
+                body = "Pipeline #104 failed on main\nSee logs for details.",
+                monospaceBody = false,
+            ),
+            TranscriptRows.classify(webhook, null)?.single(),
+        )
+        assertNull(TranscriptRows.classify("[Webhook delivery:   ]\nPayload", null))
+    }
+
+    @Test
+    fun actionInboxParsesApprovedInstructionsAndFallbacks() {
+        val approved = """[MotherBase Action Inbox · Alert Channel · ops]
+
+Original message:
+Disk usage warning on node-1.
+
+Approved reply / instructions from MotherBase:
+Acknowledge receipt and check volume usage."""
+        assertEquals(
+            TranscriptEvent.AutomatedTrigger(
+                kind = TriggerKind.Inbox,
+                source = "Inbox",
+                title = "Acknowledge receipt and check volume usage.",
+                summary = "Alert Channel · ops",
+                body = approved.substringAfter("]\n\n"),
+                monospaceBody = false,
+            ),
+            TranscriptRows.classify(approved, null)?.single(),
+        )
+
+        val followUp = "[MotherBase Action Inbox · Alert Channel · ops]\nApproved follow-up instructions:\nEscalate to on-call."
+        val followUpEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(followUp, null)?.single())
+        assertEquals("Escalate to on-call.", followUpEvent.title)
+        assertEquals("Alert Channel · ops", followUpEvent.summary)
+
+        val unapproved = "[MotherBase Action Inbox · Alert Channel · ops]\nPlease inspect this alert."
+        val unapprovedEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(unapproved, null)?.single())
+        assertEquals("ops", unapprovedEvent.title)
+        assertEquals("Alert Channel", unapprovedEvent.summary)
+
+        val channelOnly = "[MotherBase Action Inbox · Alert Channel]\nPlease inspect this alert."
+        val channelOnlyEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(channelOnly, null)?.single())
+        assertEquals("Alert Channel", channelOnlyEvent.title)
+        assertNull(channelOnlyEvent.summary)
+    }
+
+    @Test
+    fun inlineProposalTaskExtractsTitleAutonomyAndFallback() {
+        val task = """[Background Task triggered from MotherBase Inline Proposal `prop-101`]
+Title: Rotate API keys
+Autonomy mode: supervised
+
+Execute key rotation script."""
+        assertEquals(
+            TranscriptEvent.AutomatedTrigger(
+                kind = TriggerKind.Task,
+                source = "Task",
+                title = "Rotate API keys",
+                summary = "prop-101 · supervised",
+                body = task.substringAfter("]\n"),
+                monospaceBody = false,
+            ),
+            TranscriptRows.classify(task, null)?.single(),
+        )
+
+        val fallbackWithId = "[Background Task triggered from MotherBase Inline Proposal prop-102]\nRun backup."
+        val withIdEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(fallbackWithId, null)?.single())
+        assertEquals("Task prop-102", withIdEvent.title)
+        assertEquals("prop-102", withIdEvent.summary)
+
+        val fallbackBare = "[Background Task triggered from MotherBase Inline Proposal]\nRun backup."
+        val bareEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(fallbackBare, null)?.single())
+        assertEquals("Background Task", bareEvent.title)
+        assertNull(bareEvent.summary)
+    }
+
+    @Test
+    fun discussionTurnExtractsTitleAndFirstSpeaker() {
+        val discussion = """[Discussion: "Release checklist"] You are @qa in a discussion thread.
+
+New messages in this thread:
+  @ops: Staging deploy finished.
+  @dev: All checks passed."""
+        assertEquals(
+            TranscriptEvent.AutomatedTrigger(
+                kind = TriggerKind.Discussion,
+                source = "Discussion",
+                title = "Release checklist",
+                summary = "@ops",
+                body = discussion.substringAfter("] "),
+                monospaceBody = false,
+            ),
+            TranscriptRows.classify(discussion, null)?.single(),
+        )
+
+        val noNewMessages = """[Discussion: "Architecture review"] You are @ops starting the thread."""
+        val noSpeakerEvent = assertIs<TranscriptEvent.AutomatedTrigger>(TranscriptRows.classify(noNewMessages, null)?.single())
+        assertEquals("Architecture review", noSpeakerEvent.title)
+        assertNull(noSpeakerEvent.summary)
+    }
+
+    @Test
+    fun userPromptsMentioningTriggerLabelsMidTextAreNotClassified() {
+        listOf(
+            "Can you explain why [Auto: Monitor · Disk] appeared?",
+            "I saw [Proactive Pulse · Urgent] in the logs yesterday.",
+            "In [Discussion: \"Release\"] we agreed to wait.",
+            "How do I configure [Webhook delivery: CI Runner]?",
+            "Forward the [MotherBase Action Inbox · Alert Channel] note.",
+            "What does [Background Task triggered from MotherBase Inline Proposal] mean?",
+        ).forEach { prompt ->
+            assertNull(TranscriptRows.classify(prompt, null), prompt)
+        }
+    }
 }

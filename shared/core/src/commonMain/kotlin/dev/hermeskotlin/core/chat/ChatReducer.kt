@@ -435,6 +435,9 @@ fun historyToMessages(rows: List<SessionMessage>, liveSessionId: String? = null,
                         timestamp = row.timestamp,
                         silent = silent,
                     )
+                } else if (silent && (messages.lastOrNull() as? ChatMessage.Event)?.event is TranscriptEvent.AutomatedTrigger) {
+                    // An automated trigger answered with intentional silence leaves no card in the transcript.
+                    messages.removeAt(messages.lastIndex)
                 }
             }
         }

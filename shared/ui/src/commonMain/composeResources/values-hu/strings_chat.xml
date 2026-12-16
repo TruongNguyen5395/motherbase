@@ -248,6 +248,13 @@
     <string name="chat_event_no_reply">%1$s elolvasta, és úgy döntött, nem válaszol</string>
     <string name="chat_event_still_waiting">Még vár erre: %1$s · ne küldd újra</string>
     <string name="chat_event_unreachable">Nem érhető el: %1$s · %2$s</string>
+    <string name="chat_event_trigger_pulse">Pulse</string>
+    <string name="chat_event_trigger_cron">Cron</string>
+    <string name="chat_event_trigger_webhook">Webhook</string>
+    <string name="chat_event_trigger_inbox">Beérkező</string>
+    <string name="chat_event_trigger_task">Feladat</string>
+    <string name="chat_event_trigger_discussion">Megbeszélés</string>
+    <string name="chat_event_trigger_auto">Auto</string>
     <string name="chat_to_bot_to">Címzett</string>
     <string name="chat_to_bot_another">egy másik bot</string>
     <string name="chat_to_bot_reply">válasz</string>
