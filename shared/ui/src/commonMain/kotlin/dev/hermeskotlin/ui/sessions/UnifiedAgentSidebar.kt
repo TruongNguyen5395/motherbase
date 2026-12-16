@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -36,6 +37,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1119,50 +1121,35 @@ internal fun UnifiedAgentSidebar(
         })
 
         item(key = "agent:${bot.name}") {
-            Box(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                AgentHeaderRow(
-                    bot = bot,
-                    picture = avatars[bot.name]?.takeIf { dev.hermeskotlin.core.bots.showsPicture(bot, it) },
-                    expanded = isExpanded,
-                    coordinator = isCoordinator,
-                    selected = !isExpanded && hasSelectedChild,
-                    unread = botUnread,
-                    thinking = canonicalOpen && selectedRunning,
-                    working = botLiveRunning,
-                    opening = botsState.opening == bot.name,
-                    hidden = hidden,
-                    showHandle = bot.label.lowercase() in sameName,
-                    trouble = troubles[bot.name],
-                    failingRoutine = failingRoutines[bot.name],
-                    waiting = directWaiting,
-                    extraWaitCount = branchWaitCount,
-                    screenState = screenStates[bot.name],
-                    showScreenAction = showScreenAction,
-                    attentionFilter = activeAttentionFilter,
-                    runningCount = runningCount,
-                    attentionCount = attentionCount,
-                    botActions = botActions,
-                    pageCallbacks = pageCallbacks,
-                    onSelectFilter = applyFilter,
-                    onToggle = { onToggleAgent(bot) },
-                    onNewChat = { onNewChatInAgent(bot) },
-                    onStartOver = { startOverTarget = bot },
-                    onDelete = { deleteTarget = bot },
-                )
-            }
-        }
-
-        if (!isExpanded) return@agentBlock
-
-        if (activeAttentionFilter != AttentionFilter.All) {
-            item(key = "agent:${bot.name}:active-filter") {
-                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                    ActiveFilterBanner(
-                        filter = activeAttentionFilter,
-                        onClear = { applyFilter(AttentionFilter.All) },
-                    )
-                }
-            }
+            AgentHeaderRow(
+                bot = bot,
+                picture = avatars[bot.name]?.takeIf { dev.hermeskotlin.core.bots.showsPicture(bot, it) },
+                expanded = isExpanded,
+                coordinator = isCoordinator,
+                selected = !isExpanded && hasSelectedChild,
+                unread = botUnread,
+                thinking = canonicalOpen && selectedRunning,
+                working = botLiveRunning,
+                opening = botsState.opening == bot.name,
+                hidden = hidden,
+                showHandle = bot.label.lowercase() in sameName,
+                trouble = troubles[bot.name],
+                failingRoutine = failingRoutines[bot.name],
+                waiting = directWaiting,
+                extraWaitCount = branchWaitCount,
+                screenState = screenStates[bot.name],
+                showScreenAction = showScreenAction,
+                attentionFilter = activeAttentionFilter,
+                runningCount = runningCount,
+                attentionCount = attentionCount,
+                botActions = botActions,
+                pageCallbacks = pageCallbacks,
+                onSelectFilter = applyFilter,
+                onToggle = { onToggleAgent(bot) },
+                onNewChat = { onNewChatInAgent(bot) },
+                onStartOver = { startOverTarget = bot },
+                onDelete = { deleteTarget = bot },
+            )
         }
 
         val showDirectChat = when (activeAttentionFilter) {
@@ -1170,195 +1157,193 @@ internal fun UnifiedAgentSidebar(
             AttentionFilter.Running -> directRunning
             AttentionFilter.NeedsAttention -> directAttention
         }
-        if (showDirectChat) {
-            item(key = "agent:${bot.name}:direct", contentType = SessionRowType) {
-                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                    DirectBotChatRow(
-                        bot = bot,
-                        selected = canonicalSelected,
-                        unread = botUnread,
-                        thinking = canonicalOpen && selectedRunning,
-                        working = canonicalIds.any { effectiveLiveRunning[it] == true } ||
-                            workerIds.any { effectiveLiveRunning[it] == true },
-                        opening = botsState.opening == bot.name,
-                        waiting = directWaiting,
-                        onClick = { botActions.open(bot) },
-                    )
-                }
-            }
-        }
 
-        if (isBound) {
-            boundUiState.savedCopyAt?.let { savedAt ->
-                item(key = "agent:${bot.name}:saved-copy") {
-                    AgentIndentBox {
-                        ListNotice(
-                            stringResource(Res.string.sessions_saved_copy_unreachable, savedCopyText(savedAt)),
-                            action = stringResource(Res.string.sessions_try_again),
-                            onAction = onRefreshBound,
-                        )
-                    }
-                }
-            }
-        }
+        item(key = "agent:${bot.name}:body") {
+            Box(Modifier.fillMaxWidth().testTag("agent_body_${bot.name}")) {
+                AnimatedVisibility(
+                    visible = isExpanded,
+                    enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(220)) + fadeIn(tween(180)),
+                    exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(200)) + fadeOut(tween(140)),
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        if (activeAttentionFilter != AttentionFilter.All) {
+                            AgentIndentBox {
+                                ActiveFilterBanner(
+                                    filter = activeAttentionFilter,
+                                    onClear = { applyFilter(AttentionFilter.All) },
+                                )
+                            }
+                        }
 
-        when {
-            branchLoading && slice.totalRecentCount == 0 && slice.shownThreads.isEmpty() && slice.pinned.isEmpty() -> {
-                item(key = "agent:${bot.name}:loading") { AgentIndentBox { ListSpinner() } }
-            }
-            branchError != null && slice.totalRecentCount == 0 -> {
-                item(key = "agent:${bot.name}:error") {
-                    AgentIndentBox {
-                        ListNotice(
-                            stringResource(Res.string.sessions_load_failed_detail, branchError),
-                            action = if (isBound) stringResource(Res.string.sessions_try_again) else null,
-                            onAction = onRefreshBound,
-                        )
-                    }
-                }
-            }
-        }
+                        if (showDirectChat) {
+                            AgentIndentBox {
+                                DirectBotChatRow(
+                                    bot = bot,
+                                    selected = canonicalSelected,
+                                    unread = botUnread,
+                                    thinking = canonicalOpen && selectedRunning,
+                                    working = canonicalIds.any { effectiveLiveRunning[it] == true } ||
+                                        workerIds.any { effectiveLiveRunning[it] == true },
+                                    opening = botsState.opening == bot.name,
+                                    waiting = directWaiting,
+                                    onClick = { botActions.open(bot) },
+                                )
+                            }
+                        }
 
-        // Anchored Threads (single-line, `#` indicator on the left)
-        if (slice.shownThreads.isNotEmpty()) {
-            if (isBound && reorderingThreads) {
-                item(key = "agent:${bot.name}:threads-reorder") {
-                    AgentIndentBox {
-                        ThreadReorder(slice.shownThreads, { null }, onDone = onReorderedThreads)
-                    }
-                }
-            } else {
-                items(
-                    slice.shownThreads,
-                    key = { "agent:${bot.name}:thread:${it.thread.id}" },
-                    contentType = { SessionRowType },
-                ) { row ->
-                    AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                        SessionRow(
-                            row.session.copy(title = row.thread.name),
-                            selected = selectedId != null && (row.session.isChat(selectedId) || row.thread.sessionId == selectedId),
-                            showSnippet = false,
-                            status = rowStatuses[row.session.id],
-                            draft = row.session.id in rowDrafts,
-                            thread = true,
-                            compact = true,
-                            onClick = { onOpenThread(bot, row) },
-                            onActions = { onThreadActions(bot, row) },
-                            modifier = if (isDesktop) Modifier.onSecondaryPress { onThreadActions(bot, row) } else Modifier,
-                        )
-                    }
-                }
-            }
-        }
+                        if (isBound) {
+                            boundUiState.savedCopyAt?.let { savedAt ->
+                                AgentIndentBox {
+                                    ListNotice(
+                                        stringResource(Res.string.sessions_saved_copy_unreachable, savedCopyText(savedAt)),
+                                        action = stringResource(Res.string.sessions_try_again),
+                                        onAction = onRefreshBound,
+                                    )
+                                }
+                            }
+                        }
 
-        // Anchored Pinned chats (single-line, Pin indicator on the left)
-        if (slice.pinned.isNotEmpty()) {
-            items(
-                slice.pinned,
-                key = { "agent:${bot.name}:pinned:${it.id}" },
-                contentType = { SessionRowType },
-            ) { s ->
-                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                    SessionListSwipeRow(
-                        displaySession = s,
-                        actionSession = s,
-                        showProjectLabel = false,
-                        selectedId = selectedId,
-                        showSnippets = false,
-                        sectioned = true,
-                        projectIndex = EmptyProjectIndex,
-                        shownProject = null,
-                        statuses = rowStatuses,
-                        drafts = rowDrafts,
-                        requesters = requesters,
-                        swipeRight = swipeRight,
-                        swipeLeft = swipeLeft,
-                        compact = true,
-                        onOpen = { onOpenSession(bot, it) },
-                        onActions = { onSessionActions(bot, it) },
-                        menu = sessionMenu?.let { mk -> { item -> mk(bot, item) } },
-                    )
-                }
-            }
-        }
+                        when {
+                            branchLoading && slice.totalRecentCount == 0 && slice.shownThreads.isEmpty() && slice.pinned.isEmpty() -> {
+                                AgentIndentBox { ListSpinner() }
+                            }
+                            branchError != null && slice.totalRecentCount == 0 -> {
+                                AgentIndentBox {
+                                    ListNotice(
+                                        stringResource(Res.string.sessions_load_failed_detail, branchError),
+                                        action = if (isBound) stringResource(Res.string.sessions_try_again) else null,
+                                        onAction = onRefreshBound,
+                                    )
+                                }
+                            }
+                        }
 
-        val hasAnchors = showDirectChat || slice.shownThreads.isNotEmpty() || slice.pinned.isNotEmpty()
-        if (hasAnchors && slice.shownRecent.isNotEmpty()) {
-            item(key = "agent:${bot.name}:divider") {
-                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                            .height(1.dp)
-                            .background(Theme[colors][stroke]),
-                    )
-                }
-            }
-        }
+                        // Anchored Threads (single-line, `#` indicator on the left)
+                        if (slice.shownThreads.isNotEmpty()) {
+                            if (isBound && reorderingThreads) {
+                                AgentIndentBox {
+                                    ThreadReorder(slice.shownThreads, { null }, onDone = onReorderedThreads)
+                                }
+                            } else {
+                                slice.shownThreads.forEach { row ->
+                                    key("thread:${row.thread.id}") {
+                                        AgentIndentBox {
+                                            SessionRow(
+                                                row.session.copy(title = row.thread.name),
+                                                selected = selectedId != null && (row.session.isChat(selectedId) || row.thread.sessionId == selectedId),
+                                                showSnippet = false,
+                                                status = rowStatuses[row.session.id],
+                                                draft = row.session.id in rowDrafts,
+                                                thread = true,
+                                                compact = true,
+                                                onClick = { onOpenThread(bot, row) },
+                                                onActions = { onThreadActions(bot, row) },
+                                                modifier = if (isDesktop) Modifier.onSecondaryPress { onThreadActions(bot, row) } else Modifier,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
-        // Recent chats inside this agent (single-line, capped unless expanded)
-        if (slice.shownRecent.isNotEmpty()) {
-            items(
-                slice.shownRecent,
-                key = { "agent:${bot.name}:recent:${it.id}" },
-                contentType = { SessionRowType },
-            ) { s ->
-                AgentIndentBox(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                    SessionListSwipeRow(
-                        displaySession = s,
-                        actionSession = s,
-                        showProjectLabel = false,
-                        selectedId = selectedId,
-                        showSnippets = false,
-                        sectioned = true,
-                        projectIndex = EmptyProjectIndex,
-                        shownProject = null,
-                        statuses = rowStatuses,
-                        drafts = rowDrafts,
-                        requesters = requesters,
-                        swipeRight = swipeRight,
-                        swipeLeft = swipeLeft,
-                        compact = true,
-                        onOpen = { onOpenSession(bot, it) },
-                        onActions = { onSessionActions(bot, it) },
-                        menu = sessionMenu?.let { mk -> { item -> mk(bot, item) } },
-                    )
-                }
-            }
-            if (slice.recentCapped || (bot.name in recentExpandedAgents && slice.totalRecentCount > DEFAULT_AGENT_RECENT_CAP)) {
-                item(key = "agent:${bot.name}:recent-toggle") {
-                    AgentIndentBox {
-                        val isAll = bot.name in recentExpandedAgents
-                        RecentCapToggle(
-                            label = if (isAll) stringResource(Res.string.sessions_show_fewer) else stringResource(Res.string.sessions_show_all_count, slice.totalRecentCount),
-                            onClick = {
-                                recentExpandedAgents = if (isAll) recentExpandedAgents - bot.name else recentExpandedAgents + bot.name
-                            },
-                        )
-                    }
-                }
-            }
-            if (isBound && bot.name in recentExpandedAgents && boundUiState.canLoadMore && activeAttentionFilter == AttentionFilter.All) {
-                item(key = "agent:${bot.name}:load-more") {
-                    AgentIndentBox {
-                        if (boundUiState.loadingMore) {
-                            ListSpinner()
-                        } else {
-                            RecentCapToggle(label = stringResource(Res.string.sessions_show_all_count, boundUiState.sessions.size + 1), onClick = onLoadMore)
+                        // Anchored Pinned chats (single-line, Pin indicator on the left)
+                        slice.pinned.forEach { s ->
+                            key("pinned:${s.id}") {
+                                AgentIndentBox {
+                                    SessionListSwipeRow(
+                                        displaySession = s,
+                                        actionSession = s,
+                                        showProjectLabel = false,
+                                        selectedId = selectedId,
+                                        showSnippets = false,
+                                        sectioned = true,
+                                        projectIndex = EmptyProjectIndex,
+                                        shownProject = null,
+                                        statuses = rowStatuses,
+                                        drafts = rowDrafts,
+                                        requesters = requesters,
+                                        swipeRight = swipeRight,
+                                        swipeLeft = swipeLeft,
+                                        compact = true,
+                                        onOpen = { onOpenSession(bot, it) },
+                                        onActions = { onSessionActions(bot, it) },
+                                        menu = sessionMenu?.let { mk -> { item -> mk(bot, item) } },
+                                    )
+                                }
+                            }
+                        }
+
+                        val hasAnchors = showDirectChat || slice.shownThreads.isNotEmpty() || slice.pinned.isNotEmpty()
+                        if (hasAnchors && slice.shownRecent.isNotEmpty()) {
+                            AgentIndentBox {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .height(1.dp)
+                                        .background(Theme[colors][stroke]),
+                                )
+                            }
+                        }
+
+                        // Recent chats inside this agent (single-line, capped unless expanded)
+                        if (slice.shownRecent.isNotEmpty()) {
+                            slice.shownRecent.forEach { s ->
+                                key("recent:${s.id}") {
+                                    AgentIndentBox {
+                                        SessionListSwipeRow(
+                                            displaySession = s,
+                                            actionSession = s,
+                                            showProjectLabel = false,
+                                            selectedId = selectedId,
+                                            showSnippets = false,
+                                            sectioned = true,
+                                            projectIndex = EmptyProjectIndex,
+                                            shownProject = null,
+                                            statuses = rowStatuses,
+                                            drafts = rowDrafts,
+                                            requesters = requesters,
+                                            swipeRight = swipeRight,
+                                            swipeLeft = swipeLeft,
+                                            compact = true,
+                                            onOpen = { onOpenSession(bot, it) },
+                                            onActions = { onSessionActions(bot, it) },
+                                            menu = sessionMenu?.let { mk -> { item -> mk(bot, item) } },
+                                        )
+                                    }
+                                }
+                            }
+                            if (slice.recentCapped || (bot.name in recentExpandedAgents && slice.totalRecentCount > DEFAULT_AGENT_RECENT_CAP)) {
+                                AgentIndentBox {
+                                    val isAll = bot.name in recentExpandedAgents
+                                    RecentCapToggle(
+                                        label = if (isAll) stringResource(Res.string.sessions_show_fewer) else stringResource(Res.string.sessions_show_all_count, slice.totalRecentCount),
+                                        onClick = {
+                                            recentExpandedAgents = if (isAll) recentExpandedAgents - bot.name else recentExpandedAgents + bot.name
+                                        },
+                                    )
+                                }
+                            }
+                            if (isBound && bot.name in recentExpandedAgents && boundUiState.canLoadMore && activeAttentionFilter == AttentionFilter.All) {
+                                AgentIndentBox {
+                                    if (boundUiState.loadingMore) {
+                                        ListSpinner()
+                                    } else {
+                                        RecentCapToggle(label = stringResource(Res.string.sessions_show_all_count, boundUiState.sessions.size + 1), onClick = onLoadMore)
+                                    }
+                                }
+                            }
+                        } else if (activeAttentionFilter != AttentionFilter.All && !showDirectChat && slice.shownThreads.isEmpty() && slice.pinned.isEmpty() && !branchLoading) {
+                            AgentIndentBox {
+                                Text(
+                                    stringResource(Res.string.sessions_filtered_empty),
+                                    style = Theme[typography][caption],
+                                    color = Theme[colors][textTertiary],
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
                         }
                     }
-                }
-            }
-        } else if (activeAttentionFilter != AttentionFilter.All && !showDirectChat && slice.shownThreads.isEmpty() && slice.pinned.isEmpty() && !branchLoading) {
-            item(key = "agent:${bot.name}:filter-empty") {
-                AgentIndentBox {
-                    Text(
-                        stringResource(Res.string.sessions_filtered_empty),
-                        style = Theme[typography][caption],
-                        color = Theme[colors][textTertiary],
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
                 }
             }
         }
@@ -1429,15 +1414,13 @@ internal fun UnifiedAgentSidebar(
 
             item(key = "agents-label", contentType = SectionLabelType) {
                 val agentsTop by animateDpAsState(if (activeItems.isEmpty()) 0.dp else 6.dp, animationSpec = tween(220))
-                Box(Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                    SectionHeader(stringResource(Res.string.sessions_agents_section), top = agentsTop) {
-                        IconButton(
-                            Lucide.Plus,
-                            contentDescription = stringResource(Res.string.bots_new_bot),
-                            onClick = botActions::create,
-                            tint = Theme[colors][textTertiary],
-                        )
-                    }
+                SectionHeader(stringResource(Res.string.sessions_agents_section), top = agentsTop) {
+                    IconButton(
+                        Lucide.Plus,
+                        contentDescription = stringResource(Res.string.bots_new_bot),
+                        onClick = botActions::create,
+                        tint = Theme[colors][textTertiary],
+                    )
                 }
             }
 
@@ -1695,8 +1678,18 @@ private fun AgentHeaderRow(
         bot.label,
     )
     val stateLabel = stringResource(if (expanded) Res.string.sessions_expanded else Res.string.sessions_collapsed)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 0f else -90f,
+        animationSpec = tween(220),
+        label = "agent_chevron",
+    )
+    val bottomPadding by animateDpAsState(
+        targetValue = if (expanded) 4.dp else 1.dp,
+        animationSpec = tween(220),
+        label = "agent_header_bottom_padding",
+    )
 
-    Box(Modifier.fillMaxWidth().padding(top = 3.dp, bottom = if (expanded) 4.dp else 1.dp)) {
+    Box(Modifier.fillMaxWidth().padding(top = 3.dp, bottom = bottomPadding)) {
         RowContextMenu(contextMenuOpen, onDismiss = { contextMenuOpen = false }, items = menuItems)
         Row(
             Modifier
@@ -1734,7 +1727,7 @@ private fun AgentHeaderRow(
                 Lucide.ChevronDown,
                 contentDescription = null,
                 tint = Theme[colors][textTertiary],
-                modifier = Modifier.size(14.dp).rotate(if (expanded) 0f else -90f),
+                modifier = Modifier.size(14.dp).rotate(chevronRotation),
             )
             BotAvatar(bot, picture, size = if (isDesktop) 24.dp else 28.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -1777,7 +1770,11 @@ private fun AgentHeaderRow(
                         UnstyledIcon(Lucide.TriangleAlert, contentDescription = null, tint = Theme[colors][warning], modifier = Modifier.size(12.dp))
                     }
                 }
-                if (showStatusLine) {
+                AnimatedVisibility(
+                    visible = showStatusLine,
+                    enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(180)) + fadeIn(tween(140)),
+                    exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(160)) + fadeOut(tween(120)),
+                ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (opening) Spinner(Modifier.size(10.dp)) else StatusDot(effectiveTone, unread)
                         Text(

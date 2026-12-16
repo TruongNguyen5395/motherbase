@@ -1,6 +1,10 @@
 package dev.hermeskotlin.ui.sessions
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -11,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
@@ -321,7 +326,7 @@ class UnifiedAgentSidebarTest {
         val list = onNodeWithTag("unified_agent_sidebar_list")
         onNodeWithText("Show all (6)").performClick()
         waitForIdle()
-        list.performScrollToKey("agent:coder:recent:r-6")
+        onNodeWithText("Recent chat 6").performScrollTo()
         onNodeWithText("Recent chat 6").assertIsDisplayed()
         list.performScrollToKey("room:room-1")
         onNodeWithText("Architecture Room").assertIsDisplayed()
@@ -484,6 +489,181 @@ class UnifiedAgentSidebarTest {
         val directToPinnedGap = (pinnedBounds.top - directBounds.bottom).value
         assertTrue(headerToDirectGap >= 4.5f, "expected >= 5dp gap below agent header, got $headerToDirectGap")
         assertTrue(directToPinnedGap >= 1.5f, "expected >= 2dp gap between child rows, got $directToPinnedGap")
+    }
+
+    @Test
+    fun agentExpandAndCollapseRevealsInSyncWithSiblingRows() = runDesktopComposeUiTest(width = 304, height = 720) {
+        val coord = Bot(
+            name = "default",
+            isDefault = true,
+            displayName = "Hermes",
+            canonicalSession = BotSession(id = "canon-def", preview = "Ready"),
+        )
+        val coder = Bot(
+            name = "coder",
+            displayName = "Coder",
+            canonicalSession = BotSession(id = "canon-coder", preview = "Idle"),
+        )
+        val defaultSessions = (1..4).map { idx ->
+            SessionSummary(id = "d-rec-$idx", title = "Default chat $idx", lastActive = 90.0 - idx)
+        }
+        val coderSessions = (1..3).map { idx ->
+            SessionSummary(id = "c-rec-$idx", title = "Coder chat $idx", lastActive = 80.0 - idx)
+        }
+
+        setContent {
+            var expandedAgents by remember { mutableStateOf<Set<String>>(emptySet()) }
+            HermesTheme(ColorScheme.Dark) {
+                CompositionLocalProvider(LocalDesktopLayout provides true) {
+                    ProvideAppWords {
+                        UnifiedAgentSidebar(
+                            botsState = BotsUiState(bots = listOf(coord, coder), loading = false),
+                            avatars = emptyMap(),
+                            coordinatorProfile = "default",
+                            launchProfile = "default",
+                            expandedAgents = expandedAgents,
+                            multiExpand = false,
+                            boundAgentName = "default",
+                            boundUiState = SessionsUiState(sessions = defaultSessions, loading = false),
+                            boundThreads = emptyList(),
+                            boundStatuses = emptyMap(),
+                            agentBranches = mapOf(
+                                "default" to AgentBranchState(sessions = defaultSessions),
+                                "coder" to AgentBranchState(sessions = coderSessions),
+                            ),
+                            liveWaiting = emptyMap(),
+                            liveRunning = emptyMap(),
+                            drafts = emptySet(),
+                            dispatchSessions = emptyMap(),
+                            dispatchRooms = emptyMap(),
+                            calendarAgent = null,
+                            attentionFilter = AttentionFilter.All,
+                            selectedId = null,
+                            selectedRunning = false,
+                            nowSeconds = 100.0,
+                            showActiveOverview = false,
+                            reorderingThreads = false,
+                            troubles = emptyMap(),
+                            failingRoutines = emptyMap(),
+                            needsYou = emptyList(),
+                            rooms = emptyList(),
+                            roomsAvailable = false,
+                            unreadRooms = emptySet(),
+                            roomsNotice = null,
+                            screenStates = emptyMap(),
+                            showScreenAction = false,
+                            botActions = PreviewBotActions,
+                            pageCallbacks = AgentPageCallbacks({}, {}, {}, {}, {}),
+                            onToggleAgent = { bot ->
+                                expandedAgents = if (bot.name in expandedAgents) {
+                                    expandedAgents - bot.name
+                                } else {
+                                    setOf(bot.name)
+                                }
+                            },
+                            onNewChatInAgent = {},
+                            onOpenSession = { _, _ -> },
+                            onSessionActions = { _, _ -> },
+                            sessionMenu = null,
+                            swipeRight = { null },
+                            swipeLeft = { null },
+                            onOpenThread = { _, _ -> },
+                            onThreadActions = { _, _ -> },
+                            onReorderedThreads = {},
+                            onSelectAttentionFilter = {},
+                            onLoadMore = {},
+                            onRefreshBound = {},
+                            onOpenActiveDispatch = {},
+                            onOpenActiveBranchSession = { _, _ -> },
+                            onOpenRoom = {},
+                            onOpenDesktopRoom = {},
+                            onNewRoom = {},
+                            onRenameRoom = { _, _ -> },
+                            onDeleteRoom = {},
+                            onDismissRoomsNotice = {},
+                            onRetryBots = {},
+                            onDismissBotsNotice = {},
+                            top = {},
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        // Initially collapsed: body takes 0dp and direct chat does not exist.
+        val collapsedDefaultBody = onNodeWithTag("agent_body_default").getUnclippedBoundsInRoot()
+        assertTrue((collapsedDefaultBody.bottom - collapsedDefaultBody.top).value <= 0.5f)
+        onNodeWithTag("agent_direct_default").assertDoesNotExist()
+
+        // Expand default agent and inspect frames during the reveal animation.
+        mainClock.autoAdvance = false
+        onNodeWithTag("agent_row_default").performClick()
+        mainClock.advanceTimeByFrame()
+
+        val startBody = onNodeWithTag("agent_body_default").getUnclippedBoundsInRoot()
+        val startCoderRow = onNodeWithTag("agent_row_coder").getUnclippedBoundsInRoot()
+        val startHeight = (startBody.bottom - startBody.top).value
+        val startGap = (startCoderRow.top - startBody.bottom).value
+        assertTrue(startGap in 2.0f..4.0f, "sibling row overlapped expanding body at start: gap=$startGap")
+
+        mainClock.advanceTimeBy(100L)
+        val midBody = onNodeWithTag("agent_body_default").getUnclippedBoundsInRoot()
+        val midCoderRow = onNodeWithTag("agent_row_coder").getUnclippedBoundsInRoot()
+        val midHeight = (midBody.bottom - midBody.top).value
+        val midGap = (midCoderRow.top - midBody.bottom).value
+        assertTrue(midGap in 2.0f..4.0f, "sibling row lagged/overlapped mid-expand: gap=$midGap")
+
+        mainClock.advanceTimeBy(400L)
+        val fullBody = onNodeWithTag("agent_body_default").getUnclippedBoundsInRoot()
+        val settledCoderRow = onNodeWithTag("agent_row_coder").getUnclippedBoundsInRoot()
+        val fullHeight = (fullBody.bottom - fullBody.top).value
+        val settledGap = (settledCoderRow.top - fullBody.bottom).value
+        assertTrue(fullHeight > 100f, "expected expanded body > 100dp, got $fullHeight")
+        assertTrue(startHeight < fullHeight * 0.25f, "body popped in before slide: start=$startHeight full=$fullHeight")
+        assertTrue(midHeight > startHeight && midHeight < fullHeight - 5f, "expected intermediate height mid-expand: start=$startHeight mid=$midHeight full=$fullHeight")
+        assertTrue(settledGap in 2.0f..4.0f, "unexpected settled gap below expanded body: gap=$settledGap")
+        onNodeWithTag("agent_direct_default").assertIsDisplayed()
+        onNodeWithText("Default chat 1").assertIsDisplayed()
+
+        // Switch expanded agent in single-expand mode: default shrinks while coder expands without overlap.
+        onNodeWithTag("agent_row_coder").performClick()
+        mainClock.advanceTimeByFrame()
+        mainClock.advanceTimeBy(100L)
+        val switchDefaultBody = onNodeWithTag("agent_body_default").getUnclippedBoundsInRoot()
+        val switchCoderRow = onNodeWithTag("agent_row_coder").getUnclippedBoundsInRoot()
+        val switchCoderBody = onNodeWithTag("agent_body_coder").getUnclippedBoundsInRoot()
+        val switchDefaultHeight = (switchDefaultBody.bottom - switchDefaultBody.top).value
+        val switchCoderHeight = (switchCoderBody.bottom - switchCoderBody.top).value
+        val switchGap = (switchCoderRow.top - switchDefaultBody.bottom).value
+        assertTrue(switchDefaultHeight > 5f && switchDefaultHeight < fullHeight - 5f, "default did not smoothly shrink on switch: $switchDefaultHeight / $fullHeight")
+        assertTrue(switchCoderHeight > 5f, "coder did not start expanding on switch: $switchCoderHeight")
+        assertTrue(switchGap in 2.0f..4.0f, "coder row overlapped shrinking default body: gap=$switchGap")
+
+        mainClock.advanceTimeBy(400L)
+        val collapsedAfterSwitch = onNodeWithTag("agent_body_default").getUnclippedBoundsInRoot()
+        val coderFullBody = onNodeWithTag("agent_body_coder").getUnclippedBoundsInRoot()
+        val coderFullHeight = (coderFullBody.bottom - coderFullBody.top).value
+        assertTrue((collapsedAfterSwitch.bottom - collapsedAfterSwitch.top).value <= 0.5f)
+        onNodeWithTag("agent_direct_default").assertDoesNotExist()
+        onNodeWithTag("agent_direct_coder").assertIsDisplayed()
+        onNodeWithText("Coder chat 1").assertIsDisplayed()
+
+        // Collapse coder: smoothly shrinks instead of vanishing immediately.
+        onNodeWithTag("agent_row_coder").performClick()
+        mainClock.advanceTimeByFrame()
+        mainClock.advanceTimeBy(100L)
+        val collapsingCoderBody = onNodeWithTag("agent_body_coder").getUnclippedBoundsInRoot()
+        val collapsingCoderHeight = (collapsingCoderBody.bottom - collapsingCoderBody.top).value
+        assertTrue(
+            collapsingCoderHeight > 5f && collapsingCoderHeight < coderFullHeight - 5f,
+            "coder did not smoothly shrink on collapse: $collapsingCoderHeight / $coderFullHeight",
+        )
+
+        mainClock.advanceTimeBy(400L)
+        val collapsedCoderBody = onNodeWithTag("agent_body_coder").getUnclippedBoundsInRoot()
+        assertTrue((collapsedCoderBody.bottom - collapsedCoderBody.top).value <= 0.5f)
+        onNodeWithTag("agent_direct_coder").assertDoesNotExist()
     }
 
     @Test
