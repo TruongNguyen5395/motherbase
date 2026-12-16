@@ -169,6 +169,10 @@ class SessionsViewModelTest {
         assertEquals(1000.0, seen.lastLook(gateway.gatewayUrl, "b"))
         seen.setCaughtUp(CaughtUp(gateway.gatewayUrl, "other", "b"))
         assertEquals(1000.0, seen.lastLook(gateway.gatewayUrl, "b"))
+        // Default bot chat opened with explicit "default" profile also clears the launch-profile (null) bucket.
+        seen.setCaughtUp(CaughtUp(gateway.gatewayUrl, "default", "b"))
+        assertEquals(1400.0, seen.lastLook(gateway.gatewayUrl, "b"))
+        assertFalse(assertNotNull(vm.seen.value).isUnread(vm.state.value.sessions.first { it.id == "b" }))
     }
 
     @Test

@@ -709,9 +709,7 @@ internal fun buildActiveAttentionItems(
         val canonicalIds = listOfNotNull(bot.canonicalSession?.openId, bot.canonicalSession?.id)
         if (canonicalIds.isEmpty()) continue
         if (canonicalIds.any { it in seenSessions } || canonicalIds.any(::isViewedSession)) continue
-        val isDirectUnread = bot.name in unreadBots ||
-            (boundAgentName != null && bot.name == boundAgentName && canonicalIds.any { boundStatuses[it]?.unread == true })
-        if (!isDirectUnread) continue
+        if (bot.name !in unreadBots) continue
         seenSessions.addAll(canonicalIds)
         seenBots += bot.name
         unreadItems += ActiveAttentionItem.BotWorking(

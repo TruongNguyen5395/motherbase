@@ -2684,14 +2684,15 @@ private fun Messages(
     }
     val readLatest by rememberUpdatedState(onReadLatest)
     val messageCount by rememberUpdatedState(messages.size)
-    // Asked again whenever the messages change, not just the tail: a page loaded above, or a row redrawn, can turn
-    // down an ask made while the rendered list and the chat's differed for a frame.
+    // Mark the chat read as soon as its transcript is positioned and visible on screen (still keeping
+    // the "New messages" divider in place so reading starts where it was left, without forcing a scroll
+    // past the bottom fold of long replies just to clear the sidebar unread dot).
     LaunchedEffect(listState, positioned, onReadLatest != null, messages) {
         if (!positioned || onReadLatest == null) return@LaunchedEffect
         snapshotFlow {
             listState.layoutInfo.visibleItemsInfo.isNotEmpty() &&
-                listState.layoutInfo.totalItemsCount == messageCount && !listState.canScrollForward
-        }.collect { atEnd -> if (atEnd) readLatest?.invoke() }
+                listState.layoutInfo.totalItemsCount == messageCount
+        }.collect { shownMessages -> if (shownMessages) readLatest?.invoke() }
     }
     val unservable = remember(messages) { unservableEchoes(messages) }
     val unreadLine = remember(messages, unreadFrom, readUpTo) { unreadLineKey(messages, unreadFrom, readUpTo) }

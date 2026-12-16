@@ -324,8 +324,10 @@ class ChatViewModel(
             } else null
             val shared = answer?.value?.lastReadAt?.takeIf { it.isFinite() && it >= 0 }
             if (target != owner) return@launch
-            // Only a clear answer without one (an older gateway, an untracked chat) is left alone; an unknown one is sent.
-            readTracked = answer == null || shared != null
+            // Authority-backed gateways (Hermes 1.0+) support PATCH unread=false even when a newly created
+            // session starts with last_read_at=null; only legacy gateways without read tracking are left alone.
+            val authority = (connectionState.value as? ConnectionState.Connected)?.client?.sessionAuthority == true
+            readTracked = answer == null || shared != null || authority
             readResolved = true
             _readPosition.value = ChatReadPosition(owner, shared?.takeIf { it > 0 } ?: fallback)
         }

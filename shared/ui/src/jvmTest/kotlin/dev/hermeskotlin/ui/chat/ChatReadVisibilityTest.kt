@@ -31,13 +31,13 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class ChatReadVisibilityTest {
     @Test
-    fun openingAtUnreadDoesNotReadTheUnseenTail() = runComposeUiTest {
+    fun openingAtUnreadJumpsToDividerAndMarksReadWithoutScrollingToBottom() = runComposeUiTest {
         var reads = 0
         setContent { Conversation(150.0) { reads++ } }
         waitForIdle()
         onNodeWithText("New messages").assertIsDisplayed()
         onNodeWithText("Reply 16").assertIsDisplayed()
-        runOnIdle { assertEquals(0, reads) }
+        runOnIdle { assertTrue(reads > 0) }
         onNode(hasScrollToIndexAction()).performScrollToIndex(39)
         waitForIdle()
         onNodeWithText("Reply 40").assertIsDisplayed()
@@ -45,12 +45,12 @@ class ChatReadVisibilityTest {
     }
 
     @Test
-    fun loadingAnOlderPageStillAllowsReadingThroughToTheBottom() = runComposeUiTest {
+    fun loadingAnOlderPageStillMarksReadAndAllowsScrollingToBottom() = runComposeUiTest {
         var first by mutableStateOf(21)
         var reads = 0
         setContent { Conversation(250.0, first = first) { reads++ } }
         waitForIdle()
-        runOnIdle { assertEquals(0, reads); first = 1 }
+        runOnIdle { assertTrue(reads > 0); first = 1 }
         waitForIdle()
         onNode(hasScrollToIndexAction()).performScrollToIndex(39)
         waitForIdle()

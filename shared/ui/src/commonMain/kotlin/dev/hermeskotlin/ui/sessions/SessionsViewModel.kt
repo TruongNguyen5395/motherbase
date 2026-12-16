@@ -504,10 +504,15 @@ class SessionsViewModel(
     private fun markCaughtUpSeen() {
         viewModelScope.launch {
             val listed = _state.map { it.sessions + it.projectSessions.orEmpty() }.distinctUntilChanged()
-            combine(bound, seenStore.caughtUp, listed) { scope, caught, rows ->
+            combine(bound, seenStore.caughtUp, listed, _roster) { scope, caught, rows, roster ->
                 val (url, profile) = scope ?: return@combine null
-                if (caught == null || caught.gateway != url || caught.profile != profile) return@combine null
-                rows.firstOrNull { it.id == caught.sessionId }?.let { Triple(url, profile, it) }
+                if (caught == null || caught.gateway != url) return@combine null
+                val launch = roster?.launch ?: "default"
+                val sameProfile = caught.profile == profile ||
+                    (profile == null && caught.profile == launch) ||
+                    (caught.profile == null && profile == launch)
+                if (!sameProfile) return@combine null
+                rows.firstOrNull { it.isChat(caught.sessionId) }?.let { Triple(url, profile, it) }
             }.distinctUntilChanged().collect { found ->
                 val (url, profile, row) = found ?: return@collect
                 seenStore.markSeen(url, row, profile)
