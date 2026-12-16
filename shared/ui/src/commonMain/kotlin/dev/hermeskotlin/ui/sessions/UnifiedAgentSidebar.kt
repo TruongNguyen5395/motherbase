@@ -171,6 +171,10 @@ internal sealed interface ActiveAttentionItem {
     val key: String
     val isRunningItem: Boolean get() = false
     val isCompletedItem: Boolean get() = false
+    /** Whether the user can hide this row from Active & needs you via the `×` button (without marking it read). */
+    val isDismissible: Boolean get() = isCompletedItem
+    /** Latest activity timestamp (epoch seconds) represented by this row, used to resurface hidden items on new replies. */
+    val activityAt: Double? get() = null
     /** All session ids (including compressed lineage) represented by this item, if any. */
     val representedSessionIds: Set<String> get() = emptySet()
     /** Bot profile name when this item represents a bot-level slot (BotWorking / BotNeedsYou). */
@@ -196,7 +200,9 @@ internal sealed interface ActiveAttentionItem {
         val waiting: Waiting?,
         val running: Boolean,
         val completed: Boolean = false,
+        val unreadReply: Boolean = false,
         val lineageIds: Set<String> = emptySet(),
+        override val activityAt: Double? = null,
     ) : ActiveAttentionItem {
         override val key: String get() = "dispatch:${entry.sessionId}"
         override val isRunningItem: Boolean get() = running && waiting == null && !completed
@@ -213,6 +219,8 @@ internal sealed interface ActiveAttentionItem {
         val sessionId: String?,
         val completed: Boolean = false,
         val isCanonical: Boolean = true,
+        val unreadReply: Boolean = false,
+        override val activityAt: Double? = null,
     ) : ActiveAttentionItem {
         override val key: String get() = "working:${bot.name}"
         override val isRunningItem: Boolean get() = !completed
@@ -240,10 +248,12 @@ internal sealed interface ActiveAttentionItem {
         val waiting: Waiting?,
         val running: Boolean,
         val completed: Boolean = false,
+        val unreadReply: Boolean = false,
     ) : ActiveAttentionItem {
         override val key: String get() = "branch:$agentName:${session.id}"
         override val isRunningItem: Boolean get() = running && waiting == null && !completed
         override val isCompletedItem: Boolean get() = completed
+        override val activityAt: Double? get() = session.activityAt
         override val representedSessionIds: Set<String>
             get() = buildSet {
                 add(session.id)
@@ -262,14 +272,17 @@ internal sealed interface ActiveAttentionItem {
         val dispatchEntry: DispatchRoomEntry?,
     ) : ActiveAttentionItem {
         override val key: String get() = "room:${room.roomId}"
+        override val isDismissible: Boolean get() = true
+        override val activityAt: Double? get() = room.updatedAt ?: room.latestSeq?.toDouble()
     }
 }
 
 /**
- * Retains recently finished background runs in the Active & Needs You strip briefly so the user notices
- * completions without cluttering the sidebar: capped at [maxRetained], auto-expired after [doneTtlMillis],
- * immediately cleared when the user opens the session or taps dismiss, and never emitted for the session
- * currently in view.
+ * Retains finished background runs and tracks hide-only dismissals in the Active & Needs You strip:
+ * - Finished items stay visible until the user opens the session or taps `×` to hide them (no timer expiry by default).
+ * - Tapping `×` only hides the item at its current [ActiveAttentionItem.activityAt] without marking the chat read;
+ *   any newer reply or newly started turn automatically resurfaces it.
+ * - Never emits a completed row for the session currently in view.
  */
 internal class ActiveAttentionRetainer(
     private val maxRetained: Int = DEFAULT_MAX_RETAINED,
@@ -281,17 +294,75 @@ internal class ActiveAttentionRetainer(
         val completedAtMillis: Long,
     )
 
+    private data class HiddenMarker(
+        val activityAt: Double?,
+    )
+
     private val trackedRunning = LinkedHashMap<String, ActiveAttentionItem>()
     private val retained = LinkedHashMap<String, RetainedEntry>()
+    private val lastDismissible = HashMap<String, ActiveAttentionItem>()
+    private val hiddenByKey = HashMap<String, HiddenMarker>()
+    private val hiddenBySession = HashMap<String, HiddenMarker>()
 
     fun clear() {
         trackedRunning.clear()
         retained.clear()
+        lastDismissible.clear()
+        hiddenByKey.clear()
+        hiddenBySession.clear()
     }
 
+    /** Hides [item] from Active & needs you without marking the underlying session read. */
+    fun dismiss(item: ActiveAttentionItem) {
+        retained.remove(item.key)
+        trackedRunning.remove(item.key)
+        lastDismissible.remove(item.key)
+        markHidden(item.key, item.representedSessionIds, item.activityAt)
+    }
+
+    /** Hides the item with [key] from Active & needs you without marking the underlying session read. */
     fun dismiss(key: String) {
-        retained.remove(key)
-        trackedRunning.remove(key)
+        val existing = retained.remove(key)?.item
+            ?: lastDismissible.remove(key)
+            ?: trackedRunning.remove(key)
+        markHidden(key, existing?.representedSessionIds.orEmpty(), existing?.activityAt)
+    }
+
+    private fun markHidden(key: String, sessionIds: Set<String>, activityAt: Double?) {
+        val marker = HiddenMarker(activityAt)
+        hiddenByKey[key] = marker
+        for (sid in sessionIds) {
+            hiddenBySession[sid] = marker
+        }
+    }
+
+    private fun clearHidden(key: String, sessionIds: Set<String>) {
+        hiddenByKey.remove(key)
+        for (sid in sessionIds) {
+            hiddenBySession.remove(sid)
+        }
+    }
+
+    private fun isNewerActivity(current: Double?, baseline: Double?): Boolean {
+        if (current == null || !current.isFinite()) return false
+        if (baseline == null || !baseline.isFinite()) return true
+        return current > baseline + ACTIVITY_EPSILON_SECONDS
+    }
+
+    private fun isHidden(item: ActiveAttentionItem): Boolean {
+        if (!item.isDismissible) return false
+        val markers = buildList {
+            hiddenByKey[item.key]?.let(::add)
+            for (sid in item.representedSessionIds) {
+                hiddenBySession[sid]?.let(::add)
+            }
+        }
+        if (markers.isEmpty()) return false
+        val anyStillCovers = markers.any { !isNewerActivity(item.activityAt, it.activityAt) }
+        if (anyStillCovers) return true
+        // Newer activity arrived after the user hid/opened this row: unhide it.
+        clearHidden(item.key, item.representedSessionIds)
+        return false
     }
 
     fun reconcile(
@@ -302,19 +373,62 @@ internal class ActiveAttentionRetainer(
         connected: Boolean = true,
     ): List<ActiveAttentionItem> {
         val nowMillis = clockMillis()
+
+        // Any live running/waiting activity clears prior hide markers for that key/session.
+        for (item in liveItems) {
+            if (!item.isDismissible) {
+                clearHidden(item.key, item.representedSessionIds)
+            }
+        }
+        for ((sid, isRunning) in liveRunning) {
+            if (isRunning) hiddenBySession.remove(sid)
+        }
+        for (sid in liveWaiting.keys) {
+            hiddenBySession.remove(sid)
+        }
+
+        // If the user just opened a session that was previously surfaced as unread/completed,
+        // suppress stale cached unread rows at the same activityAt even if they quickly switch away.
+        if (viewedSessionId != null) {
+            val openedFromPrev = lastDismissible.values.filter { it.matchesViewedSession(viewedSessionId) }
+            for (prev in openedFromPrev) {
+                markHidden(prev.key, prev.representedSessionIds, prev.activityAt)
+                lastDismissible.remove(prev.key)
+            }
+        }
+
         val activeKeys = HashSet<String>(liveItems.size)
         val activeSessionIds = HashSet<String>()
         val activeBotNames = HashSet<String>()
+        val visibleUrgentAndRunning = ArrayList<ActiveAttentionItem>()
+        val visibleDismissible = ArrayList<ActiveAttentionItem>()
+
         for (item in liveItems) {
             activeKeys += item.key
             activeSessionIds += item.representedSessionIds
             item.representedBotName?.let { activeBotNames += it }
+            if (item.isDismissible) {
+                if (item.matchesViewedSession(viewedSessionId)) {
+                    markHidden(item.key, item.representedSessionIds, item.activityAt)
+                    continue
+                }
+                if (isHidden(item)) continue
+                visibleDismissible += item
+                lastDismissible[item.key] = item
+            } else {
+                visibleUrgentAndRunning += item
+            }
         }
 
-        // Drop retained "Done" entries that expired, were just opened, or resumed live work.
+        // Drop retained "Done" entries that expired (if TTL enabled), were just opened, hidden, or superseded by live items.
         retained.entries.removeAll { (key, entry) ->
+            val openedNow = entry.item.matchesViewedSession(viewedSessionId)
+            if (openedNow) {
+                markHidden(entry.item.key, entry.item.representedSessionIds, entry.item.activityAt)
+            }
             (doneTtlMillis > 0L && nowMillis - entry.completedAtMillis >= doneTtlMillis) ||
-                entry.item.matchesViewedSession(viewedSessionId) ||
+                openedNow ||
+                isHidden(entry.item) ||
                 key in activeKeys ||
                 entry.item.representedSessionIds.any { it in activeSessionIds || liveRunning[it] == true || liveWaiting[it] != null } ||
                 (entry.item.representedBotName != null && entry.item.representedBotName in activeBotNames)
@@ -368,6 +482,7 @@ internal class ActiveAttentionRetainer(
                 item = done,
                 completedAtMillis = nowMillis,
             )
+            lastDismissible[key] = done
         }
 
         while (retained.size > maxRetained) {
@@ -375,21 +490,26 @@ internal class ActiveAttentionRetainer(
             retained.remove(oldest)
         }
 
-        if (keptRunning.isEmpty() && retained.isEmpty()) return liveItems
-        return liveItems + keptRunning + retained.values.map { it.item }
+        val retainedItems = retained.values.map { it.item }
+        if (keptRunning.isEmpty() && retainedItems.isEmpty() && visibleUrgentAndRunning.size + visibleDismissible.size == liveItems.size) {
+            return visibleUrgentAndRunning + visibleDismissible
+        }
+        return visibleUrgentAndRunning + keptRunning + visibleDismissible + retainedItems
     }
 
     companion object {
-        const val DEFAULT_MAX_RETAINED = 3
-        const val DEFAULT_DONE_TTL_MILLIS = 5 * 60 * 1000L
+        const val DEFAULT_MAX_RETAINED = 50
+        const val DEFAULT_DONE_TTL_MILLIS = 0L
+        private const val ACTIVITY_EPSILON_SECONDS = 1.0
     }
 }
 
 /**
  * Builds the deduplicated cross-agent overview list ordered by urgency:
- * waiting items (approvals/questions/troubles) -> live background running items -> unread dispatch rooms.
- * Excludes the currently viewed session from running rows, ignores stale past-routine failures, and
- * trusts live gateway execution state instead of timestamp heuristics.
+ * waiting items (approvals/questions/troubles) -> live background running items -> unread finished sessions
+ * (Dispatch tasks, Direct bot chats including Proactive Pulse, regular/thread chats) -> unread dispatch rooms.
+ * Excludes the currently viewed session from running/unread rows, ignores stale past-routine failures, and
+ * trusts live gateway execution state plus real unread state instead of timestamp heuristics.
  */
 internal fun buildActiveAttentionItems(
     bots: List<Bot>,
@@ -405,30 +525,61 @@ internal fun buildActiveAttentionItems(
     nowSeconds: Double,
     launchProfile: String?,
     viewedSessionId: String? = null,
+    unreadBots: Set<String> = emptySet(),
+    boundAgentName: String? = null,
+    boundSessions: List<SessionSummary> = emptyList(),
+    boundStatuses: Map<String, RowStatus> = emptyMap(),
 ): List<ActiveAttentionItem> {
     val botByName = bots.associateBy { it.name }
     val seenSessions = HashSet<String>()
     val seenBots = HashSet<String>()
     val waitingItems = ArrayList<ActiveAttentionItem>()
     val runningItems = ArrayList<ActiveAttentionItem>()
+    val unreadItems = ArrayList<ActiveAttentionItem>()
     val unreadRoomItems = ArrayList<ActiveAttentionItem>()
 
+    val effectiveBranches = LinkedHashMap<String, List<SessionSummary>>()
+    for ((agentName, branch) in agentBranches) {
+        effectiveBranches[agentName] = branch.sessions
+    }
+    if (boundAgentName != null && boundSessions.isNotEmpty()) {
+        effectiveBranches[boundAgentName] = boundSessions
+    }
+
     val lineageBySession = HashMap<String, Set<String>>()
-    for ((_, branch) in agentBranches) {
-        for (session in branch.sessions) {
+    val sessionById = HashMap<String, SessionSummary>()
+    for ((_, sessions) in effectiveBranches) {
+        for (session in sessions) {
+            sessionById[session.id] = session
             val ids = session.lineageIds
             if (!ids.isNullOrEmpty()) {
                 val all = HashSet<String>(ids.size + 1).apply { add(session.id); addAll(ids) }
-                for (id in all) lineageBySession[id] = all
+                for (id in all) {
+                    lineageBySession[id] = all
+                    if (id !in sessionById) sessionById[id] = session
+                }
             }
         }
     }
+    val allCanonicalIds = HashSet<String>()
+    for (bot in bots) {
+        bot.canonicalSession?.id?.let { allCanonicalIds += it }
+        bot.canonicalSession?.openId?.let { allCanonicalIds += it }
+    }
+
     fun isSessionRunning(id: String): Boolean =
         liveRunning[id] == true || lineageBySession[id]?.any { liveRunning[it] == true } == true
     fun sessionWaiting(id: String): Waiting? =
         liveWaiting[id] ?: lineageBySession[id]?.firstNotNullOfOrNull { liveWaiting[it] }
     fun isViewedSession(id: String): Boolean =
         viewedSessionId != null && (id == viewedSessionId || lineageBySession[id]?.contains(viewedSessionId) == true)
+    fun isSessionUnread(agentName: String, session: SessionSummary): Boolean {
+        if (session.archived || session.isCronOutput || session.isUnifiedCronSession) return false
+        if (boundAgentName != null && agentName == boundAgentName) {
+            return boundStatuses[session.id]?.unread == true
+        }
+        return session.unread
+    }
 
     // 1. Waiting Dispatch tasks across all profiles
     for (entry in dispatchSessions.values) {
@@ -441,6 +592,7 @@ internal fun buildActiveAttentionItems(
             waiting = w,
             running = isSessionRunning(entry.sessionId),
             lineageIds = lineage,
+            activityAt = sessionById[entry.sessionId]?.activityAt,
         )
         seenSessions += entry.sessionId
         seenSessions.addAll(lineage)
@@ -476,6 +628,7 @@ internal fun buildActiveAttentionItems(
             waiting = null,
             running = true,
             lineageIds = lineage,
+            activityAt = sessionById[entry.sessionId]?.activityAt,
         )
     }
 
@@ -489,7 +642,12 @@ internal fun buildActiveAttentionItems(
         if (canonicalRunningId != null) {
             seenSessions.addAll(canonicalIds)
             if (canonicalIds.none(::isViewedSession)) {
-                runningItems += ActiveAttentionItem.BotWorking(bot, sessionId = canonicalRunningId, isCanonical = true)
+                runningItems += ActiveAttentionItem.BotWorking(
+                    bot = bot,
+                    sessionId = canonicalRunningId,
+                    isCanonical = true,
+                    activityAt = bot.canonicalSession?.activityAt,
+                )
                 seenBots += bot.name
                 continue
             }
@@ -497,15 +655,20 @@ internal fun buildActiveAttentionItems(
         if (workerRunningId != null) {
             seenSessions.addAll(workerIds)
             if (workerIds.none(::isViewedSession)) {
-                runningItems += ActiveAttentionItem.BotWorking(bot, sessionId = workerRunningId, isCanonical = false)
+                runningItems += ActiveAttentionItem.BotWorking(
+                    bot = bot,
+                    sessionId = workerRunningId,
+                    isCanonical = false,
+                    activityAt = bot.workerSession?.activityAt,
+                )
                 seenBots += bot.name
             }
         }
     }
 
     // 6. Any other running or waiting session in cached agent branches
-    for ((agentName, branch) in agentBranches) {
-        for (session in branch.sessions) {
+    for ((agentName, sessions) in effectiveBranches) {
+        for (session in sessions) {
             if (session.id in seenSessions || session.lineageIds?.any { it in seenSessions } == true) continue
             val w = liveWaiting[session.id] ?: session.lineageIds?.firstNotNullOfOrNull { liveWaiting[it] }
             val r = liveRunning[session.id] == true || session.lineageIds?.any { liveRunning[it] == true } == true
@@ -518,14 +681,79 @@ internal fun buildActiveAttentionItems(
         }
     }
 
-    // 7. Unread hosted rooms linked to active Dispatch tasks
+    // 7. Unread finished Dispatch sessions across all profiles
+    for (entry in dispatchSessions.values) {
+        val lineage = lineageBySession[entry.sessionId].orEmpty()
+        if (entry.sessionId in seenSessions || lineage.any { it in seenSessions }) continue
+        if (isViewedSession(entry.sessionId)) continue
+        val session = sessionById[entry.sessionId] ?: lineage.firstNotNullOfOrNull { sessionById[it] } ?: continue
+        val ownerName = entry.profile ?: launchProfile ?: Bot.DEFAULT
+        if (!isSessionUnread(ownerName, session)) continue
+        seenSessions += entry.sessionId
+        seenSessions.addAll(lineage)
+        unreadItems += ActiveAttentionItem.Dispatch(
+            entry = entry,
+            bot = botByName[ownerName],
+            waiting = null,
+            running = false,
+            completed = true,
+            unreadReply = true,
+            lineageIds = lineage,
+            activityAt = session.activityAt,
+        )
+    }
+
+    // 8. Unread Direct bot chats (e.g. Proactive Pulse or background replies delivered to canonical Bot Chat)
+    for (bot in bots) {
+        if (bot.name in seenBots) continue
+        val canonicalIds = listOfNotNull(bot.canonicalSession?.openId, bot.canonicalSession?.id)
+        if (canonicalIds.isEmpty()) continue
+        if (canonicalIds.any { it in seenSessions } || canonicalIds.any(::isViewedSession)) continue
+        val isDirectUnread = bot.name in unreadBots ||
+            (boundAgentName != null && bot.name == boundAgentName && canonicalIds.any { boundStatuses[it]?.unread == true })
+        if (!isDirectUnread) continue
+        seenSessions.addAll(canonicalIds)
+        seenBots += bot.name
+        unreadItems += ActiveAttentionItem.BotWorking(
+            bot = bot,
+            sessionId = bot.canonicalSession?.openId ?: bot.canonicalSession?.id,
+            completed = true,
+            isCanonical = true,
+            unreadReply = true,
+            activityAt = bot.canonicalSession?.activityAt,
+        )
+    }
+
+    // 9. Any other unread finished sessions across loaded agent branches
+    for ((agentName, sessions) in effectiveBranches) {
+        for (session in sessions) {
+            if (session.id in seenSessions || session.lineageIds?.any { it in seenSessions } == true) continue
+            if (session.id in allCanonicalIds || session.lineageIds?.any { it in allCanonicalIds } == true) continue
+            if (isViewedSession(session.id)) continue
+            if (!isSessionUnread(agentName, session)) continue
+            seenSessions += session.id
+            session.lineageIds?.let { seenSessions.addAll(it) }
+            unreadItems += ActiveAttentionItem.BranchSession(
+                agentName = agentName,
+                bot = botByName[agentName],
+                session = session,
+                waiting = null,
+                running = false,
+                completed = true,
+                unreadReply = true,
+            )
+        }
+    }
+
+    // 10. Unread hosted rooms linked to active Dispatch tasks
     for (room in rooms) {
         if (room.roomId in unreadRooms && room.roomId in dispatchRooms) {
             unreadRoomItems += ActiveAttentionItem.RoomAttention(room, dispatchRooms[room.roomId])
         }
     }
 
-    return waitingItems + runningItems + unreadRoomItems
+    val sortedUnread = unreadItems.sortedByDescending { it.activityAt ?: Double.NEGATIVE_INFINITY }
+    return waitingItems + runningItems + sortedUnread + unreadRoomItems
 }
 
 /** Sliced sections rendered inside one expanded agent. */
@@ -704,6 +932,7 @@ internal fun UnifiedAgentSidebar(
     val rawActiveItems = remember(
         showActiveOverview,
         botsState.all,
+        botsState.unread,
         needsYou,
         dispatchSessions,
         dispatchRooms,
@@ -713,6 +942,9 @@ internal fun UnifiedAgentSidebar(
         liveWaiting,
         effectiveLiveRunning,
         agentBranches,
+        boundAgentName,
+        boundUiState.sessions,
+        boundStatuses,
         nowSeconds,
         launchProfile,
         selectedId,
@@ -732,6 +964,10 @@ internal fun UnifiedAgentSidebar(
             nowSeconds = nowSeconds,
             launchProfile = launchProfile,
             viewedSessionId = selectedId,
+            unreadBots = botsState.unread,
+            boundAgentName = boundAgentName,
+            boundSessions = boundUiState.sessions,
+            boundStatuses = boundStatuses,
         )
     }
     val fallbackRetainer = remember { ActiveAttentionRetainer() }
@@ -1157,9 +1393,9 @@ internal fun UnifiedAgentSidebar(
                         placementSpec = listPlacementSpec,
                         fadeOutSpec = tween(180),
                     ),
-                    onDismiss = if (item.isCompletedItem) {
+                    onDismiss = if (item.isDismissible) {
                         {
-                            effectiveRetainer.dismiss(item.key)
+                            effectiveRetainer.dismiss(item)
                             activeDismissRevision++
                         }
                     } else {
@@ -1706,6 +1942,7 @@ private fun ActiveAttentionRow(
 ) {
     val shape = RoundedCornerShape(Theme[radii][radiusMedium])
     val isCompleted = item.isCompletedItem
+    val canDismiss = item.isDismissible && onDismiss != null
     val isAttention = when (item) {
         is ActiveAttentionItem.BotNeedsYou -> true
         is ActiveAttentionItem.Dispatch -> item.waiting != null
@@ -1741,6 +1978,7 @@ private fun ActiveAttentionRow(
             title = item.entry.taskTitle.ifBlank { item.entry.sessionId }
             subtitle = when {
                 item.waiting != null -> item.waiting.label
+                item.unreadReply -> stringResource(Res.string.sessions_status_new_reply)
                 item.completed -> stringResource(Res.string.tasks_status_done)
                 else -> stringResource(Res.string.sessions_status_running)
             }
@@ -1755,7 +1993,11 @@ private fun ActiveAttentionRow(
                 item.bot.workerSession?.title?.takeIf { it.isNotBlank() }
                     ?: item.bot.label
             }
-            subtitle = if (item.completed) stringResource(Res.string.tasks_status_done) else stringResource(Res.string.bots_working)
+            subtitle = when {
+                item.unreadReply -> stringResource(Res.string.sessions_status_new_reply)
+                item.completed -> stringResource(Res.string.tasks_status_done)
+                else -> stringResource(Res.string.bots_working)
+            }
             ownerBadge = if (title == item.bot.label) null else item.bot.label
         }
         is ActiveAttentionItem.BranchSession -> {
@@ -1763,6 +2005,7 @@ private fun ActiveAttentionRow(
             title = item.session.displayTitle
             subtitle = when {
                 item.waiting != null -> item.waiting.label
+                item.unreadReply -> stringResource(Res.string.sessions_status_new_reply)
                 item.completed -> stringResource(Res.string.tasks_status_done)
                 else -> stringResource(Res.string.sessions_status_running)
             }
@@ -1793,7 +2036,7 @@ private fun ActiveAttentionRow(
             .border(1.dp, rowBorder, shape)
             .handCursor()
             .clickable(onClick = onClick)
-            .padding(start = 10.dp, end = if (isCompleted && onDismiss != null) 4.dp else 10.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 10.dp, end = if (canDismiss) 4.dp else 10.dp, top = 6.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1865,6 +2108,22 @@ private fun ActiveAttentionRow(
                         )
                     }
                 }
+            }
+            item is ActiveAttentionItem.RoomAttention && onDismiss != null -> Box(
+                Modifier
+                    .size(26.dp)
+                    .testTag("active_dismiss_${item.key}")
+                    .clip(RoundedCornerShape(Theme[radii][radiusSmall]))
+                    .handCursor()
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                UnstyledIcon(
+                    Lucide.X,
+                    contentDescription = stringResource(Res.string.chat_close),
+                    tint = Theme[colors][textTertiary],
+                    modifier = Modifier.size(13.dp),
+                )
             }
             !isAttention && item !is ActiveAttentionItem.RoomAttention -> Spinner(
                 Modifier.size(12.dp),

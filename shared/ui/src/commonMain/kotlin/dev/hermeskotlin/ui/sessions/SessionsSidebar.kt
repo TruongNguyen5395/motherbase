@@ -668,9 +668,15 @@ fun SessionsSidebar(
         }
     }
     LaunchedEffect(gateway, browsedProfile) { viewModel.bind(gateway, browsedProfile) }
-    LaunchedEffect(multiExpandAgents, expandedAgents, gateway, isConnected) {
-        if (multiExpandAgents && isConnected && expandedAgents.size > 1) {
-            viewModel.ensureAgentsLoaded(expandedAgents)
+    val visibleBotNames = remember(effectiveBots.bots) { effectiveBots.bots.map { it.name }.toSet() }
+    LaunchedEffect(multiExpandAgents, showActiveOverview, expandedAgents, visibleBotNames, gateway, isConnected) {
+        if (!isConnected) return@LaunchedEffect
+        val targets = buildSet {
+            if (multiExpandAgents && expandedAgents.size > 1) addAll(expandedAgents)
+            if (showActiveOverview) addAll(visibleBotNames)
+        }
+        if (targets.isNotEmpty()) {
+            viewModel.ensureAgentsLoaded(targets)
         }
     }
     var wasVisible by remember { mutableStateOf(visible) }

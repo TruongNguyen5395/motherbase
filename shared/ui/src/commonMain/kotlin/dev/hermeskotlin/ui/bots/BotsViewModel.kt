@@ -187,7 +187,10 @@ class BotsViewModel(
         viewModelScope.launch {
             combine(gateway, seenStore.caughtUp, _state.map { it.all }.distinctUntilChanged()) { url, caught, bots ->
                 if (url == null || caught == null || caught.gateway != url) return@combine null
-                val bot = bots.firstOrNull { it.name == caught.profile && it.canonicalSession?.isChat(caught.sessionId) == true }
+                val bot = bots.firstOrNull {
+                    (it.name == caught.profile || (caught.profile == null && it.isDefault)) &&
+                        it.canonicalSession?.isChat(caught.sessionId) == true
+                }
                 bot?.chatSummary()?.let { Triple(url, bot.name, it) }
             }.distinctUntilChanged().collect { found ->
                 val (url, name, chat) = found ?: return@collect

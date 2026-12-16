@@ -304,6 +304,11 @@ class UnifiedAgentSidebarTest {
         assertTrue(agentsTop < coordTop, "expected AGENTS ($agentsTop) above default agent ($coordTop)")
         assertTrue(coordTop < coderTop, "expected default agent ($coordTop) above coder ($coderTop)")
         onNodeWithText("Working on UI").assertDoesNotExist()
+        // Unread thread surfaces in Active & needs you; tapping × hides it from the top strip without clearing its unread row under Coder.
+        onNodeWithTag("active_item_branch:coder:th-s1").assertIsDisplayed()
+        onNodeWithTag("active_dismiss_branch:coder:th-s1").performClick()
+        waitForIdle()
+        onNodeWithTag("active_item_branch:coder:th-s1").assertDoesNotExist()
         onNodeWithText("CI Pipeline").assertIsDisplayed()
         onNodeWithText("Pinned note").assertIsDisplayed()
         onNodeWithText("DISPATCH · 1").assertDoesNotExist()
@@ -669,5 +674,155 @@ class UnifiedAgentSidebarTest {
         )
         assertEquals(listOf("dispatch:d-old", "working:coder"), items.map { it.key })
         assertTrue(items.all { it.isRunningItem })
+    }
+
+    @Test
+    fun buildActiveAttentionItemsSurfacesUnreadDirectPulseDispatchAndBranchSessions() {
+        val defaultBot = Bot(
+            name = "default",
+            isDefault = true,
+            displayName = "Hermes",
+            canonicalSession = BotSession(id = "c-def", lastActive = 1_200.0, title = "Bot Chat"),
+        )
+        val coder = Bot(
+            name = "coder",
+            displayName = "Coder",
+            canonicalSession = BotSession(id = "c-coder", lastActive = 900.0),
+        )
+        val ops = Bot(
+            name = "ops",
+            displayName = "Ops",
+            canonicalSession = BotSession(id = "c-ops", lastActive = 800.0),
+        )
+        val dispatchSessions = mapOf(
+            "d-unread" to DispatchSessionEntry("d-unread", "t-1", "Ship fix", profile = "coder"),
+            "d-viewed" to DispatchSessionEntry("d-viewed", "t-2", "Open task", profile = "coder"),
+        )
+        val branches = mapOf(
+            "coder" to AgentBranchState(
+                sessions = listOf(
+                    SessionSummary(id = "d-unread", title = "Ship fix", lastActive = 1_150.0, unread = true),
+                    SessionSummary(id = "d-viewed", title = "Open task", lastActive = 1_160.0, unread = true),
+                    SessionSummary(id = "c-coder", title = "Bot Chat", lastActive = 900.0, unread = true),
+                    SessionSummary(id = "b-unread", title = "Follow-up thread", lastActive = 1_100.0, unread = true),
+                    SessionSummary(id = "b-arch", title = "Old archived", lastActive = 1_300.0, unread = true, archived = true),
+                    SessionSummary(id = "cron_output:j1:latest", title = "Cron log", lastActive = 1_350.0, unread = true),
+                ),
+            ),
+            "ops" to AgentBranchState(
+                sessions = listOf(
+                    SessionSummary(id = "ops-unread", title = "Server check", lastActive = 1_050.0, unread = true),
+                ),
+            ),
+        )
+        val boundSessions = listOf(
+            SessionSummary(id = "def-chat", title = "Design review", lastActive = 1_180.0),
+            SessionSummary(id = "def-read", title = "Already read", lastActive = 1_250.0),
+        )
+
+        val items = buildActiveAttentionItems(
+            bots = listOf(defaultBot, coder, ops),
+            needsYou = emptyList(),
+            dispatchSessions = dispatchSessions,
+            dispatchRooms = emptyMap(),
+            rooms = emptyList(),
+            desktopRooms = emptyList(),
+            unreadRooms = emptySet(),
+            liveWaiting = emptyMap(),
+            liveRunning = emptyMap(),
+            agentBranches = branches,
+            nowSeconds = 1_400.0,
+            launchProfile = "default",
+            viewedSessionId = "d-viewed",
+            unreadBots = setOf("default"),
+            boundAgentName = "default",
+            boundSessions = boundSessions,
+            boundStatuses = mapOf("def-chat" to RowStatus(unread = true)),
+        )
+
+        // Sorted newest-first across unread Direct (Proactive Pulse), bound unread chat, unread Dispatch, and sibling branches;
+        // excludes viewed, archived, cron_output, read sessions, and avoids duplicating canonical Bot Chat as a BranchSession.
+        assertEquals(
+            listOf(
+                "working:default",
+                "branch:default:def-chat",
+                "dispatch:d-unread",
+                "branch:coder:b-unread",
+                "branch:ops:ops-unread",
+            ),
+            items.map { it.key },
+        )
+        assertTrue(items.all { it.isCompletedItem && it.isDismissible })
+        val pulseDirect = items.first() as ActiveAttentionItem.BotWorking
+        assertTrue(pulseDirect.isCanonical)
+        assertTrue(pulseDirect.unreadReply)
+        assertEquals("c-def", pulseDirect.sessionId)
+    }
+
+    @Test
+    fun activeAttentionRetainerDefaultsNeverExpireAndHideOnlyUntilNewActivity() {
+        var nowMs = 10_000L
+        val retainer = ActiveAttentionRetainer(clockMillis = { nowMs })
+        val defaultBot = Bot(
+            name = "default",
+            isDefault = true,
+            displayName = "Hermes",
+            canonicalSession = BotSession(id = "c-def", lastActive = 500.0),
+        )
+        fun runningTask(id: String) = ActiveAttentionItem.Dispatch(
+            entry = DispatchSessionEntry(id, "t-$id", "Task $id", profile = "default"),
+            bot = defaultBot,
+            waiting = null,
+            running = true,
+            activityAt = 400.0,
+        )
+
+        // 1. Default retainer retains more than 3 completed runs and does not expire them after hours.
+        listOf("1", "2", "3", "4", "5").forEach { id ->
+            retainer.reconcile(listOf(runningTask(id)), viewedSessionId = "other")
+            retainer.reconcile(emptyList(), viewedSessionId = "other")
+            nowMs += 1_000L
+        }
+        nowMs += 2 * 3_600_000L
+        val afterHours = retainer.reconcile(emptyList(), viewedSessionId = "other")
+        assertEquals(
+            listOf("dispatch:1", "dispatch:2", "dispatch:3", "dispatch:4", "dispatch:5"),
+            afterHours.map { it.key },
+        )
+
+        // 2. Dismiss hides an unread Direct/Pulse item at its current activityAt without marking read,
+        //    and automatically resurfaces when a newer reply arrives.
+        val pulse1 = ActiveAttentionItem.BotWorking(
+            bot = defaultBot,
+            sessionId = "c-def",
+            completed = true,
+            isCanonical = true,
+            unreadReply = true,
+            activityAt = 500.0,
+        )
+        assertTrue(retainer.reconcile(listOf(pulse1), viewedSessionId = "other").any { it.key == "working:default" })
+        retainer.dismiss(pulse1)
+        assertTrue(retainer.reconcile(listOf(pulse1), viewedSessionId = "other").none { it.key == "working:default" })
+
+        val pulse2 = pulse1.copy(activityAt = 560.0)
+        assertTrue(retainer.reconcile(listOf(pulse2), viewedSessionId = "other").any { it.key == "working:default" })
+
+        // 3. Opening an unread branch session suppresses stale cached unread rows after switching away until newer activity arrives.
+        val branchUnread = ActiveAttentionItem.BranchSession(
+            agentName = "ops",
+            bot = null,
+            session = SessionSummary(id = "ops-1", title = "Ops check", lastActive = 700.0, unread = true),
+            waiting = null,
+            running = false,
+            completed = true,
+            unreadReply = true,
+        )
+        assertTrue(retainer.reconcile(listOf(branchUnread), viewedSessionId = "other").any { it.key == "branch:ops:ops-1" })
+        // User clicks into ops-1 (excluded from liveItems because viewed), then switches to other-2 while branch cache is still stale.
+        retainer.reconcile(emptyList(), viewedSessionId = "ops-1")
+        assertTrue(retainer.reconcile(listOf(branchUnread), viewedSessionId = "other-2").none { it.key == "branch:ops:ops-1" })
+        // A newer turn arrives on ops-1 -> resurfaces.
+        val branchNewer = branchUnread.copy(session = branchUnread.session.copy(lastActive = 760.0))
+        assertTrue(retainer.reconcile(listOf(branchNewer), viewedSessionId = "other-2").any { it.key == "branch:ops:ops-1" })
     }
 }
