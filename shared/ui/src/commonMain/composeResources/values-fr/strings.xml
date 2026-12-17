@@ -411,6 +411,7 @@
     <string name="pulse_mode_pre_meeting">Point pré-réunion</string>
     <string name="pulse_mode_eod">Bilan fin de journée</string>
     <string name="pulse_mode_urgent">Vérification urgente</string>
+    <string name="pulse_mode_weekly_review">Bilan hebdomadaire</string>
     <string name="pulse_cron_label">Expression cron</string>
     <string name="pulse_section_quiet_hours">Heures calmes</string>
     <string name="pulse_quiet_hours_title">Suspendre pendant les heures calmes</string>

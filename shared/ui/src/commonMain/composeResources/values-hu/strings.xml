@@ -411,6 +411,7 @@
     <string name="pulse_mode_pre_meeting">Megbeszélés előtti jelzés</string>
     <string name="pulse_mode_eod">Napi zárás</string>
     <string name="pulse_mode_urgent">Sürgős ellenőrzés</string>
+    <string name="pulse_mode_weekly_review">Heti áttekintés</string>
     <string name="pulse_cron_label">Cron ütemezés</string>
     <string name="pulse_section_quiet_hours">Csendes időszak</string>
     <string name="pulse_quiet_hours_title">Némítás csendes időszakban</string>

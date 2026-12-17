@@ -62,5 +62,36 @@ class PulseConfigTest {
         assertTrue(updated.morning)
         assertTrue(updated.preMeeting)
         assertTrue(updated.urgent)
+        assertTrue(updated.weeklyReview)
+    }
+
+    @Test
+    fun weeklyReviewDefaultsToTrueWhenAbsentAndParsesExplicitFalse() {
+        val absent = HermesJson.decodeFromString(
+            PulseModes.serializer(),
+            """{"morning": true, "pre_meeting": true, "eod": true, "urgent": true}""",
+        )
+        assertTrue(absent.weeklyReview)
+        assertTrue(absent.isEnabled(PulseModes.MODE_WEEKLY_REVIEW))
+
+        val disabled = HermesJson.decodeFromString(
+            PulseModes.serializer(),
+            """{"morning": true, "pre_meeting": true, "eod": true, "urgent": true, "weekly_review": false}""",
+        )
+        assertFalse(disabled.weeklyReview)
+        assertFalse(disabled.isEnabled(PulseModes.MODE_WEEKLY_REVIEW))
+    }
+
+    @Test
+    fun modesHelperTogglesWeeklyReviewIndependently() {
+        val base = PulseModes()
+        val updated = base.withMode(PulseModes.MODE_WEEKLY_REVIEW, false)
+        assertFalse(updated.weeklyReview)
+        assertFalse(updated.isEnabled(PulseModes.MODE_WEEKLY_REVIEW))
+        assertTrue(updated.morning)
+        assertTrue(updated.preMeeting)
+        assertTrue(updated.eod)
+        assertTrue(updated.urgent)
+        assertTrue(PulseModes.MODE_WEEKLY_REVIEW in PulseModes.ALL_MODES)
     }
 }

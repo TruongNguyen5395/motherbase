@@ -34,12 +34,14 @@ data class PulseModes(
     @SerialName("pre_meeting") val preMeeting: Boolean = true,
     val eod: Boolean = true,
     val urgent: Boolean = true,
+    @SerialName("weekly_review") val weeklyReview: Boolean = true,
 ) {
     fun isEnabled(mode: String): Boolean = when (mode) {
         MODE_MORNING -> morning
         MODE_PRE_MEETING -> preMeeting
         MODE_EOD -> eod
         MODE_URGENT -> urgent
+        MODE_WEEKLY_REVIEW -> weeklyReview
         else -> true
     }
 
@@ -48,6 +50,7 @@ data class PulseModes(
         MODE_PRE_MEETING -> copy(preMeeting = enabled)
         MODE_EOD -> copy(eod = enabled)
         MODE_URGENT -> copy(urgent = enabled)
+        MODE_WEEKLY_REVIEW -> copy(weeklyReview = enabled)
         else -> this
     }
 
@@ -56,7 +59,8 @@ data class PulseModes(
         const val MODE_PRE_MEETING = "pre_meeting"
         const val MODE_EOD = "eod"
         const val MODE_URGENT = "urgent"
-        val ALL_MODES = listOf(MODE_MORNING, MODE_PRE_MEETING, MODE_EOD, MODE_URGENT)
+        const val MODE_WEEKLY_REVIEW = "weekly_review"
+        val ALL_MODES = listOf(MODE_MORNING, MODE_PRE_MEETING, MODE_EOD, MODE_URGENT, MODE_WEEKLY_REVIEW)
     }
 }
 

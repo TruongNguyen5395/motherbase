@@ -850,6 +850,7 @@ private fun pulseModeLabel(mode: String): StringResource = when (mode) {
     PulseModes.MODE_PRE_MEETING -> Res.string.pulse_mode_pre_meeting
     PulseModes.MODE_EOD -> Res.string.pulse_mode_eod
     PulseModes.MODE_URGENT -> Res.string.pulse_mode_urgent
+    PulseModes.MODE_WEEKLY_REVIEW -> Res.string.pulse_mode_weekly_review
     else -> Res.string.pulse_mode_morning
 }
 

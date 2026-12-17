@@ -411,6 +411,7 @@
     <string name="pulse_mode_pre_meeting">Vor-Meeting-Check-in</string>
     <string name="pulse_mode_eod">Tagesabschluss</string>
     <string name="pulse_mode_urgent">Dringend-Prüfung</string>
+    <string name="pulse_mode_weekly_review">Wochenrückblick</string>
     <string name="pulse_cron_label">Cron-Zeitplan</string>
     <string name="pulse_section_quiet_hours">Ruhezeiten</string>
     <string name="pulse_quiet_hours_title">Während Ruhezeiten stumm schalten</string>

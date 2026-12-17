@@ -411,6 +411,7 @@
     <string name="pulse_mode_pre_meeting">Aviso pre-reunión</string>
     <string name="pulse_mode_eod">Cierre del día</string>
     <string name="pulse_mode_urgent">Barrido urgente</string>
+    <string name="pulse_mode_weekly_review">Revisión semanal</string>
     <string name="pulse_cron_label">Expresión cron</string>
     <string name="pulse_section_quiet_hours">Horas de silencio</string>
     <string name="pulse_quiet_hours_title">Silenciar durante horas de descanso</string>

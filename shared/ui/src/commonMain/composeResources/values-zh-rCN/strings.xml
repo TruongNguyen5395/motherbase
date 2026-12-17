@@ -409,6 +409,7 @@
     <string name="pulse_mode_pre_meeting">会前提醒</string>
     <string name="pulse_mode_eod">日终复盘</string>
     <string name="pulse_mode_urgent">紧急巡检</string>
+    <string name="pulse_mode_weekly_review">每周复盘</string>
     <string name="pulse_cron_label">Cron 表达式</string>
     <string name="pulse_section_quiet_hours">免打扰时段</string>
     <string name="pulse_quiet_hours_title">免打扰时段静默</string>

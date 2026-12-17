@@ -411,6 +411,7 @@
     <string name="pulse_mode_pre_meeting">Pre-Meeting Check-in</string>
     <string name="pulse_mode_eod">EOD Re-sync</string>
     <string name="pulse_mode_urgent">Urgent Sweep</string>
+    <string name="pulse_mode_weekly_review">Weekly Review</string>
     <string name="pulse_cron_label">Cron schedule</string>
     <string name="pulse_section_quiet_hours">Quiet hours</string>
     <string name="pulse_quiet_hours_title">Suppress during quiet hours</string>
