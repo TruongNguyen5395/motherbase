@@ -1300,7 +1300,7 @@ private fun ActionErrorBanner(error: String, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun ActionIssueCard(
+internal fun ActionIssueCard(
     item: ActionInboxItem,
     onClick: () -> Unit,
     onDismiss: () -> Unit,
@@ -1399,6 +1399,9 @@ private fun ActionIssueCard(
                             timePart,
                             style = Theme[typography][code].copy(fontSize = 11.5.sp),
                             color = Theme[colors][textMuted],
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                     when {
@@ -1406,16 +1409,22 @@ private fun ActionIssueCard(
                             "Running in background...",
                             style = Theme[typography][code].copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                             color = Theme[colors][accentText],
+                            singleLine = true,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         item.isReplied -> Text(
                             "Miller replied",
                             style = Theme[typography][code].copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                             color = Theme[colors][accentText],
+                            singleLine = true,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         item.isError -> Text(
                             "Execution failed",
                             style = Theme[typography][code].copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                             color = Theme[colors][danger],
+                            singleLine = true,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         else -> Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1426,6 +1435,8 @@ private fun ActionIssueCard(
                                 "Needs action",
                                 style = Theme[typography][code].copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                                 color = Theme[colors][accentText],
+                                singleLine = true,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
