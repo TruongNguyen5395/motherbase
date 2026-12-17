@@ -1658,7 +1658,12 @@ class ChatSession(
      * Switches this chat's model. A new chat only remembers the pick for `session.create`; a live one
      * switches at once, or at the next turn when one is running. Pricey models ask to [confirm] first.
      */
-    suspend fun setModel(model: String, provider: String, confirm: Boolean = false): ModelSwitch {
+    suspend fun setModel(
+        model: String,
+        provider: String,
+        confirm: Boolean = false,
+        confirmToken: String? = null,
+    ): ModelSwitch {
         val previous = _state.value
         if (!rowExists && previous.runtimeSessionId == null) {
             _state.update { it.copy(model = model, provider = provider) }
@@ -1666,16 +1671,22 @@ class ChatSession(
         }
         _state.update { it.copy(model = model, provider = provider) }
         return try {
-            val result = // --session: a pick on the phone must not quietly rewrite the profile default (config.yaml).
-            configSet("model", JsonPrimitive("$model --provider $provider --session")) {
-                if (confirm) put("confirm_expensive_model", true)
-            }
-            if (result.boolean("confirm_required") == true) {
+            val client = connectedClient() ?: throw RpcException(0, "Not connected to the gateway.")
+            val runtimeId = ensureAttached(client)
+            val result = switchSessionModel(
+                client = client,
+                sessionId = _state.value.storedSessionId ?: runtimeId,
+                runtimeId = runtimeId,
+                profile = profile,
+                model = model,
+                provider = provider,
+                confirm = confirm,
+                confirmToken = confirmToken,
+            )
+            if (result is ModelSwitch.NeedsConfirmation) {
                 _state.update { it.copy(model = previous.model, provider = previous.provider) }
-                ModelSwitch.NeedsConfirmation(result.string("confirm_message") ?: "This model costs more than usual. Switch anyway?")
-            } else {
-                ModelSwitch.Done
             }
+            result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -2485,8 +2496,8 @@ data class VoiceLiveTurn(val context: String)
 sealed interface ModelSwitch {
     data object Done : ModelSwitch
 
-    /** The gateway wants an explicit yes (an expensive model); call again with `confirm = true`. */
-    data class NeedsConfirmation(val message: String) : ModelSwitch
+    /** The gateway wants an explicit yes (a guarded model); call again with `confirm = true` and [confirmToken]. */
+    data class NeedsConfirmation(val message: String, val confirmToken: String? = null) : ModelSwitch
 
     /** Rolled back; the reason is in [ChatState.error]. */
     data object Failed : ModelSwitch

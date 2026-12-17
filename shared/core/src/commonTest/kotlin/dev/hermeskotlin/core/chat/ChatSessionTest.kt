@@ -2448,6 +2448,116 @@ class ChatSessionTest {
         assertTrue(firstReqId != secondReqId, "retry must send a fresh request_id")
     }
 
+    @Test
+    fun switchingModelOnSessionAuthorityUsesSessionMutateAndOmitsBlankProvider() = runTest {
+        val (connection, transport) = setup(
+            backgroundScope,
+            mapOf(
+                "session.resume" to """{"session_id":"stored-1","running":false,"revision":4,"execution_generation":2,"info":{"model":"m1","provider":"p1"}}""",
+                "session.mutate" to """{"session_id":"stored-1","operation":"model","revision":5,"model":"m2","provider":"p2"}""",
+            ),
+            ready = AUTHORITY_READY,
+        )
+        val chat = ChatSession(url, "stored-1", "Greeting", connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "stored-1" }
+
+        assertEquals(ModelSwitch.Done, chat.setModel("m2", "p2"))
+        assertTrue(transport.sent.value.none { it.isCall("config.set") })
+        val mutate = transport.sent.value.last { it.isCall("session.mutate") }["params"]!!.jsonObject
+        assertEquals("stored-1", mutate["session_id"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("model", mutate["operation"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("4", mutate["expected_revision"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("2", mutate["expected_generation"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(!mutate["request_id"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
+        val payload = mutate["payload"]!!.jsonObject
+        assertEquals("m2", payload["model"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("p2", payload["provider"]?.jsonPrimitive?.contentOrNull)
+        assertNull(payload["confirm"])
+        assertEquals("m2", chat.state.value.model)
+
+        assertEquals(ModelSwitch.Done, chat.setModel("m3", ""))
+        val blankPayload = transport.sent.value.last { it.isCall("session.mutate") }["params"]!!.jsonObject["payload"]!!.jsonObject
+        assertEquals("m3", blankPayload["model"]?.jsonPrimitive?.contentOrNull)
+        assertNull(blankPayload["provider"], "blank provider must be omitted for authority payload validation")
+    }
+
+    @Test
+    fun switchingModelOnSessionAuthorityHandlesConfirmationToken() = runTest {
+        val gw = FakeGateway(backgroundScope, reconnects = false).also { gateway = it }.apply {
+            ready = { AUTHORITY_READY }
+            answer = { call ->
+                when (call.method) {
+                    "session.resume" ->
+                        """{"session_id":"stored-1","running":false,"revision":4,"execution_generation":2,"info":{"model":"m1","provider":"p1"}}"""
+                    "session.mutate" -> {
+                        val confirm = call.params["payload"]?.jsonObject?.get("confirm")?.jsonPrimitive?.contentOrNull
+                        if (confirm == "tok-abc123") {
+                            """{"session_id":"stored-1","operation":"model","revision":5,"model":"big","provider":"p1"}"""
+                        } else {
+                            """{"session_id":"stored-1","operation":"model","status":"confirmation_required","confirm_required":true,"confirm":"tok-abc123","confirm_message":"Costs a lot"}"""
+                        }
+                    }
+                    else -> "{}"
+                }
+            }
+            http = { json(history) }
+            start(awaitConnected = false)
+        }
+        val chat = ChatSession(url, "stored-1", "Greeting", gw.connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "stored-1" }
+
+        val first = chat.setModel("big", "p1")
+        assertEquals(ModelSwitch.NeedsConfirmation("Costs a lot", "tok-abc123"), first)
+        assertEquals("m1", chat.state.value.model)
+
+        val second = chat.setModel("big", "p1", confirm = true, confirmToken = "tok-abc123")
+        assertEquals(ModelSwitch.Done, second)
+        assertEquals("big", chat.state.value.model)
+        val confirmedPayload = gw.socket.sent.value.last { it.isCall("session.mutate") }["params"]!!.jsonObject["payload"]!!.jsonObject
+        assertEquals("tok-abc123", confirmedPayload["confirm"]?.jsonPrimitive?.contentOrNull)
+    }
+
+    @Test
+    fun switchingModelOnSessionAuthorityCarriesProfileAndRetriesStaleRevision() = runTest {
+        var resumeCalls = 0
+        var mutateCalls = 0
+        val gw = FakeGateway(backgroundScope, reconnects = false).also { gateway = it }.apply {
+            ready = { AUTHORITY_READY }
+            answer = { call ->
+                when (call.method) {
+                    "session.resume" -> {
+                        resumeCalls++
+                        val rev = if (resumeCalls <= 2) 1 else 2
+                        """{"session_id":"stored-1","running":false,"revision":$rev,"execution_generation":1}"""
+                    }
+                    "session.mutate" -> {
+                        mutateCalls++
+                        if (mutateCalls == 1) "error:4009:revision_conflict"
+                        else """{"session_id":"stored-1","operation":"model","status":"deferred","model":"m2","provider":"p2","revision":2,"execution_generation":1}"""
+                    }
+                    else -> "{}"
+                }
+            }
+            http = { json(history) }
+            start(awaitConnected = false)
+        }
+        val chat = ChatSession(url, "stored-1", "Greeting", gw.connection, SessionsApi(client()), backgroundScope, profile = "coder")
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "stored-1" }
+
+        assertEquals(ModelSwitch.Done, chat.setModel("m2", "p2"))
+        assertEquals(2, mutateCalls)
+        val mutates = gw.socket.sent.value.filter { it.isCall("session.mutate") }
+        val secondParams = mutates[1]["params"]!!.jsonObject
+        assertEquals("coder", secondParams["profile"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("2", secondParams["expected_revision"]?.jsonPrimitive?.contentOrNull)
+        val firstReqId = mutates[0]["params"]!!.jsonObject["request_id"]?.jsonPrimitive?.contentOrNull
+        val secondReqId = secondParams["request_id"]?.jsonPrimitive?.contentOrNull
+        assertTrue(firstReqId != secondReqId, "retry must send a fresh request_id")
+    }
+
     private val threeTurns = """{"session_id":"stored-1","messages":[
         {"id":1,"role":"user","content":"one"},{"id":2,"role":"assistant","content":"First"},
         {"id":3,"role":"user","content":"two"},{"id":4,"role":"assistant","content":"Second"},

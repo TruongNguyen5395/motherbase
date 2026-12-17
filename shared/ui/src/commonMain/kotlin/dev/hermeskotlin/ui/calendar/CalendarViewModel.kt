@@ -51,12 +51,14 @@ import dev.hermeskotlin.core.chat.GeneratedImage
 import dev.hermeskotlin.core.chat.IMAGE_GENERATE_TOOL
 import dev.hermeskotlin.core.chat.IMAGE_ONLY_FALLBACK_PROMPT
 import dev.hermeskotlin.core.chat.InputRequest
+import dev.hermeskotlin.core.chat.ModelSwitch
 import dev.hermeskotlin.core.chat.OutgoingAttachment
 import dev.hermeskotlin.core.chat.ReplyInteraction
 import dev.hermeskotlin.core.chat.SubagentStatus
 import dev.hermeskotlin.core.chat.attachToSession
 import dev.hermeskotlin.core.chat.detachSessionImages
 import dev.hermeskotlin.core.chat.storedToolName
+import dev.hermeskotlin.core.chat.switchSessionModel
 import dev.hermeskotlin.core.connection.ConnectionState
 import dev.hermeskotlin.core.connection.GatewayConnection
 import dev.hermeskotlin.core.gateway.GatewayUrl
@@ -1717,23 +1719,36 @@ class CalendarViewModel(
     }
 
     fun selectModel(model: ModelOption, confirmed: Boolean = false) {
+        val confirmToken = if (confirmed) {
+            _state.value.modelPicker.confirm?.takeIf { it.model == model }?.confirmToken
+        } else {
+            null
+        }
         _state.update { it.copy(modelPicker = it.modelPicker.copy(confirm = null)) }
         val previous = _state.value.agentChatState
         _state.update { it.copy(agentChatState = previous.copy(model = model.id, provider = model.provider)) }
         if (_state.value.agentSessionId == null) return
         viewModelScope.launch {
             try {
-                val result = setAgentSessionConfig(
-                    key = "model",
-                    value = JsonPrimitive("${model.id} --provider ${model.provider} --session"),
-                    confirmExpensive = confirmed,
+                val gw = boundGateway ?: throw RpcException(0, "No gateway bound.")
+                val client = (connection.state.value as? ConnectionState.Connected)?.client
+                    ?: throw RpcException(0, "Not connected to gateway.")
+                val (runtimeId, storedId, profile) = ensureAgentRuntimeSession(gw, client, applyInfo = false)
+                val result = switchSessionModel(
+                    client = client,
+                    sessionId = storedId,
+                    runtimeId = runtimeId,
+                    profile = profile,
+                    model = model.id,
+                    provider = model.provider,
+                    confirm = confirmed,
+                    confirmToken = confirmToken,
                 )
-                if (result.bool("confirm_required") == true) {
-                    val message = result.str("confirm_message") ?: "This model costs more than usual. Switch anyway?"
+                if (result is ModelSwitch.NeedsConfirmation) {
                     _state.update {
                         it.copy(
                             agentChatState = previous,
-                            modelPicker = it.modelPicker.copy(confirm = PendingSwitch(model, message)),
+                            modelPicker = it.modelPicker.copy(confirm = PendingSwitch(model, result.message, result.confirmToken)),
                         )
                     }
                 }

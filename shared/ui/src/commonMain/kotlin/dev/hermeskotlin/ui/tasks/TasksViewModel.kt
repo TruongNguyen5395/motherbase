@@ -26,6 +26,7 @@ import dev.hermeskotlin.core.chat.GeneratedImage
 import dev.hermeskotlin.core.chat.IMAGE_GENERATE_TOOL
 import dev.hermeskotlin.core.chat.IMAGE_ONLY_FALLBACK_PROMPT
 import dev.hermeskotlin.core.chat.InputRequest
+import dev.hermeskotlin.core.chat.ModelSwitch
 import dev.hermeskotlin.core.chat.OutgoingAttachment
 import dev.hermeskotlin.core.chat.ReplyInteraction
 import dev.hermeskotlin.core.chat.ShownAttachment
@@ -38,6 +39,7 @@ import dev.hermeskotlin.core.chat.historyToMessages
 import dev.hermeskotlin.core.chat.reduce
 import dev.hermeskotlin.core.chat.splitAttachmentRefs
 import dev.hermeskotlin.core.chat.storedToolName
+import dev.hermeskotlin.core.chat.switchSessionModel
 import dev.hermeskotlin.core.chat.formatActionCardReply
 import dev.hermeskotlin.core.chat.formatActionCardSummary
 import dev.hermeskotlin.core.connection.ConnectionState
@@ -1623,24 +1625,35 @@ class TasksViewModel(
     fun selectModel(model: ModelOption, confirmed: Boolean = false) {
         val channel = _state.value.activeChannel
         if (channel?.isRoom == true) return
+        val confirmToken = if (confirmed) {
+            _state.value.modelPicker.confirm?.takeIf { it.model == model }?.confirmToken
+        } else {
+            null
+        }
         _state.update { it.copy(modelPicker = it.modelPicker.copy(confirm = null)) }
         val previous = _state.value.channelChatState
         _state.update { it.copy(channelChatState = previous.copy(model = model.id, provider = model.provider)) }
         if (channel == null) return
         viewModelScope.launch {
             try {
-                val result = setSessionConfig(
-                    channel = channel,
-                    key = "model",
-                    value = JsonPrimitive("${model.id} --provider ${model.provider} --session"),
-                    confirmExpensive = confirmed,
+                val client = (connection.state.value as? ConnectionState.Connected)?.client
+                    ?: throw RpcException(0, "Not connected to gateway.")
+                val runtimeId = ensureRuntimeSession(client, channel, applyInfo = false)
+                val result = switchSessionModel(
+                    client = client,
+                    sessionId = channel.id,
+                    runtimeId = runtimeId,
+                    profile = channel.profile,
+                    model = model.id,
+                    provider = model.provider,
+                    confirm = confirmed,
+                    confirmToken = confirmToken,
                 )
-                if (result.bool("confirm_required") == true) {
-                    val message = result.str("confirm_message") ?: "This model costs more than usual. Switch anyway?"
+                if (result is ModelSwitch.NeedsConfirmation) {
                     _state.update {
                         it.copy(
                             channelChatState = previous,
-                            modelPicker = it.modelPicker.copy(confirm = PendingSwitch(model, message)),
+                            modelPicker = it.modelPicker.copy(confirm = PendingSwitch(model, result.message, result.confirmToken)),
                         )
                     }
                 }

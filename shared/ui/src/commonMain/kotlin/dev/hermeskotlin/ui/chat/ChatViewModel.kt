@@ -120,7 +120,7 @@ data class ModelPickerState(
     val saveError: String? = null,
 )
 
-data class PendingSwitch(val model: ModelOption, val message: String)
+data class PendingSwitch(val model: ModelOption, val message: String, val confirmToken: String? = null)
 
 /** Something a slash command asks of the screen around the chat. */
 sealed interface ChatRequest {
@@ -843,13 +843,16 @@ class ChatViewModel(
 
     fun selectModel(model: ModelOption, confirmed: Boolean = false) {
         val chat = session.value ?: return
+        val confirmToken = if (confirmed) _picker.value.confirm?.takeIf { it.model == model }?.confirmToken else null
         _picker.update { it.copy(confirm = null) }
         // A Bot Chat follows its bot's configuration: a model picked in it is the bot's, never pinned to the
         // chat alone, which would leave the bot and its chat running different models (#129460).
         target?.bot?.let { bot -> return setBotModel(chat, bot, model, confirmed) }
         viewModelScope.launch {
-            val result = chat.setModel(model.id, model.provider, confirmed)
-            if (result is ModelSwitch.NeedsConfirmation) _picker.update { it.copy(confirm = PendingSwitch(model, result.message)) }
+            val result = chat.setModel(model.id, model.provider, confirmed, confirmToken)
+            if (result is ModelSwitch.NeedsConfirmation) {
+                _picker.update { it.copy(confirm = PendingSwitch(model, result.message, result.confirmToken)) }
+            }
         }
     }
 
