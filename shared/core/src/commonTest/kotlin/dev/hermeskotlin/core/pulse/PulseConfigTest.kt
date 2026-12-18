@@ -94,4 +94,48 @@ class PulseConfigTest {
         assertTrue(updated.urgent)
         assertTrue(PulseModes.MODE_WEEKLY_REVIEW in PulseModes.ALL_MODES)
     }
+
+    @Test
+    fun decodesDispatchSourceAndMcpChecksWithBackwardCompatDefaults() {
+        val legacy = HermesJson.decodeFromString(
+            PulseStateSnapshot.serializer(),
+            """{"ok": true, "config": {"sources": {"directus": true, "calendar": true, "inbox": true}}}""",
+        )
+        assertTrue(legacy.config.sources.dispatch)
+        assertEquals(emptyList(), legacy.config.mcpChecks)
+        assertEquals(emptyList(), legacy.availableMcps)
+
+        val modern = HermesJson.decodeFromString(
+            PulseStateSnapshot.serializer(),
+            """
+            {
+              "ok": true,
+              "config": {
+                "sources": {"directus": true, "calendar": true, "inbox": true, "dispatch": false},
+                "mcp_checks": [
+                  {"server": "tracker-mcp", "enabled": true, "modes": ["morning", "eod"], "instruction": "Check blocked items"}
+                ]
+              },
+              "available_mcps": [
+                {"server": "tracker-mcp", "transport": "stdio"},
+                {"server": "docs-mcp", "transport": "http"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertFalse(modern.config.sources.dispatch)
+        assertEquals(1, modern.config.mcpChecks.size)
+        assertEquals("tracker-mcp", modern.config.mcpChecks[0].server)
+        assertTrue(modern.config.mcpChecks[0].enabled)
+        assertEquals(listOf("morning", "eod"), modern.config.mcpChecks[0].modes)
+        assertEquals("Check blocked items", modern.config.mcpChecks[0].instruction)
+        assertEquals(2, modern.availableMcps.size)
+        assertEquals("http", modern.availableMcps[1].transport)
+
+        val run = HermesJson.decodeFromString(
+            PulseRunResult.serializer(),
+            """{"ok": true, "mode": "morning", "tier": 1, "mcps": ["tracker-mcp"]}""",
+        )
+        assertEquals(listOf("tracker-mcp"), run.mcps)
+    }
 }

@@ -9,8 +9,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.composeunstyled.theme.ColorScheme
+import dev.hermeskotlin.core.pulse.PulseAvailableMcp
 import dev.hermeskotlin.core.pulse.PulseConfig
 import dev.hermeskotlin.core.pulse.PulseModeSchedule
 import dev.hermeskotlin.core.pulse.PulseModes
@@ -154,5 +156,56 @@ class PulseSettingsUiTest {
         onNodeWithTag("pulse_btn_save").performClick()
         waitForIdle()
         assertTrue(saved)
+    }
+
+    @Test
+    fun pulseSettingsTogglesMcpConnectorAndUpdatesDraft() = runDesktopComposeUiTest(width = 640, height = 900) {
+        val snap = PulseStateSnapshot(
+            ok = true,
+            config = PulseConfig(),
+            availableMcps = listOf(PulseAvailableMcp(server = "tracker-mcp", transport = "stdio")),
+            schedules = mapOf(PulseModes.MODE_MORNING to PulseModeSchedule(jobId = "j1", enabled = true, schedule = "30 7 * * 1-6")),
+        )
+        var draft by mutableStateOf(snap.config)
+        setContent {
+            HermesTheme(ColorScheme.Dark) {
+                CompositionLocalProvider(LocalDesktopLayout provides true) {
+                    ProvideAppWords {
+                        PulseSettingsView(
+                            loading = false,
+                            saving = false,
+                            runningTest = false,
+                            clearingWatermarks = false,
+                            snapshot = snap,
+                            draft = draft,
+                            draftSchedules = mapOf(PulseModes.MODE_MORNING to "30 7 * * 1-6"),
+                            resetEpoch = 0,
+                            dirty = draft != snap.config,
+                            errorMessage = null,
+                            bannerMessage = null,
+                            testMode = PulseModes.MODE_MORNING,
+                            testResult = null,
+                            onBack = {},
+                            onRetry = {},
+                            onDraftChange = { draft = it },
+                            onScheduleChange = { _, _ -> },
+                            onSelectTestMode = {},
+                            onRunTest = {},
+                            onSave = {},
+                            onReset = {},
+                            onClearWatermarks = {},
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag("pulse_mcp_toggle_tracker-mcp").performScrollTo().performClick()
+        waitForIdle()
+        assertEquals(1, draft.mcpChecks.size)
+        assertTrue(draft.mcpChecks[0].enabled)
+        assertEquals("tracker-mcp", draft.mcpChecks[0].server)
+        onNodeWithTag("pulse_save_bar").assertIsDisplayed()
     }
 }

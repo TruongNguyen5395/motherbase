@@ -26,6 +26,25 @@ data class PulseSources(
     val directus: Boolean = true,
     val calendar: Boolean = true,
     val inbox: Boolean = true,
+    val dispatch: Boolean = true,
+)
+
+@Serializable
+data class PulseMcpCheck(
+    val server: String = "",
+    val enabled: Boolean = false,
+    val modes: List<String> = DEFAULT_MODES,
+    val instruction: String = "",
+) {
+    companion object {
+        val DEFAULT_MODES = listOf(PulseModes.MODE_MORNING, PulseModes.MODE_EOD)
+    }
+}
+
+@Serializable
+data class PulseAvailableMcp(
+    val server: String = "",
+    val transport: String = "stdio",
 )
 
 @Serializable
@@ -61,6 +80,7 @@ data class PulseModes(
         const val MODE_URGENT = "urgent"
         const val MODE_WEEKLY_REVIEW = "weekly_review"
         val ALL_MODES = listOf(MODE_MORNING, MODE_PRE_MEETING, MODE_EOD, MODE_URGENT, MODE_WEEKLY_REVIEW)
+        val HIGH_FREQ_MODES = setOf(MODE_PRE_MEETING, MODE_URGENT)
     }
 }
 
@@ -83,6 +103,7 @@ data class PulseConfig(
     val enabled: Boolean = true,
     @SerialName("quiet_hours") val quietHours: PulseQuietHours = PulseQuietHours(),
     val sources: PulseSources = PulseSources(),
+    @SerialName("mcp_checks") val mcpChecks: List<PulseMcpCheck> = emptyList(),
     val modes: PulseModes = PulseModes(),
     val thresholds: PulseThresholds = PulseThresholds(),
     @SerialName("custom_instructions") val customInstructions: String = "",
@@ -115,6 +136,7 @@ data class PulseStateSnapshot(
     val schedules: Map<String, PulseModeSchedule> = emptyMap(),
     @SerialName("recent_runs") val recentRuns: List<PulseRunRecord> = emptyList(),
     @SerialName("watermark_count") val watermarkCount: Int = 0,
+    @SerialName("available_mcps") val availableMcps: List<PulseAvailableMcp> = emptyList(),
     val warnings: List<String> = emptyList(),
 )
 
@@ -139,6 +161,7 @@ data class PulseRunResult(
     @SerialName("dry_run") val dryRun: Boolean = true,
     @SerialName("item_count") val itemCount: Int = 0,
     val items: List<PulseSignalPreview> = emptyList(),
+    val mcps: List<String> = emptyList(),
     val reason: String? = null,
     val detail: String? = null,
 )
