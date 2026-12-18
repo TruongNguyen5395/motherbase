@@ -193,6 +193,7 @@ class TasksViewModelTest {
             modelsApi = if (includeModelsApi) ModelsApi(connection) else null,
             nowMs = nowMs,
             settingsStore = settingsStore,
+            work = kotlin.coroutines.EmptyCoroutineContext,
         )
         return Harness(vm, requests, socket, connection, dispatchStore)
     }
@@ -2880,6 +2881,9 @@ class TasksViewModelTest {
     @Test
     fun selectTaskShowsCachedChannelMessagesImmediatelyAndRefreshes() = runTest(dispatcher) {
         var fetchCount = 0
+        var loadingDuringRefresh: Boolean? = null
+        var messagesDuringRefresh: List<String>? = null
+        var harness: Harness? = null
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
@@ -2889,6 +2893,11 @@ class TasksViewModelTest {
                         HttpStatusCode.OK to boardJson
                     "/api/sessions/sess-t1/messages" -> {
                         fetchCount += 1
+                        if (fetchCount == 2) {
+                            val cur = harness?.vm?.state?.value
+                            loadingDuringRefresh = cur?.channelLoading
+                            messagesDuringRefresh = cur?.channelMessages?.map { it.text }
+                        }
                         val text = if (fetchCount == 1) "Cached reply." else "Fresh reply."
                         HttpStatusCode.OK to """{"session_id":"sess-t1","messages":[{"id":$fetchCount,"role":"assistant","content":"$text"}]}"""
                     }
@@ -2904,6 +2913,7 @@ class TasksViewModelTest {
                 }
             },
         )
+        harness = h
         try {
             h.vm.bind(gateway)
             withTimeout(5_000) { h.vm.state.first { !it.loading && it.tasks.isNotEmpty() } }
@@ -2914,13 +2924,12 @@ class TasksViewModelTest {
 
             h.vm.selectTask(null)
             h.vm.selectTask("t1", preferredChannelId = "sess-t1")
-            // Immediately populated from in-memory LRU cache without showing the loading spinner.
-            assertFalse(h.vm.state.value.channelLoading)
-            assertEquals("Cached reply.", h.vm.state.value.channelMessages.single().text)
-
             val refreshed = withTimeout(5_000) {
                 h.vm.state.first { it.channelMessages.singleOrNull()?.text == "Fresh reply." }
             }
+            // During the second fetch, cached messages were already displayed with no loading spinner.
+            assertEquals(false, loadingDuringRefresh)
+            assertEquals(listOf("Cached reply."), messagesDuringRefresh)
             assertEquals(2, fetchCount)
             assertFalse(refreshed.channelLoading)
         } finally {

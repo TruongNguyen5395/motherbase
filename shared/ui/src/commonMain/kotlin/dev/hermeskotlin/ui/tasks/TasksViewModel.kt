@@ -94,6 +94,8 @@ import dev.hermeskotlin.ui.calendar.parseTimeHHMM
 import dev.hermeskotlin.ui.chat.ModelPickerState
 import dev.hermeskotlin.ui.chat.PendingSwitch
 import dev.hermeskotlin.ui.components.localMoment
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -316,6 +318,7 @@ class TasksViewModel(
     private val calendarApi: CalendarApi? = null,
     private val settingsStore: SettingsStore? = null,
     private val offlineCache: OfflineCache? = null,
+    private val work: CoroutineContext = Dispatchers.Default,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -1759,6 +1762,9 @@ class TasksViewModel(
         }
     }
 
+    private suspend fun <T> onWork(block: () -> T): T =
+        if (work === EmptyCoroutineContext) block() else withContext(work) { block() }
+
     private suspend fun warmChannelFromOfflineCache(
         gateway: SavedGateway,
         channel: TaskChannel,
@@ -1768,7 +1774,7 @@ class TasksViewModel(
         if (channel.isRoom || _state.value.channelMessages.isNotEmpty()) return null
         val saved = cache.savedTranscript(gateway.gatewayUrl, channel.profile, channel.id) ?: return 0
         if (saved.rows.isEmpty()) return 0
-        val parsed = withContext(Dispatchers.Default) {
+        val parsed = onWork {
             parseSessionChatLines(saved.rows, channel.profile, liveSessionId = saved.rowsSessionId ?: channel.id)
         }
         if (parsed.isNotEmpty()) {
@@ -1846,7 +1852,7 @@ class TasksViewModel(
     ): SessionFetchResult =
         when (val res = sessionsApi.messages(gateway.gatewayUrl, channel.id, limit = CHANNEL_MESSAGES_FETCH_LIMIT, profile = channel.profile)) {
             is ApiResult.Success -> {
-                val parsed = withContext(Dispatchers.Default) {
+                val parsed = onWork {
                     parseSessionChatLines(res.value.messages, channel.profile, liveSessionId = channel.id)
                 }
                 SessionFetchResult(lines = parsed, rawRows = res.value.messages)
@@ -1884,7 +1890,7 @@ class TasksViewModel(
                     roomState.room.latestSeq ?: 0,
                     page.events.maxOfOrNull { it.seq } ?: 0,
                 ).takeIf { it > 0 }
-                val parsed = withContext(Dispatchers.Default) {
+                val parsed = onWork {
                     roomLines(page.events, roomState.room.members)
                         .filterIsInstance<RoomLine.Message>()
                         .takeLast(30)
