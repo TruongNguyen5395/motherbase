@@ -288,7 +288,7 @@ class TasksPageUiTest {
     }
 
     @Test
-    fun unconfiguredBoardRendersDirectusSetupForm() = runDesktopComposeUiTest(width = 412, height = 820) {
+    fun unconfiguredBoardRendersUnavailableStateWithoutDirectusForm() = runDesktopComposeUiTest(width = 412, height = 820) {
         val state = TasksUiState(config = DirectusConfigStatus(configured = false))
         setContent {
             HermesTheme(ColorScheme.Dark) {
@@ -304,10 +304,11 @@ class TasksPageUiTest {
             }
         }
         waitForIdle()
-        onNodeWithText("Connect Directus").assertIsDisplayed()
-        onNodeWithText("Directus URL").assertIsDisplayed()
-        onNodeWithText("API token").assertIsDisplayed()
-        onNodeWithText("Test and save").assertIsDisplayed()
+        onNodeWithText("Tasks plugin not available on this gateway").assertIsDisplayed()
+        onNodeWithText("Enable the Tasks plugin on your gateway to manage tasks and projects across devices.").assertIsDisplayed()
+        assertTrue(onAllNodesWithText("Connect Directus").fetchSemanticsNodes().isEmpty())
+        assertTrue(onAllNodesWithText("Directus URL").fetchSemanticsNodes().isEmpty())
+        assertTrue(onAllNodesWithText("API token").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -702,6 +703,7 @@ class TasksPageUiTest {
         var savedSchedules: List<DispatchCheckinSchedule> = emptyList()
         var state by mutableStateOf(
             PageSamples.tasks(selectedTaskId = null).copy(
+                config = DirectusConfigStatus(configured = true, url = "", tokenSet = false),
                 checkinDueSlot = "2026-11-20@16:00",
                 gatewayConnected = true,
             ),
@@ -719,9 +721,9 @@ class TasksPageUiTest {
                                 onToggleCoordinator = { state = state.copy(coordinatorOpen = !state.coordinatorOpen, selectedTaskId = null) },
                                 onQuickCoordinatorAction = { act -> clickedActions += act },
                                 onResetCoordinatorSession = { resetCount += 1 },
-                                onSaveConfigAndCoordinator = { _, _, coord ->
-                                    savedCoordinatorProfile = coord?.profile
-                                    savedSchedules = coord?.checkinSchedules.orEmpty()
+                                onSaveCoordinatorConfig = { coord ->
+                                    savedCoordinatorProfile = coord.profile
+                                    savedSchedules = coord.checkinSchedules.orEmpty()
                                 },
                             ),
                             onBack = {},
@@ -771,6 +773,8 @@ class TasksPageUiTest {
         onNodeWithText("Coordinator agent").assertIsDisplayed()
         onNodeWithText("Standing instructions (default prompt)").assertIsDisplayed()
         onNodeWithText("Scheduled check-ins").assertIsDisplayed()
+        assertTrue(onAllNodesWithText("Directus connection").fetchSemanticsNodes().isEmpty())
+        assertTrue(onAllNodesWithText("Directus URL").fetchSemanticsNodes().isEmpty())
 
         // Add a custom check-in schedule rule with time, window, and standing instruction.
         onNodeWithTag("tasks_checkin_add_button").performScrollTo().performClick()
@@ -789,6 +793,7 @@ class TasksPageUiTest {
 
         onNodeWithText("Save settings").performClick()
         waitForIdle()
+        assertTrue(onAllNodesWithText("Dispatch's Setting").fetchSemanticsNodes().isEmpty())
         assertEquals("default", savedCoordinatorProfile)
         assertTrue(
             savedSchedules.any {

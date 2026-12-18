@@ -24,6 +24,7 @@ import dev.hermeskotlin.core.storage.InMemoryKeyValueStore
 import dev.hermeskotlin.core.tasks.DirectusTask
 import dev.hermeskotlin.core.tasks.DirectusTasksApi
 import dev.hermeskotlin.core.tasks.DispatchCoordinatorConfig
+import dev.hermeskotlin.core.tasks.DispatchCoordinatorUpdate
 import dev.hermeskotlin.core.tasks.DispatchSessionsStore
 import dev.hermeskotlin.core.tasks.MatrixLevel
 import dev.hermeskotlin.core.tasks.PlanAction
@@ -399,35 +400,60 @@ class TasksViewModelTest {
     }
 
     @Test
-    fun unconfiguredGatewaySavesDirectusConfigAndLoadsBoard() = runTest(dispatcher) {
-        var isConfigured = false
+    fun saveCoordinatorConfigUpdatesSavingStateConfigAndError() = runTest(dispatcher) {
+        var shouldFail = true
+        var savingDuringFailure: Boolean? = null
+        var savingDuringSuccess: Boolean? = null
+        var errorDuringSuccess: String? = "sentinel"
+        var harness: Harness? = null
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" -> {
-                        if (rec.method == HttpMethod.Put) {
-                            isConfigured = true
-                            HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true,"token_preview":"dir_••00"}"""
-                        } else if (isConfigured) {
-                            HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true,"token_preview":"dir_••00"}"""
+                    "/api/plugins/directus-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true,"url":"","token_set":false}"""
+                    "/api/plugins/directus-tasks/board" -> HttpStatusCode.OK to boardJson
+                    "/api/plugins/directus-tasks/coordinator" -> {
+                        val cur = harness?.vm?.state?.value
+                        if (shouldFail) {
+                            savingDuringFailure = cur?.savingConfig
+                            HttpStatusCode.InternalServerError to """{"error":"coordinator update failed"}"""
                         } else {
-                            HttpStatusCode.OK to """{"configured":false,"url":"","token_set":false}"""
+                            savingDuringSuccess = cur?.savingConfig
+                            errorDuringSuccess = cur?.configError
+                            HttpStatusCode.OK to """{"configured":true,"url":"","token_set":false,"coordinator":{"profile":"ops","default_prompt":"Check blockers"}}"""
                         }
                     }
-                    "/api/plugins/directus-tasks/board" -> HttpStatusCode.OK to boardJson
                     else -> HttpStatusCode.NotFound to "{}"
                 }
             },
         )
+        harness = h
         try {
             h.vm.bind(gateway)
-            val initial = withTimeout(5_000) { h.vm.state.first { !it.loading } }
-            assertFalse(initial.config?.configured ?: true)
+            val initial = withTimeout(5_000) { h.vm.state.first { !it.loading && it.config?.configured == true } }
+            assertFalse(initial.savingConfig)
+            assertNull(initial.configError)
 
-            h.vm.saveConfig("https://directus.example.com", "dir_secret_00")
-            val after = withTimeout(5_000) { h.vm.state.first { it.config?.configured == true && it.tasks.isNotEmpty() } }
-            assertEquals(2, after.tasks.size)
-            assertTrue(h.httpCalls.any { it.method == HttpMethod.Put && it.path == "/api/plugins/directus-tasks/config" })
+            h.vm.saveCoordinatorConfig(DispatchCoordinatorUpdate(profile = "ops", defaultPrompt = "Check blockers"))
+            val failed = withTimeout(5_000) { h.vm.state.first { !it.savingConfig && it.configError != null } }
+            assertEquals(true, savingDuringFailure)
+            assertFalse(failed.savingConfig)
+            assertNotNull(failed.configError)
+
+            shouldFail = false
+            h.vm.saveCoordinatorConfig(DispatchCoordinatorUpdate(profile = "ops", defaultPrompt = "Check blockers"))
+            val saved = withTimeout(5_000) {
+                h.vm.state.first { !it.savingConfig && it.config?.coordinator?.profile == "ops" }
+            }
+            assertEquals(true, savingDuringSuccess)
+            assertNull(errorDuringSuccess)
+            assertFalse(saved.savingConfig)
+            assertNull(saved.configError)
+            assertEquals("Check blockers", saved.config?.coordinator?.defaultPrompt)
+            assertEquals(
+                2,
+                h.httpCalls.count { it.method == HttpMethod.Put && it.path == "/api/plugins/directus-tasks/coordinator" },
+            )
         } finally {
             h.connection.stop()
         }

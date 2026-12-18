@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tasks_title">Dispatch</string>
-    <string name="tasks_subtitle">Tableau Directus</string>
+    <string name="tasks_subtitle">Tableau de bord</string>
     <string name="tasks_priority_toggle">À surveiller</string>
     <string name="tasks_priority_section">À surveiller (%1$d)</string>
     <string name="tasks_unassigned_project">Sans projet</string>
@@ -9,16 +9,10 @@
     <string name="tasks_hide_done">Masquer terminées</string>
     <string name="tasks_new_task">Nouvelle tâche</string>
     <string name="tasks_new_project">Nouveau projet</string>
-    <string name="tasks_setup_directus">Connecter Directus</string>
-    <string name="tasks_setup_hint">Saisissez votre URL Directus et votre jeton API une seule fois sur la passerelle pour synchroniser tâches et projets.</string>
-    <string name="tasks_directus_url">URL Directus</string>
-    <string name="tasks_directus_url_hint">https://directus.example.com</string>
-    <string name="tasks_directus_token">Jeton API</string>
-    <string name="tasks_directus_token_keep">Laisser vide pour conserver le jeton (%1$s)</string>
-    <string name="tasks_save_connect">Tester et enregistrer</string>
-    <string name="tasks_testing">Test de connexion…</string>
-    <string name="tasks_empty_board">Aucune tâche ouverte dans Directus</string>
-    <string name="tasks_empty_board_detail">Créez une tâche ou synchronisez depuis Directus pour organiser par projet.</string>
+    <string name="tasks_setup_hint">Activez le plugin Tâches sur votre passerelle pour gérer vos tâches et projets sur tous vos appareils.</string>
+    <string name="tasks_testing">Enregistrement…</string>
+    <string name="tasks_empty_board">Aucune tâche ouverte</string>
+    <string name="tasks_empty_board_detail">Créez une tâche pour l&apos;organiser par projet.</string>
     <string name="tasks_empty_priority">Rien en attente d’approbation.</string>
     <string name="tasks_project_count">%1$d tâches</string>
     <string name="tasks_project_name">Nom du projet</string>
@@ -52,7 +46,7 @@
     <string name="tasks_assign_project">Associer au projet</string>
     <string name="tasks_close_inspector">Fermer les détails</string>
     <string name="tasks_error_load">Impossible de charger les tâches</string>
-    <string name="tasks_plugin_missing">Plugin Directus indisponible sur cette passerelle</string>
+    <string name="tasks_plugin_missing">Plugin Tâches indisponible sur cette passerelle</string>
     <string name="tasks_attention_plans">En attente de validation (%1$d)</string>
     <string name="tasks_attention_risks">Bloquées ou en retard (%1$d)</string>
     <string name="tasks_attention_empty_compact">À surveiller (0) · Aucun plan en attente ni tâche bloquée</string>
@@ -93,9 +87,7 @@
     <string name="tasks_coordinator_checkin_window">Fenêtre (± minutes)</string>
     <string name="tasks_coordinator_session_reset_done">Nouvelle session de coordinateur démarrée.</string>
     <string name="tasks_dispatch_settings_title">Dispatch&apos;s Setting</string>
-    <string name="tasks_dispatch_settings_subtitle">Configurez la connexion Directus, l&apos;agent coordinateur, sa mascotte et les horaires de pointage.</string>
-    <string name="tasks_directus_section_title">Connexion Directus</string>
-    <string name="tasks_directus_section_desc">Enregistré une fois sur la passerelle pour synchroniser les tâches sur vos appareils.</string>
+    <string name="tasks_dispatch_settings_subtitle">Configurez l&apos;agent coordinateur, sa mascotte et les horaires de pointage.</string>
     <string name="tasks_coordinator_settings_desc">Choisissez l&apos;agent du tableau, adoptez une mascotte animée ou réinitialisez la session.</string>
     <string name="tasks_coordinator_default_prompt_desc">Appliqué automatiquement à chaque échange avec le coordinateur.</string>
     <string name="tasks_coordinator_checkin_heading">Pointages planifiés</string>

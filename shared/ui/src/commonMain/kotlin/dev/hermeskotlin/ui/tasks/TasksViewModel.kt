@@ -70,7 +70,6 @@ import dev.hermeskotlin.core.tasks.ApproveTaskRequest
 import dev.hermeskotlin.core.tasks.CreateProjectRequest
 import dev.hermeskotlin.core.tasks.CreateTaskRequest
 import dev.hermeskotlin.core.tasks.DirectusConfigStatus
-import dev.hermeskotlin.core.tasks.DirectusConfigUpdate
 import dev.hermeskotlin.core.tasks.DirectusProject
 import dev.hermeskotlin.core.tasks.DirectusTask
 import dev.hermeskotlin.core.tasks.DirectusTasksApi
@@ -740,59 +739,26 @@ class TasksViewModel(
         }
     }
 
-    fun saveConfig(
-        url: String,
-        token: String,
-        coordinator: DispatchCoordinatorUpdate? = null,
-    ) {
-        val gateway = boundGateway ?: return
-        viewModelScope.launch {
-            _state.update { it.copy(savingConfig = true, configError = null) }
-            val resolvedCoord = prepareCoordinatorProfileSwitch(gateway, coordinator)
-            val cleanUrl = url.trim()
-            val result = if (cleanUrl.isEmpty() && resolvedCoord != null && _state.value.config?.configured != true) {
-                directusApi.saveCoordinatorConfig(gateway.gatewayUrl, resolvedCoord)
-            } else {
-                directusApi.saveConfig(
-                    gateway.gatewayUrl,
-                    DirectusConfigUpdate(
-                        url = cleanUrl,
-                        token = token.trim().ifEmpty { null },
-                        coordinator = resolvedCoord,
-                    ),
-                )
-            }
-            when (result) {
-                is ApiResult.Success -> {
-                    if (boundGateway != gateway) return@launch
-                    _state.update { it.copy(savingConfig = false, config = result.value, configError = null) }
-                    dispatchStore?.syncCoordinator(gateway.gatewayUrl, result.value.coordinator)
-                    refreshCheckinEligibility()
-                    refresh()
-                }
-                is ApiResult.Failed -> if (boundGateway == gateway) _state.update { it.copy(savingConfig = false, configError = result.message) }
-                is ApiResult.Unavailable -> if (boundGateway == gateway) _state.update { it.copy(savingConfig = false, configError = result.message) }
-                is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited ->
-                    if (boundGateway == gateway) _state.update { it.copy(savingConfig = false, sessionExpired = true) }
-            }
-        }
-    }
-
     fun saveCoordinatorConfig(update: DispatchCoordinatorUpdate) {
         val gateway = boundGateway ?: return
         viewModelScope.launch {
+            _state.update { it.copy(savingConfig = true, configError = null) }
             val resolved = prepareCoordinatorProfileSwitch(gateway, update) ?: update
             when (val res = directusApi.saveCoordinatorConfig(gateway.gatewayUrl, resolved)) {
                 is ApiResult.Success -> {
                     if (boundGateway != gateway) return@launch
-                    _state.update { it.copy(config = res.value) }
+                    _state.update { it.copy(savingConfig = false, config = res.value, configError = null) }
                     dispatchStore?.syncCoordinator(gateway.gatewayUrl, res.value.coordinator)
                     refreshCheckinEligibility()
                 }
-                is ApiResult.Failed -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
-                is ApiResult.Unavailable -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.Failed -> if (boundGateway == gateway) {
+                    _state.update { it.copy(savingConfig = false, configError = res.message, actionFeedback = res.message) }
+                }
+                is ApiResult.Unavailable -> if (boundGateway == gateway) {
+                    _state.update { it.copy(savingConfig = false, configError = res.message, actionFeedback = res.message) }
+                }
                 is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited ->
-                    if (boundGateway == gateway) _state.update { it.copy(sessionExpired = true) }
+                    if (boundGateway == gateway) _state.update { it.copy(savingConfig = false, sessionExpired = true) }
             }
         }
     }

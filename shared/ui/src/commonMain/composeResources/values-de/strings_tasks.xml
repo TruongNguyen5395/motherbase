@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tasks_title">Dispatch</string>
-    <string name="tasks_subtitle">Directus Command Board</string>
+    <string name="tasks_subtitle">Command Board</string>
     <string name="tasks_priority_toggle">Handlungsbedarf</string>
     <string name="tasks_priority_section">Handlungsbedarf (%1$d)</string>
     <string name="tasks_unassigned_project">Ohne Projekt</string>
@@ -9,16 +9,10 @@
     <string name="tasks_hide_done">Erledigte ausblenden</string>
     <string name="tasks_new_task">Neue Aufgabe</string>
     <string name="tasks_new_project">Neues Projekt</string>
-    <string name="tasks_setup_directus">Directus verbinden</string>
-    <string name="tasks_setup_hint">Gib deine Directus-URL und dein API-Token einmal auf dem Gateway ein, um Aufgaben geräteübergreifend zu synchronisieren.</string>
-    <string name="tasks_directus_url">Directus-URL</string>
-    <string name="tasks_directus_url_hint">https://directus.example.com</string>
-    <string name="tasks_directus_token">API-Token</string>
-    <string name="tasks_directus_token_keep">Leer lassen, um gespeichertes Token zu behalten (%1$s)</string>
-    <string name="tasks_save_connect">Testen und speichern</string>
-    <string name="tasks_testing">Verbindung wird getestet…</string>
-    <string name="tasks_empty_board">Keine offenen Aufgaben in Directus</string>
-    <string name="tasks_empty_board_detail">Erstelle eine Aufgabe oder synchronisiere mit Directus, um nach Projekt zu ordnen.</string>
+    <string name="tasks_setup_hint">Aktiviere das Aufgaben-Plugin auf deinem Gateway, um Aufgaben und Projekte geräteübergreifend zu verwalten.</string>
+    <string name="tasks_testing">Wird gespeichert…</string>
+    <string name="tasks_empty_board">Keine offenen Aufgaben</string>
+    <string name="tasks_empty_board_detail">Erstelle eine Aufgabe, um sie nach Projekt zu ordnen.</string>
     <string name="tasks_empty_priority">Nichts wartet auf Freigabe.</string>
     <string name="tasks_project_count">%1$d Aufgaben</string>
     <string name="tasks_project_name">Projektname</string>
@@ -52,7 +46,7 @@
     <string name="tasks_assign_project">Projekt zuweisen</string>
     <string name="tasks_close_inspector">Details schließen</string>
     <string name="tasks_error_load">Aufgaben konnten nicht geladen werden</string>
-    <string name="tasks_plugin_missing">Directus-Plugin auf diesem Gateway nicht verfügbar</string>
+    <string name="tasks_plugin_missing">Aufgaben-Plugin auf diesem Gateway nicht verfügbar</string>
     <string name="tasks_attention_plans">Wartet auf Freigabe (%1$d)</string>
     <string name="tasks_attention_risks">Blockiert oder überfällig (%1$d)</string>
     <string name="tasks_attention_empty_compact">Handlungsbedarf (0) · Keine offenen Pläne oder überfälligen Aufgaben</string>
@@ -93,9 +87,7 @@
     <string name="tasks_coordinator_checkin_window">Zeitfenster (± Minuten)</string>
     <string name="tasks_coordinator_session_reset_done">Neue Koordinator-Sitzung gestartet.</string>
     <string name="tasks_dispatch_settings_title">Dispatch&apos;s Setting</string>
-    <string name="tasks_dispatch_settings_subtitle">Directus-Verbindung, Koordinator-Agent, Pet-Maskottchen und Check-in-Regeln konfigurieren.</string>
-    <string name="tasks_directus_section_title">Directus-Verbindung</string>
-    <string name="tasks_directus_section_desc">Wird einmalig auf dem Gateway gespeichert, um Projekte und Aufgaben geräteübergreifend zu synchronisieren.</string>
+    <string name="tasks_dispatch_settings_subtitle">Koordinator-Agent, Pet-Maskottchen und Check-in-Regeln konfigurieren.</string>
     <string name="tasks_coordinator_settings_desc">Wähle das Agenten-Profil für Dispatch, ein animiertes Pet oder starte eine neue Sitzung.</string>
     <string name="tasks_coordinator_default_prompt_desc">Wird bei jedem Gespräch automatisch berücksichtigt.</string>
     <string name="tasks_coordinator_checkin_heading">Geplante Check-ins</string>

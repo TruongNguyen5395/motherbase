@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tasks_title">Dispatch</string>
-    <string name="tasks_subtitle">Directus Command Board</string>
+    <string name="tasks_subtitle">Command Board</string>
     <string name="tasks_priority_toggle">Needs attention</string>
     <string name="tasks_priority_section">Needs attention (%1$d)</string>
     <string name="tasks_unassigned_project">Unassigned project</string>
@@ -9,16 +9,10 @@
     <string name="tasks_hide_done">Hide done</string>
     <string name="tasks_new_task">New task</string>
     <string name="tasks_new_project">New project</string>
-    <string name="tasks_setup_directus">Connect Directus</string>
-    <string name="tasks_setup_hint">Enter your Directus URL and API token once on the gateway to sync tasks and projects across devices.</string>
-    <string name="tasks_directus_url">Directus URL</string>
-    <string name="tasks_directus_url_hint">https://directus.example.com</string>
-    <string name="tasks_directus_token">API token</string>
-    <string name="tasks_directus_token_keep">Leave empty to keep saved token (%1$s)</string>
-    <string name="tasks_save_connect">Test and save</string>
-    <string name="tasks_testing">Testing connection…</string>
-    <string name="tasks_empty_board">No open tasks in Directus</string>
-    <string name="tasks_empty_board_detail">Create a task or sync from Directus to organize by project.</string>
+    <string name="tasks_setup_hint">Enable the Tasks plugin on your gateway to manage tasks and projects across devices.</string>
+    <string name="tasks_testing">Saving…</string>
+    <string name="tasks_empty_board">No open tasks</string>
+    <string name="tasks_empty_board_detail">Create a task to organize by project.</string>
     <string name="tasks_empty_priority">Nothing waiting for approval.</string>
     <string name="tasks_project_count">%1$d tasks</string>
     <string name="tasks_project_name">Project name</string>
@@ -52,7 +46,7 @@
     <string name="tasks_assign_project">Assign project</string>
     <string name="tasks_close_inspector">Close details</string>
     <string name="tasks_error_load">Could not load tasks</string>
-    <string name="tasks_plugin_missing">Directus plugin not available on this gateway</string>
+    <string name="tasks_plugin_missing">Tasks plugin not available on this gateway</string>
     <string name="tasks_attention_plans">Waiting for approval (%1$d)</string>
     <string name="tasks_attention_risks">Blocked or overdue (%1$d)</string>
     <string name="tasks_attention_empty_compact">Needs attention (0) · No pending plans or blocked/overdue tasks</string>
@@ -93,9 +87,7 @@
     <string name="tasks_coordinator_checkin_window">Window (± minutes)</string>
     <string name="tasks_coordinator_session_reset_done">Started a fresh coordinator session.</string>
     <string name="tasks_dispatch_settings_title">Dispatch&apos;s Setting</string>
-    <string name="tasks_dispatch_settings_subtitle">Configure the Directus workspace connection, Dispatch coordinator agent, pet mascot, and check-in rules.</string>
-    <string name="tasks_directus_section_title">Directus connection</string>
-    <string name="tasks_directus_section_desc">Saved once on the gateway to sync projects and tasks across all devices.</string>
+    <string name="tasks_dispatch_settings_subtitle">Configure the Dispatch coordinator agent, pet mascot, and check-in rules.</string>
     <string name="tasks_coordinator_settings_desc">Select which agent coordinates the board, adopt an animated pet, or start a fresh coordinator session.</string>
     <string name="tasks_coordinator_default_prompt_desc">Applied on every turn so the coordinator weighs your standing constraints across projects.</string>
     <string name="tasks_coordinator_checkin_heading">Scheduled check-ins</string>

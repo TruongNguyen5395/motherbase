@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tasks_title">Dispatch</string>
-    <string name="tasks_subtitle">Painel Directus</string>
+    <string name="tasks_subtitle">Painel de comando</string>
     <string name="tasks_priority_toggle">Requer atenção</string>
     <string name="tasks_priority_section">Requer atenção (%1$d)</string>
     <string name="tasks_unassigned_project">Sem projeto</string>
@@ -9,16 +9,10 @@
     <string name="tasks_hide_done">Ocultar concluídas</string>
     <string name="tasks_new_task">Nova tarefa</string>
     <string name="tasks_new_project">Novo projeto</string>
-    <string name="tasks_setup_directus">Conectar Directus</string>
-    <string name="tasks_setup_hint">Informe a URL e o token de API do Directus uma vez no gateway para sincronizar tarefas e projetos.</string>
-    <string name="tasks_directus_url">URL do Directus</string>
-    <string name="tasks_directus_url_hint">https://directus.example.com</string>
-    <string name="tasks_directus_token">Token da API</string>
-    <string name="tasks_directus_token_keep">Deixe vazio para manter o token salvo (%1$s)</string>
-    <string name="tasks_save_connect">Testar e salvar</string>
-    <string name="tasks_testing">Testando conexão…</string>
-    <string name="tasks_empty_board">Nenhuma tarefa aberta no Directus</string>
-    <string name="tasks_empty_board_detail">Crie uma tarefa ou sincronize do Directus para organizar por projeto.</string>
+    <string name="tasks_setup_hint">Ative o plugin de tarefas no seu gateway para gerenciar tarefas e projetos entre dispositivos.</string>
+    <string name="tasks_testing">Salvando…</string>
+    <string name="tasks_empty_board">Nenhuma tarefa aberta</string>
+    <string name="tasks_empty_board_detail">Crie uma tarefa para organizar por projeto.</string>
     <string name="tasks_empty_priority">Nada aguardando aprovação.</string>
     <string name="tasks_project_count">%1$d tarefas</string>
     <string name="tasks_project_name">Nome do projeto</string>
@@ -52,7 +46,7 @@
     <string name="tasks_assign_project">Atribuir projeto</string>
     <string name="tasks_close_inspector">Fechar detalhes</string>
     <string name="tasks_error_load">Não foi possível carregar as tarefas</string>
-    <string name="tasks_plugin_missing">Plugin do Directus indisponível neste gateway</string>
+    <string name="tasks_plugin_missing">Plugin de tarefas indisponível neste gateway</string>
     <string name="tasks_attention_plans">Aguardando aprovação (%1$d)</string>
     <string name="tasks_attention_risks">Bloqueadas ou atrasadas (%1$d)</string>
     <string name="tasks_attention_empty_compact">Requer atenção (0) · Sem planos pendentes ou tarefas atrasadas</string>
@@ -93,9 +87,7 @@
     <string name="tasks_coordinator_checkin_window">Janela (± minutos)</string>
     <string name="tasks_coordinator_session_reset_done">Nova sessão de coordenador iniciada.</string>
     <string name="tasks_dispatch_settings_title">Dispatch&apos;s Setting</string>
-    <string name="tasks_dispatch_settings_subtitle">Configure a conexão Directus, o agente coordenador, mascote e regras de check-in.</string>
-    <string name="tasks_directus_section_title">Conexão Directus</string>
-    <string name="tasks_directus_section_desc">Salvo no gateway para sincronizar tarefas e projetos entre dispositivos.</string>
+    <string name="tasks_dispatch_settings_subtitle">Configure o agente coordenador, mascote e regras de check-in.</string>
     <string name="tasks_coordinator_settings_desc">Escolha o perfil do coordenador, adote um mascote animado ou reinicie a sessão.</string>
     <string name="tasks_coordinator_default_prompt_desc">Considerado automaticamente em todas as conversas do coordenador.</string>
     <string name="tasks_coordinator_checkin_heading">Check-ins agendados</string>

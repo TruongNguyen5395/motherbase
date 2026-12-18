@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tasks_title">Dispatch</string>
-    <string name="tasks_subtitle">Directus 指挥看板</string>
+    <string name="tasks_subtitle">指挥看板</string>
     <string name="tasks_priority_toggle">需要关注</string>
     <string name="tasks_priority_section">需要关注 (%1$d)</string>
     <string name="tasks_unassigned_project">未分配项目</string>
@@ -9,16 +9,10 @@
     <string name="tasks_hide_done">隐藏已完成</string>
     <string name="tasks_new_task">新建任务</string>
     <string name="tasks_new_project">新建项目</string>
-    <string name="tasks_setup_directus">连接 Directus</string>
-    <string name="tasks_setup_hint">在网关中填写一次 Directus 地址和 API Token，即可跨设备同步任务与项目。</string>
-    <string name="tasks_directus_url">Directus 地址</string>
-    <string name="tasks_directus_url_hint">https://directus.example.com</string>
-    <string name="tasks_directus_token">API Token</string>
-    <string name="tasks_directus_token_keep">留空以保留已保存的 Token (%1$s)</string>
-    <string name="tasks_save_connect">测试并保存</string>
-    <string name="tasks_testing">正在测试连接…</string>
-    <string name="tasks_empty_board">Directus 中暂无未完成任务</string>
-    <string name="tasks_empty_board_detail">创建任务或从 Directus 同步以按项目组织。</string>
+    <string name="tasks_setup_hint">请在网关上启用任务插件，以跨设备管理任务与项目。</string>
+    <string name="tasks_testing">正在保存…</string>
+    <string name="tasks_empty_board">暂无未完成任务</string>
+    <string name="tasks_empty_board_detail">创建任务以按项目组织。</string>
     <string name="tasks_empty_priority">暂无等待审批的任务。</string>
     <string name="tasks_project_count">%1$d 个任务</string>
     <string name="tasks_project_name">项目名称</string>
@@ -52,7 +46,7 @@
     <string name="tasks_assign_project">分配项目</string>
     <string name="tasks_close_inspector">关闭详情</string>
     <string name="tasks_error_load">无法加载任务</string>
-    <string name="tasks_plugin_missing">当前网关未启用 Directus 插件</string>
+    <string name="tasks_plugin_missing">当前网关未启用任务插件</string>
     <string name="tasks_attention_plans">待审批 (%1$d)</string>
     <string name="tasks_attention_risks">阻塞或已逾期 (%1$d)</string>
     <string name="tasks_attention_empty_compact">需要关注 (0) · 暂无待批方案或逾期阻塞任务</string>
@@ -93,9 +87,7 @@
     <string name="tasks_coordinator_checkin_window">时间窗口（± 分钟）</string>
     <string name="tasks_coordinator_session_reset_done">已开启新的协调员会话。</string>
     <string name="tasks_dispatch_settings_title">Dispatch&apos;s Setting</string>
-    <string name="tasks_dispatch_settings_subtitle">配置 Directus 连接、协调智能体、桌面宠物以及定时签到规则。</string>
-    <string name="tasks_directus_section_title">Directus 连接</string>
-    <string name="tasks_directus_section_desc">保存在网关端，用于在所有设备间同步项目与任务看板。</string>
+    <string name="tasks_dispatch_settings_subtitle">配置协调智能体、桌面宠物以及定时签到规则。</string>
     <string name="tasks_coordinator_settings_desc">选择协调看板的智能体配置、领养动态宠物或重置当前会话。</string>
     <string name="tasks_coordinator_default_prompt_desc">在每次对话与签到时自动作为全局准则考虑。</string>
     <string name="tasks_coordinator_checkin_heading">定时签到</string>

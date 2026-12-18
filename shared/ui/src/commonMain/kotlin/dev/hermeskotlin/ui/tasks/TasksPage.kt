@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -260,8 +259,6 @@ import kotlin.math.roundToInt
 
 internal data class TasksBoardActions(
     val onRefresh: () -> Unit = {},
-    val onSaveConfig: (url: String, token: String) -> Unit = { _, _ -> },
-    val onSaveConfigAndCoordinator: (url: String, token: String, coordinator: DispatchCoordinatorUpdate?) -> Unit = { u, t, _ -> onSaveConfig(u, t) },
     val onSaveCoordinatorConfig: (DispatchCoordinatorUpdate) -> Unit = {},
     val onTogglePriorityStrip: (Boolean) -> Unit = {},
     val onSetBoardViewMode: (TasksBoardViewMode) -> Unit = {},
@@ -467,8 +464,6 @@ internal fun TasksPage(
     val actions = remember(viewModel, settingsStore) {
         TasksBoardActions(
             onRefresh = viewModel::refresh,
-            onSaveConfig = { url, token -> viewModel.saveConfig(url, token) },
-            onSaveConfigAndCoordinator = viewModel::saveConfig,
             onSaveCoordinatorConfig = viewModel::saveCoordinatorConfig,
             onTogglePriorityStrip = viewModel::togglePriorityStrip,
             onSetBoardViewMode = viewModel::setBoardViewMode,
@@ -859,7 +854,7 @@ internal fun TasksBoardContent(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     state.loading && state.tasks.isEmpty() && !configured -> ListSkeleton()
-                    state.pluginMissing -> EmptyState(
+                    state.pluginMissing || (state.config != null && !configured) -> EmptyState(
                         icon = Lucide.TriangleAlert,
                         title = stringResource(Res.string.tasks_plugin_missing),
                         body = state.error ?: stringResource(Res.string.tasks_setup_hint),
@@ -872,14 +867,6 @@ internal fun TasksBoardContent(
                                 leadingIcon = Lucide.RefreshCw,
                             )
                         },
-                    )
-                    state.config != null && !configured -> DirectusSetupPanel(
-                        config = state.config,
-                        bots = state.bots,
-                        botAvatars = state.botAvatars,
-                        saving = state.savingConfig,
-                        error = state.configError,
-                        onSave = actions.onSaveConfigAndCoordinator,
                     )
                     state.boardViewMode == TasksBoardViewMode.COMPLETED -> CompletedTasksBoard(
                         state = state,
@@ -947,8 +934,8 @@ internal fun TasksBoardContent(
             onOpenPetPicker = onOpenPetPicker,
             onResetCoordinatorSession = actions.onResetCoordinatorSession,
             onDismiss = { setupDialogOpen = false },
-            onSave = { url, token, coordUpdate ->
-                actions.onSaveConfigAndCoordinator(url, token, coordUpdate)
+            onSave = { coordUpdate ->
+                actions.onSaveCoordinatorConfig(coordUpdate)
                 setupDialogOpen = false
             },
         )
@@ -1179,72 +1166,6 @@ private fun BoardControlsBar(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun DirectusSetupPanel(
-    config: dev.hermeskotlin.core.tasks.DirectusConfigStatus?,
-    bots: List<Bot>,
-    botAvatars: Map<String, ByteArray>,
-    saving: Boolean,
-    error: String?,
-    onSave: (url: String, token: String, coordinator: DispatchCoordinatorUpdate?) -> Unit,
-) {
-    val urlState = rememberTextFieldState(config?.url.orEmpty())
-    val tokenState = rememberTextFieldState("")
-
-    Box(
-        Modifier.fillMaxSize().verticalScrollWithBar().padding(16.dp),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        val shape = RoundedCornerShape(Theme[radii][radiusLarge])
-        Column(
-            Modifier
-                .widthIn(max = 480.dp)
-                .fillMaxWidth()
-                .clip(shape)
-                .background(Theme[colors][surface])
-                .border(1.dp, Theme[colors][stroke], shape)
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(
-                stringResource(Res.string.tasks_setup_directus),
-                style = Theme[typography][heading],
-                color = Theme[colors][textColor],
-            )
-            Text(
-                stringResource(Res.string.tasks_setup_hint),
-                style = Theme[typography][bodySmall],
-                color = Theme[colors][textSecondary],
-            )
-            TextField(
-                state = urlState,
-                label = stringResource(Res.string.tasks_directus_url),
-                placeholder = stringResource(Res.string.tasks_directus_url_hint),
-            )
-            TextField(
-                state = tokenState,
-                label = stringResource(Res.string.tasks_directus_token),
-                placeholder = config?.tokenPreview?.takeIf { it.isNotBlank() }?.let {
-                    stringResource(Res.string.tasks_directus_token_keep, it)
-                },
-                password = true,
-            )
-            if (error != null) {
-                Text(error, style = Theme[typography][bodySmall], color = Theme[colors][danger])
-            }
-            val urlText = urlState.text.toString().trim()
-            val canSave = !saving && urlText.isNotBlank() && (tokenState.text.toString().trim().isNotBlank() || config?.tokenSet == true)
-            Button(
-                text = stringResource(if (saving) Res.string.tasks_testing else Res.string.tasks_save_connect),
-                onClick = { onSave(urlText, tokenState.text.toString(), null) },
-                enabled = canSave,
-                loading = saving,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }
@@ -3408,10 +3329,8 @@ private fun DirectusSetupDialog(
     onOpenPetPicker: ((String) -> Unit)? = null,
     onResetCoordinatorSession: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    onSave: (url: String, token: String, coordinator: DispatchCoordinatorUpdate?) -> Unit,
+    onSave: (DispatchCoordinatorUpdate) -> Unit,
 ) {
-    val urlState = rememberTextFieldState(config?.url.orEmpty())
-    val tokenState = rememberTextFieldState("")
     val coord = config?.coordinator ?: DispatchCoordinatorConfig()
     var selectedProfile by remember(coord.profile) { mutableStateOf(coord.profile.ifBlank { Bot.DEFAULT }) }
     val promptState = rememberTextFieldState(coord.defaultPrompt)
@@ -3424,8 +3343,7 @@ private fun DirectusSetupDialog(
     }
     var editingRule by remember { mutableStateOf<EditingCheckinState?>(null) }
 
-    val urlText = urlState.text.toString().trim()
-    val canSave = !saving && urlText.isNotBlank() && (tokenState.text.toString().trim().isNotBlank() || config?.tokenSet == true)
+    val canSave = !saving
     Dialog(
         visible = true,
         onDismissRequest = onDismiss,
@@ -3453,8 +3371,6 @@ private fun DirectusSetupDialog(
                     val enabledTimes = normalizedSchedules.filter { it.enabled }.map { it.time }.distinct()
                     val fallbackWindow = normalizedSchedules.firstOrNull()?.windowMinutes ?: coord.windowMinutes
                     onSave(
-                        urlText,
-                        tokenState.text.toString(),
                         DispatchCoordinatorUpdate(
                             profile = selectedProfile,
                             defaultPrompt = promptState.text.toString().trim(),
@@ -3479,51 +3395,6 @@ private fun DirectusSetupDialog(
                 .verticalScrollWithBar(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SettingsSectionCard(
-                title = stringResource(Res.string.tasks_directus_section_title),
-                description = stringResource(Res.string.tasks_directus_section_desc),
-            ) {
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val tokenHint = config?.tokenPreview?.takeIf { it.isNotBlank() }?.let {
-                        stringResource(Res.string.tasks_directus_token_keep, it)
-                    }
-                    if (maxWidth >= 520.dp) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            TextField(
-                                state = urlState,
-                                modifier = Modifier.weight(1f),
-                                label = stringResource(Res.string.tasks_directus_url),
-                                placeholder = stringResource(Res.string.tasks_directus_url_hint),
-                            )
-                            TextField(
-                                state = tokenState,
-                                modifier = Modifier.weight(1f),
-                                label = stringResource(Res.string.tasks_directus_token),
-                                placeholder = tokenHint,
-                                password = true,
-                            )
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            TextField(
-                                state = urlState,
-                                label = stringResource(Res.string.tasks_directus_url),
-                                placeholder = stringResource(Res.string.tasks_directus_url_hint),
-                            )
-                            TextField(
-                                state = tokenState,
-                                label = stringResource(Res.string.tasks_directus_token),
-                                placeholder = tokenHint,
-                                password = true,
-                            )
-                        }
-                    }
-                }
-            }
-
             CoordinatorSettingsSection(
                 bots = bots,
                 botAvatars = botAvatars,
