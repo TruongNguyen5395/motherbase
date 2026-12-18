@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hermeskotlin.core.bots.Bot
 import dev.hermeskotlin.core.bots.BotsApi
+import dev.hermeskotlin.core.cache.OfflineCache
 import dev.hermeskotlin.core.calendar.CalendarApi
 import dev.hermeskotlin.core.calendar.CreateTimeBlockRequest
 import dev.hermeskotlin.core.calendar.DispatchCalendarTask
@@ -94,8 +95,11 @@ import dev.hermeskotlin.ui.chat.ModelPickerState
 import dev.hermeskotlin.ui.chat.PendingSwitch
 import dev.hermeskotlin.ui.components.localMoment
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,6 +110,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -291,6 +296,9 @@ data class TasksUiState(
         get() = buildAttentionSplit(tasks, todayEpochDay, replyBadges)
 }
 
+private const val CHANNEL_MESSAGES_CACHE_LIMIT = 24
+private const val CHANNEL_MESSAGES_FETCH_LIMIT = 30
+
 @OptIn(ExperimentalUuidApi::class, ExperimentalTime::class)
 class TasksViewModel(
     private val directusApi: DirectusTasksApi,
@@ -307,6 +315,7 @@ class TasksViewModel(
     private val attentionTracker: AttentionTracker? = null,
     private val calendarApi: CalendarApi? = null,
     private val settingsStore: SettingsStore? = null,
+    private val offlineCache: OfflineCache? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -331,11 +340,13 @@ class TasksViewModel(
     private var externalViewingChannelId: String? = null
     private var lastStreamEventAtMs: Long = 0L
     private var turnPollJob: Job? = null
+    private var channelLoadJob: Job? = null
     private var modelsLoadJob: Job? = null
     private var roomSeenJob: Job? = null
     private var refreshJob: Job? = null
     private var completedLoadJob: Job? = null
     private var completedQueryDebounceJob: Job? = null
+    private val channelMessagesCache = LinkedHashMap<String, List<ChannelChatLine>>()
     private val reconciledClosedTaskIds = HashSet<String>()
     private var fetchingBoard: Boolean = false
     private var pageVisible: Boolean = false
@@ -455,10 +466,12 @@ class TasksViewModel(
         }
         refreshJob?.cancel()
         turnPollJob?.cancel()
+        channelLoadJob?.cancel()
         modelsLoadJob?.cancel()
         roomSeenJob?.cancel()
         completedLoadJob?.cancel()
         completedQueryDebounceJob?.cancel()
+        channelMessagesCache.clear()
         reconciledClosedTaskIds.clear()
         activeRuntimeSessionId = null
         activeRuntimeChannelId = null
@@ -948,17 +961,22 @@ class TasksViewModel(
         externalViewingChannelId = null
         pendingExternalOpen = null
         turnPollJob?.cancel()
+        channelLoadJob?.cancel()
         modelsLoadJob?.cancel()
         activeRuntimeSessionId = null
         activeRuntimeChannelId = null
         val targetTask = taskId?.let { id -> _state.value.findTask(id) }
         val preferredChannelIdx = targetTask?.let { preferredChannelIndex(it, preferredChannelId) } ?: 0
+        val gateway = boundGateway
+        val targetChannel = targetTask?.channels?.getOrNull(preferredChannelIdx)
+        val cached = cachedChannelMessages(gateway, targetChannel)
         _state.update {
             it.copy(
                 selectedTaskId = taskId,
                 coordinatorOpen = false,
                 activeChannelIdx = preferredChannelIdx,
-                channelMessages = emptyList(),
+                channelLoading = gateway != null && targetChannel != null && cached.isEmpty(),
+                channelMessages = cached,
                 channelAttachments = emptyList(),
                 channelChatState = ChatState(),
                 modelPicker = ModelPickerState(),
@@ -968,9 +986,9 @@ class TasksViewModel(
                 channelInputRequests = emptyList(),
             )
         }
-        val gateway = boundGateway ?: return
+        if (gateway == null) return
         val task = _state.value.selectedTask ?: return
-        viewModelScope.launch { loadChannelLog(gateway, task, preferredChannelIdx) }
+        channelLoadJob = viewModelScope.launch { loadChannelLog(gateway, task, preferredChannelIdx) }
         if (task.channels.isEmpty()) loadModels(withPrices = false)
     }
 
@@ -1111,15 +1129,20 @@ class TasksViewModel(
         val alreadyOpen = _state.value.coordinatorOpen
         if (!alreadyOpen) {
             turnPollJob?.cancel()
+            channelLoadJob?.cancel()
             modelsLoadJob?.cancel()
             activeRuntimeSessionId = null
             activeRuntimeChannelId = null
+            val gateway = boundGateway
+            val coordChannel = _state.value.coordinatorChannel
+            val cached = cachedChannelMessages(gateway, coordChannel)
             _state.update {
                 it.copy(
                     selectedTaskId = null,
                     coordinatorOpen = true,
                     activeChannelIdx = 0,
-                    channelMessages = emptyList(),
+                    channelLoading = gateway != null && coordChannel != null && cached.isEmpty(),
+                    channelMessages = cached,
                     channelAttachments = emptyList(),
                     channelChatState = ChatState(),
                     modelPicker = ModelPickerState(),
@@ -1133,7 +1156,7 @@ class TasksViewModel(
         val gateway = boundGateway ?: return
         val channel = _state.value.coordinatorChannel
         if (channel != null && !alreadyOpen) {
-            viewModelScope.launch { loadCoordinatorLog(gateway) }
+            channelLoadJob = viewModelScope.launch { loadCoordinatorLog(gateway) }
         } else if (channel == null) {
             loadModels(withPrices = false)
         }
@@ -1146,6 +1169,7 @@ class TasksViewModel(
     fun closeCoordinator() {
         if (!_state.value.coordinatorOpen) return
         turnPollJob?.cancel()
+        channelLoadJob?.cancel()
         modelsLoadJob?.cancel()
         activeRuntimeSessionId = null
         activeRuntimeChannelId = null
@@ -1494,13 +1518,18 @@ class TasksViewModel(
         val task = _state.value.selectedTask ?: return
         if (index !in task.channels.indices) return
         turnPollJob?.cancel()
+        channelLoadJob?.cancel()
         modelsLoadJob?.cancel()
         activeRuntimeSessionId = null
         activeRuntimeChannelId = null
+        val gateway = boundGateway
+        val channel = task.channels[index]
+        val cached = cachedChannelMessages(gateway, channel)
         _state.update {
             it.copy(
                 activeChannelIdx = index,
-                channelMessages = emptyList(),
+                channelLoading = gateway != null && !externalContextOnly && cached.isEmpty(),
+                channelMessages = cached,
                 channelChatState = ChatState(),
                 modelPicker = ModelPickerState(),
                 channelError = null,
@@ -1509,15 +1538,14 @@ class TasksViewModel(
                 channelInputRequests = emptyList(),
             )
         }
-        val gateway = boundGateway ?: return
-        val channel = task.channels[index]
+        if (gateway == null) return
         if (externalContextOnly) {
             if (channel.id != externalViewingChannelId) {
                 viewModelScope.launch { emitOpenChannelNav(task, channel) }
             }
             return
         }
-        viewModelScope.launch { loadChannelLog(gateway, task, index) }
+        channelLoadJob = viewModelScope.launch { loadChannelLog(gateway, task, index) }
     }
 
     fun addAttachments(picked: List<OutgoingAttachment>) {
@@ -1693,13 +1721,81 @@ class TasksViewModel(
 
     fun refreshActiveChannel() {
         val gateway = boundGateway ?: return
+        channelLoadJob?.cancel()
         if (_state.value.coordinatorOpen) {
-            viewModelScope.launch { loadCoordinatorLog(gateway, attachSession = true) }
+            channelLoadJob = viewModelScope.launch { loadCoordinatorLog(gateway, attachSession = true) }
             return
         }
         val task = _state.value.selectedTask ?: return
         val idx = _state.value.activeChannelIdx
-        viewModelScope.launch { loadChannelLog(gateway, task, idx) }
+        channelLoadJob = viewModelScope.launch { loadChannelLog(gateway, task, idx) }
+    }
+
+    private data class SessionFetchResult(
+        val lines: List<ChannelChatLine>,
+        val rawRows: List<SessionMessage> = emptyList(),
+        val error: String? = null,
+    )
+
+    private fun channelCacheKey(gateway: SavedGateway, channel: TaskChannel): String =
+        "${gateway.gatewayUrl.value}|${if (channel.isRoom) "room" else "session"}|${channel.profile.orEmpty()}|${channel.id}"
+
+    private fun cachedChannelMessages(gateway: SavedGateway?, channel: TaskChannel?): List<ChannelChatLine> {
+        if (gateway == null || channel == null) return emptyList()
+        val key = channelCacheKey(gateway, channel)
+        val hit = channelMessagesCache.remove(key) ?: return emptyList()
+        channelMessagesCache[key] = hit
+        return hit
+    }
+
+    private fun cacheChannelMessages(gateway: SavedGateway, channel: TaskChannel, lines: List<ChannelChatLine>) {
+        if (lines.isEmpty()) return
+        val key = channelCacheKey(gateway, channel)
+        channelMessagesCache.remove(key)
+        channelMessagesCache[key] = lines
+        while (channelMessagesCache.size > CHANNEL_MESSAGES_CACHE_LIMIT) {
+            val oldest = channelMessagesCache.entries.firstOrNull()?.key ?: break
+            channelMessagesCache.remove(oldest)
+        }
+    }
+
+    private suspend fun warmChannelFromOfflineCache(
+        gateway: SavedGateway,
+        channel: TaskChannel,
+        isStillActive: () -> Boolean,
+    ): Int? {
+        val cache = offlineCache ?: return null
+        if (channel.isRoom || _state.value.channelMessages.isNotEmpty()) return null
+        val saved = cache.savedTranscript(gateway.gatewayUrl, channel.profile, channel.id) ?: return 0
+        if (saved.rows.isEmpty()) return 0
+        val parsed = withContext(Dispatchers.Default) {
+            parseSessionChatLines(saved.rows, channel.profile, liveSessionId = saved.rowsSessionId ?: channel.id)
+        }
+        if (parsed.isNotEmpty()) {
+            cacheChannelMessages(gateway, channel, parsed)
+            if (isStillActive()) {
+                _state.update { cur ->
+                    if (cur.channelMessages.isNotEmpty()) cur
+                    else cur.copy(channelMessages = parsed, channelLoading = false)
+                }
+            }
+        }
+        return saved.rows.size
+    }
+
+    private fun persistSessionTranscriptIfNotSmaller(
+        gateway: SavedGateway,
+        channel: TaskChannel,
+        rows: List<SessionMessage>,
+        previousSavedCount: Int?,
+    ) {
+        val cache = offlineCache ?: return
+        if (channel.isRoom || rows.isEmpty()) return
+        // Avoid truncating a fuller offline transcript saved by fullscreen ChatViewModel.
+        if (previousSavedCount == null || previousSavedCount > rows.size) return
+        viewModelScope.launch {
+            cache.saveTranscript(gateway.gatewayUrl, channel.profile, channel.id, rows, channel.id)
+        }
     }
 
     private suspend fun loadCoordinatorLog(
@@ -1713,23 +1809,32 @@ class TasksViewModel(
         if (_state.value.channelMessages.isEmpty()) {
             _state.update { it.copy(channelLoading = true, channelError = null) }
         }
-        val linesResult = fetchSessionLines(gateway, channel)
+        val savedCount = warmChannelFromOfflineCache(gateway, channel) {
+            boundGateway == gateway && _state.value.coordinatorOpen && _state.value.coordinatorChannel?.id == channel.id
+        }
+        val fetchResult = fetchSessionLines(gateway, channel)
+        if (fetchResult.error == null) {
+            persistSessionTranscriptIfNotSmaller(gateway, channel, fetchResult.rawRows, savedCount)
+        }
         if (boundGateway != gateway || !_state.value.coordinatorOpen || _state.value.coordinatorChannel?.id != channel.id) return
+        var finalMessages: List<ChannelChatLine> = emptyList()
         _state.update { cur ->
-            val fetched = linesResult.first
+            val fetched = fetchResult.lines
             val hasStreaming = cur.channelMessages.any { it.streaming }
             val merged = when {
-                linesResult.second != null && cur.channelMessages.isNotEmpty() -> cur.channelMessages
+                fetchResult.error != null && cur.channelMessages.isNotEmpty() -> cur.channelMessages
                 cur.channelTurnRunning && hasStreaming -> cur.channelMessages
                 cur.channelTurnRunning && fetched.size < cur.channelMessages.size -> cur.channelMessages
                 else -> fetched
             }
+            finalMessages = merged
             cur.copy(
                 channelLoading = false,
                 channelMessages = merged,
-                channelError = if (merged.isEmpty()) linesResult.second else null,
+                channelError = if (merged.isEmpty()) fetchResult.error else null,
             )
         }
+        cacheChannelMessages(gateway, channel, finalMessages)
         if (attachSession) {
             attachSessionChannel(channel)
         }
@@ -1738,14 +1843,19 @@ class TasksViewModel(
     private suspend fun fetchSessionLines(
         gateway: SavedGateway,
         channel: TaskChannel,
-    ): Pair<List<ChannelChatLine>, String?> =
-        when (val res = sessionsApi.messages(gateway.gatewayUrl, channel.id, limit = 80, profile = channel.profile)) {
-            is ApiResult.Success -> parseSessionChatLines(res.value.messages, channel.profile, liveSessionId = channel.id) to null
-            is ApiResult.Failed -> emptyList<ChannelChatLine>() to res.message
-            is ApiResult.Unavailable -> emptyList<ChannelChatLine>() to res.message
+    ): SessionFetchResult =
+        when (val res = sessionsApi.messages(gateway.gatewayUrl, channel.id, limit = CHANNEL_MESSAGES_FETCH_LIMIT, profile = channel.profile)) {
+            is ApiResult.Success -> {
+                val parsed = withContext(Dispatchers.Default) {
+                    parseSessionChatLines(res.value.messages, channel.profile, liveSessionId = channel.id)
+                }
+                SessionFetchResult(lines = parsed, rawRows = res.value.messages)
+            }
+            is ApiResult.Failed -> SessionFetchResult(lines = emptyList(), error = res.message)
+            is ApiResult.Unavailable -> SessionFetchResult(lines = emptyList(), error = res.message)
             is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited -> {
                 if (boundGateway == gateway) _state.update { it.copy(sessionExpired = true) }
-                emptyList<ChannelChatLine>() to null
+                SessionFetchResult(lines = emptyList())
             }
         }
 
@@ -1765,37 +1875,42 @@ class TasksViewModel(
         var latestRoomSeqLoaded: Int? = null
         val linesResult: Pair<List<ChannelChatLine>, String?> = if (channel.isRoom) {
             try {
-                val roomState = roomsApi.state(channel.id)
-                val page = roomsApi.log(channel.id, sinceSeq = 0, limit = 50)
+                val (roomState, page) = coroutineScope {
+                    val stateDeferred = async { roomsApi.state(channel.id) }
+                    val logDeferred = async { roomsApi.log(channel.id, sinceSeq = 0, limit = 50) }
+                    stateDeferred.await() to logDeferred.await()
+                }
                 latestRoomSeqLoaded = maxOf(
                     roomState.room.latestSeq ?: 0,
                     page.events.maxOfOrNull { it.seq } ?: 0,
                 ).takeIf { it > 0 }
-                val parsed = roomLines(page.events, roomState.room.members)
-                    .filterIsInstance<RoomLine.Message>()
-                    .takeLast(30)
-                    .map { msg ->
-                        val shownAttachments = msg.attachments.map { file ->
-                            ShownAttachment(
-                                key = file.attachmentId,
-                                name = file.name,
-                                kind = when (file.kind) {
-                                    "image" -> AttachmentKind.Image
-                                    "pdf" -> AttachmentKind.Pdf
-                                    else -> AttachmentKind.File
-                                },
+                val parsed = withContext(Dispatchers.Default) {
+                    roomLines(page.events, roomState.room.members)
+                        .filterIsInstance<RoomLine.Message>()
+                        .takeLast(30)
+                        .map { msg ->
+                            val shownAttachments = msg.attachments.map { file ->
+                                ShownAttachment(
+                                    key = file.attachmentId,
+                                    name = file.name,
+                                    kind = when (file.kind) {
+                                        "image" -> AttachmentKind.Image
+                                        "pdf" -> AttachmentKind.Pdf
+                                        else -> AttachmentKind.File
+                                    },
+                                )
+                            }
+                            ChannelChatLine(
+                                key = "room-${msg.seq}-${msg.eventId}",
+                                speaker = if (msg.fromUser) null else msg.speaker ?: msg.profile,
+                                text = msg.text,
+                                fromUser = msg.fromUser,
+                                profile = msg.profile,
+                                attachments = shownAttachments,
+                                timestamp = msg.createdAt,
                             )
                         }
-                        ChannelChatLine(
-                            key = "room-${msg.seq}-${msg.eventId}",
-                            speaker = if (msg.fromUser) null else msg.speaker ?: msg.profile,
-                            text = msg.text,
-                            fromUser = msg.fromUser,
-                            profile = msg.profile,
-                            attachments = shownAttachments,
-                            timestamp = msg.createdAt,
-                        )
-                    }
+                }
                 parsed to null
             } catch (e: CancellationException) {
                 throw e
@@ -1803,9 +1918,17 @@ class TasksViewModel(
                 emptyList<ChannelChatLine>() to (e.message ?: "Could not read room log")
             }
         } else {
-            fetchSessionLines(gateway, channel)
+            val savedCount = warmChannelFromOfflineCache(gateway, channel) {
+                boundGateway == gateway && _state.value.selectedTaskId == task.id && _state.value.activeChannelIdx == channelIdx
+            }
+            val fetchResult = fetchSessionLines(gateway, channel)
+            if (fetchResult.error == null) {
+                persistSessionTranscriptIfNotSmaller(gateway, channel, fetchResult.rawRows, savedCount)
+            }
+            fetchResult.lines to fetchResult.error
         }
         if (boundGateway != gateway || _state.value.selectedTaskId != task.id || _state.value.activeChannelIdx != channelIdx) return
+        var finalMessages: List<ChannelChatLine> = emptyList()
         _state.update { cur ->
             val fetched = linesResult.first
             val hasStreaming = cur.channelMessages.any { it.streaming }
@@ -1815,6 +1938,7 @@ class TasksViewModel(
                 cur.channelTurnRunning && fetched.size < cur.channelMessages.size -> cur.channelMessages
                 else -> fetched
             }
+            finalMessages = merged
             val watermark = readWatermarkFor(task)
             cur.copy(
                 channelLoading = false,
@@ -1824,6 +1948,7 @@ class TasksViewModel(
                 localUnreadTaskIds = cur.localUnreadTaskIds - task.id,
             )
         }
+        cacheChannelMessages(gateway, channel, finalMessages)
         markChannelSeen(gateway, channel, latestRoomSeqLoaded ?: task.replyStatus?.latestRoomSeq)
         if (attachSession && !channel.isRoom) {
             attachSessionChannel(channel)

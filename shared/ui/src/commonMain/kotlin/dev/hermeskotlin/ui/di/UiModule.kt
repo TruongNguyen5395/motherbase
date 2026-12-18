@@ -59,6 +59,7 @@ val uiModule = module {
             attentionTracker = getOrNull(),
             calendarApi = getOrNull(),
             settingsStore = getOrNull(),
+            offlineCache = getOrNull(),
         )
     }
     viewModel {

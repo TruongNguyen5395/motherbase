@@ -2876,4 +2876,55 @@ class TasksViewModelTest {
             h.connection.stop()
         }
     }
+
+    @Test
+    fun selectTaskShowsCachedChannelMessagesImmediatelyAndRefreshes() = runTest(dispatcher) {
+        var fetchCount = 0
+        val h = buildHarness(
+            httpRespond = { rec ->
+                when (rec.path) {
+                    "/api/plugins/directus-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/directus-tasks/board" ->
+                        HttpStatusCode.OK to boardJson
+                    "/api/sessions/sess-t1/messages" -> {
+                        fetchCount += 1
+                        val text = if (fetchCount == 1) "Cached reply." else "Fresh reply."
+                        HttpStatusCode.OK to """{"session_id":"sess-t1","messages":[{"id":$fetchCount,"role":"assistant","content":"$text"}]}"""
+                    }
+                    else -> HttpStatusCode.NotFound to "{}"
+                }
+            },
+            rpcAnswer = { method, _ ->
+                when (method) {
+                    "profiles.list" -> """{"profiles":[]}"""
+                    "projects.tree", "projects.list" -> """{"projects":[]}"""
+                    "session.resume" -> """{"session_id":"rt-1","running":false}"""
+                    else -> """{}"""
+                }
+            },
+        )
+        try {
+            h.vm.bind(gateway)
+            withTimeout(5_000) { h.vm.state.first { !it.loading && it.tasks.isNotEmpty() } }
+
+            h.vm.selectTask("t1", preferredChannelId = "sess-t1")
+            val first = withTimeout(5_000) { h.vm.state.first { !it.channelLoading && it.channelMessages.isNotEmpty() } }
+            assertEquals("Cached reply.", first.channelMessages.single().text)
+
+            h.vm.selectTask(null)
+            h.vm.selectTask("t1", preferredChannelId = "sess-t1")
+            // Immediately populated from in-memory LRU cache without showing the loading spinner.
+            assertFalse(h.vm.state.value.channelLoading)
+            assertEquals("Cached reply.", h.vm.state.value.channelMessages.single().text)
+
+            val refreshed = withTimeout(5_000) {
+                h.vm.state.first { it.channelMessages.singleOrNull()?.text == "Fresh reply." }
+            }
+            assertEquals(2, fetchCount)
+            assertFalse(refreshed.channelLoading)
+        } finally {
+            h.connection.stop()
+        }
+    }
 }

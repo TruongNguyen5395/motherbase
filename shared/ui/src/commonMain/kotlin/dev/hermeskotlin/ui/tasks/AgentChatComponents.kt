@@ -344,9 +344,18 @@ internal fun TaskChannelLog(
         if (!sessionMutationsAllowed) pendingAction = null
     }
 
+    var lastScrolledChannelId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activeChannel?.id, messages.size, lastTextLen, lastReasoningLen, lastToolsCount, lastGeneratedCount, turnRunning) {
-        if (messages.isNotEmpty() || turnRunning) {
-            scrollState.animateScrollTo(scrollState.maxValue)
+        if (messages.isEmpty() && !turnRunning) {
+            lastScrolledChannelId = null
+        } else {
+            val channelId = activeChannel?.id
+            if (channelId != lastScrolledChannelId) {
+                lastScrolledChannelId = channelId
+                scrollState.scrollTo(scrollState.maxValue)
+            } else {
+                scrollState.animateScrollTo(scrollState.maxValue)
+            }
         }
     }
 
