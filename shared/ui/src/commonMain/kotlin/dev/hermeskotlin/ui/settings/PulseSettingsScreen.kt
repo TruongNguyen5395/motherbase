@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -165,6 +166,28 @@ fun PulseSettingsScreen(
     val baselineSchedules = remember(snapshot) { snapshot?.schedules?.mapValues { it.value.schedule }.orEmpty() }
     val dirty = snapshot != null && (draft != snapshot?.config || draftSchedules != baselineSchedules)
 
+    /** Saves the draft to the gateway; false (with the error shown) when it didn't take. */
+    suspend fun saveDraft(): Boolean {
+        saving = true
+        val res = runCatching {
+            pulseApi.saveConfig(draft, draftSchedules)
+        }.getOrElse {
+            PulseStateSnapshot(ok = false, error = it.message)
+        }
+        saving = false
+        if (res.ok) {
+            applySnapshot(res)
+            bannerMessage = if (res.warnings.isNotEmpty()) {
+                res.warnings.joinToString(" · ")
+            } else {
+                getString(Res.string.pulse_saved_notice)
+            }
+        } else {
+            errorMessage = res.error ?: "Failed to save Pulse settings."
+        }
+        return res.ok
+    }
+
     PulseSettingsView(
         loading = loading,
         saving = saving,
@@ -191,11 +214,17 @@ fun PulseSettingsScreen(
         },
         onSelectTestMode = { testMode = it },
         onRunTest = { dryRun ->
-            if (!runningTest) {
+            if (!runningTest && !saving) {
                 scope.launch {
                     runningTest = true
                     errorMessage = null
                     bannerMessage = null
+                    // The gateway runs Pulse with its saved settings: unsaved edits (custom instructions, sources)
+                    // would otherwise be left out of the test, which then repeats the last saved behaviour.
+                    if (dirty && !saveDraft()) {
+                        runningTest = false
+                        return@launch
+                    }
                     val res = runCatching {
                         pulseApi.runNow(mode = testMode, dryRun = dryRun, force = true)
                     }.getOrElse {
@@ -217,25 +246,9 @@ fun PulseSettingsScreen(
         onSave = {
             if (!saving) {
                 scope.launch {
-                    saving = true
                     errorMessage = null
                     bannerMessage = null
-                    val res = runCatching {
-                        pulseApi.saveConfig(draft, draftSchedules)
-                    }.getOrElse {
-                        PulseStateSnapshot(ok = false, error = it.message)
-                    }
-                    saving = false
-                    if (res.ok) {
-                        applySnapshot(res)
-                        bannerMessage = if (res.warnings.isNotEmpty()) {
-                            res.warnings.joinToString(" · ")
-                        } else {
-                            getString(Res.string.pulse_saved_notice)
-                        }
-                    } else {
-                        errorMessage = res.error ?: "Failed to save Pulse settings."
-                    }
+                    saveDraft()
                 }
             }
         },
@@ -702,9 +715,13 @@ internal fun PulseSettingsView(
                 Section(stringResource(Res.string.pulse_section_instructions)) {
                     key(resetEpoch) {
                         val noteState = rememberTextFieldState(initialText = draft.customInstructions)
+                        // The effect outlives this composition: read the newest draft, or typing here would undo
+                        // every other change made since the field appeared.
+                        val latestDraft by rememberUpdatedState(draft)
+                        val latestOnDraftChange by rememberUpdatedState(onDraftChange)
                         LaunchedEffect(noteState) {
                             snapshotFlow { noteState.text.toString() }.drop(1).collect { next ->
-                                onDraftChange(draft.copy(customInstructions = next))
+                                latestOnDraftChange(latestDraft.copy(customInstructions = next))
                             }
                         }
                         Box(Modifier.fillMaxWidth().padding(14.dp)) {
@@ -1085,9 +1102,11 @@ private fun McpConnectorRow(
                 }
                 key(resetEpoch, available.server) {
                     val instState = rememberTextFieldState(initialText = check.instruction)
+                    // The callback closes over the draft it was composed with; always call the newest one.
+                    val latestOnInstructionChange by rememberUpdatedState(onInstructionChange)
                     LaunchedEffect(instState) {
                         snapshotFlow { instState.text.toString() }.drop(1).collect { next ->
-                            onInstructionChange(next)
+                            latestOnInstructionChange(next)
                         }
                     }
                     TextField(
