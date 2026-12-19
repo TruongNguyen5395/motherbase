@@ -75,8 +75,12 @@ class ChatSessionResumeTest {
     /** An event as `session.events.since` lists it. */
     private fun replayed(seq: Long, text: String) = """{"type":"message.delta","session_id":"rt1","seq":$seq,"payload":{"text":"$text"}}"""
 
-    private fun since(vararg events: String, latest: Long, truncated: Boolean = false, epoch: String = "e1") =
-        """{"events":[${events.joinToString(",")}],"latest_seq":$latest,"truncated":$truncated,"count":${events.size},"epoch":"$epoch","open_requests":[]}"""
+    private fun since(vararg events: String, latest: Long, truncated: Boolean = false, epoch: String = "e1", open: String = "[]") =
+        """{"events":[${events.joinToString(",")}],"latest_seq":$latest,"truncated":$truncated,"count":${events.size},"epoch":"$epoch","open_requests":$open}"""
+
+    /** A clarify question for rt1, as an `open_requests` entry and as the live server request. */
+    private val branchQuestion = """{"id":"srq-7","method":"clarify","params":{"session_id":"rt1","question":"Which branch?","choices":["main","dev"]}}"""
+    private val branchQuestionFrame = """{"jsonrpc":"2.0","id":"srq-7","method":"clarify","params":{"session_id":"rt1","question":"Which branch?","choices":["main","dev"]}}"""
 
     private fun ChatState.reply() = messages.last() as? ChatMessage.Assistant
 
@@ -667,6 +671,44 @@ class ChatSessionResumeTest {
         assertEquals("Hello world", chat.state.first { it.reply()?.text?.endsWith("ld") == true }.reply()?.text)
         assertEquals("3", socket.sent.value.first { it.isCall("session.events.since") }.param("last_seen"))
         assertEquals(readsBefore, reads.size, "the transcript was read again although the replay filled the gap")
+    }
+
+    @Test
+    fun comingBackInSightBringsBackAQuestionStillWaiting() = runTest {
+        // Answered by hand below.
+        answer = { _, method, _ -> if (method == "session.events.since") null else "{}" }
+        val (chat, socket) = streamingHel(backgroundScope)
+        // The agent asked while the app was away, and the question's frame never showed here.
+        assertTrue(chat.state.value.inputRequests.isEmpty())
+
+        chat.resync()
+        val ask = socket.awaitSent { it.isCall("session.events.since") }
+        socket.push("""{"jsonrpc":"2.0","id":${ask["id"]},"result":${since(latest = 3, open = "[$branchQuestion]")}}""")
+
+        val clarify = assertIs<InputRequest.Clarify>(chat.state.first { it.inputRequests.isNotEmpty() }.inputRequests.single())
+        assertEquals("Which branch?", clarify.questions.single().question)
+        // Still running: the turn waits on the answer, its reply kept.
+        assertEquals("Hel", chat.state.value.reply()?.text)
+    }
+
+    @Test
+    fun aQuestionAskedWhileTheChatAttachesStaysOnceAttached() = runTest {
+        // The resume is answered by hand, after the question.
+        answer = { _, method, _ -> if (method == "session.resume") null else "{}" }
+        val (connection, transports) = connect(backgroundScope)
+        val chat = ChatSession(url, "stored-1", "Chat", connection, SessionsApi(backgroundScope.client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.attachment is Attachment.Attaching }
+        val socket = transports.last()
+        val resume = socket.awaitSent { it.isCall("session.resume") }
+
+        // Asked after the gateway took the snapshot its reply carries, so only the live frame brings it.
+        socket.push(branchQuestionFrame)
+        testScheduler.runCurrent()
+        socket.push("""{"jsonrpc":"2.0","id":${resume["id"]},"result":{"session_id":"rt1","running":true,"open_requests":[]}}""")
+
+        val attached = chat.state.first { it.runtimeSessionId == "rt1" }
+        assertEquals(listOf("srq-7"), attached.inputRequests.map { it.id })
     }
 
     @Test

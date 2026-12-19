@@ -129,6 +129,14 @@ class ChatSession(
      */
     private val unclaimed = ArrayDeque<Pair<String, InputRequest>>()
 
+    /**
+     * Held while a server request is routed (to the chat, or to [unclaimed]) and while an attach claims [unclaimed]
+     * and names its runtime. Without it a question landing in [unclaimed] just after the claim, while the chat
+     * still shows "Attaching", waited there for the next attach: its options were gone until the chat was opened
+     * again. Never held across a gateway call.
+     */
+    private val requestsMutex = Mutex()
+
     /** The stored rows loaded so far, oldest first: the newest page and any older ones scrolled back to. */
     private var rows: List<SessionMessage> = emptyList()
 
@@ -1874,6 +1882,9 @@ class ChatSession(
      */
     private suspend fun catchUp(client: JsonRpcClient, runtimeId: String, foreground: Boolean = false) {
         val from = streamMutex.withLock { lastSeq }
+        // Questions still waiting on the gateway: the event ring doesn't carry them, so one missed while away (or
+        // dropped here) only comes back this way. Taken after the replayed events, which are older than this list.
+        var reopened: List<InputRequest> = emptyList()
         val missed = if (from == null) null else try {
             val reply = client.request(
                 "session.events.since",
@@ -1882,6 +1893,7 @@ class ChatSession(
                     put("last_seen", from)
                 },
             ) as? JsonObject
+            reopened = openRequests(reply)
             EventReplay.parse(reply, runtimeId, from, seqEpoch)
         } catch (e: CancellationException) {
             throw e
@@ -1918,11 +1930,25 @@ class ChatSession(
                     _state.update { it.withoutStaleReply().withoutAgentNotices() }
                 }
             }
+            // After the replay, before the live events held meanwhile: a cancel among those still takes it away.
+            if (reopened.isNotEmpty()) {
+                _state.update { it.copy(inputRequests = it.inputRequests.plusNew(reopened)) }
+            }
             val waiting = held.orEmpty()
             held = null
             waiting.forEach(::deliver)
         }
     }
+
+    /** The `open_requests` of a `session.resume` or `session.events.since` reply this client knows how to show. */
+    private fun openRequests(reply: JsonObject?): List<InputRequest> =
+        reply?.get("open_requests").asObjectList().mapNotNull { snapshot ->
+            InputRequest.parse(
+                id = snapshot.string("id") ?: return@mapNotNull null,
+                method = snapshot.string("method") ?: return@mapNotNull null,
+                params = snapshot["params"] as? JsonObject ?: JsonObject(emptyMap()),
+            )
+        }
 
     private fun apply(event: GatewayEvent) {
         event.seq?.let { lastSeq = it }
@@ -1977,11 +2003,13 @@ class ChatSession(
         connection.serverRequests.collect { request ->
             val sessionId = request.sessionId ?: return@collect
             val parsed = InputRequest.parse(request.id, request.method, request.params) ?: return@collect
-            if (sessionId == _state.value.runtimeSessionId) {
-                _state.update { it.copy(inputRequests = it.inputRequests.plusNew(listOf(parsed))) }
-            } else {
-                unclaimed.addLast(sessionId to parsed)
-                if (unclaimed.size > MAX_UNCLAIMED) unclaimed.removeFirst()
+            requestsMutex.withLock {
+                if (sessionId == _state.value.runtimeSessionId) {
+                    _state.update { it.copy(inputRequests = it.inputRequests.plusNew(listOf(parsed))) }
+                } else {
+                    unclaimed.addLast(sessionId to parsed)
+                    if (unclaimed.size > MAX_UNCLAIMED) unclaimed.removeFirst()
+                }
             }
         }
     }
@@ -2247,13 +2275,7 @@ class ChatSession(
         val inflight = result["inflight"] as? JsonObject
         turnStartedAt = result.double("turn_started_at").takeIf { running }
         // Questions asked while no socket of ours was attached; the gateway keeps them open for us.
-        val open = result["open_requests"].asObjectList().mapNotNull { snapshot ->
-            InputRequest.parse(
-                id = snapshot.string("id") ?: return@mapNotNull null,
-                method = snapshot.string("method") ?: return@mapNotNull null,
-                params = snapshot["params"] as? JsonObject ?: JsonObject(emptyMap()),
-            )
-        }
+        val open = openRequests(result)
         val streamed = inflight.string("assistant").orEmpty()
         val epoch = readyEpoch(client)
         val (resumable, catchingUp) = streamMutex.withLock {
@@ -2276,25 +2298,30 @@ class ChatSession(
         var replyKey: String? = null
         // Named with the id it goes with, so no reader ever pairs this socket with the old id or the old socket with this one.
         attachedClient = client
-        _state.update { state ->
-            state.copy(
-                attachment = Attachment.Attached(runtimeId),
-                running = running,
-                // Picking up replays the turn itself; otherwise the reply shows as far as the gateway has it,
-                // or, when the turn ended while away, as the transcript just read has it.
-                messages = when {
-                    resumable -> state.messages
-                    running -> state.withInflight(streamed).messages
-                        .also { replyKey = it.inflightReplyKey(streamed) }
-                        .withSavedStepsFolded()
-                    reconnected -> state.withoutStaleReply().messages
-                    else -> state.messages
-                },
-                inputRequests = open.plusNew(claimUnclaimed(runtimeId)),
-                keySeq = state.keySeq + 1,
-            ).withInfo(result["info"] as? JsonObject).withTodos(TodoList.parse(result["todo_state"] as? JsonObject))
-                // Nothing runs, so the agent is built; its clear may have gone while this phone was away.
-                .let { if (running || resumable) it else it.withoutAgentNotices() }
+        // Claimed once, outside the update: a retried update (an event landing meanwhile) claimed them on its
+        // first try and found none on the next, dropping a question that had just come in.
+        requestsMutex.withLock {
+            val questions = open.plusNew(claimUnclaimed(runtimeId))
+            _state.update { state ->
+                state.copy(
+                    attachment = Attachment.Attached(runtimeId),
+                    running = running,
+                    // Picking up replays the turn itself; otherwise the reply shows as far as the gateway has it,
+                    // or, when the turn ended while away, as the transcript just read has it.
+                    messages = when {
+                        resumable -> state.messages
+                        running -> state.withInflight(streamed).messages
+                            .also { replyKey = it.inflightReplyKey(streamed) }
+                            .withSavedStepsFolded()
+                        reconnected -> state.withoutStaleReply().messages
+                        else -> state.messages
+                    },
+                    inputRequests = questions,
+                    keySeq = state.keySeq + 1,
+                ).withInfo(result["info"] as? JsonObject).withTodos(TodoList.parse(result["todo_state"] as? JsonObject))
+                    // Nothing runs, so the agent is built; its clear may have gone while this phone was away.
+                    .let { if (running || resumable) it else it.withoutAgentNotices() }
+            }
         }
         // Named by the try of the update that landed, not by one that lost to another change.
         if (running && !resumable) turnReplyKey = replyKey
@@ -2366,14 +2393,17 @@ class ChatSession(
         val ranIn = (result["info"] as? JsonObject).string("cwd")
         val movedFrom = cwd?.takeIf { ranIn != null && ranIn.trimEnd('/', '\\') != it.trimEnd('/', '\\') }
         attachedClient = client
-        _state.update {
-            it.copy(
-                attachment = Attachment.Attached(runtimeId),
-                storedSessionId = result.string("stored_session_id") ?: it.storedSessionId,
-                historyLoaded = true,
-                inputRequests = it.inputRequests.plusNew(claimUnclaimed(runtimeId)),
-                error = if (movedFrom != null) "The project's folder $movedFrom wasn't found, so this chat runs in $ranIn." else it.error,
-            ).withInfo(result["info"] as? JsonObject)
+        requestsMutex.withLock {
+            val claimed = claimUnclaimed(runtimeId)
+            _state.update {
+                it.copy(
+                    attachment = Attachment.Attached(runtimeId),
+                    storedSessionId = result.string("stored_session_id") ?: it.storedSessionId,
+                    historyLoaded = true,
+                    inputRequests = it.inputRequests.plusNew(claimed),
+                    error = if (movedFrom != null) "The project's folder $movedFrom wasn't found, so this chat runs in $ranIn." else it.error,
+                ).withInfo(result["info"] as? JsonObject)
+            }
         }
         // A level picked before the first send went with the create; otherwise the profile's applies, so read it.
         if (picks.reasoningEffort == null && (result["info"] as? JsonObject)?.containsKey("reasoning_effort") != true) {
