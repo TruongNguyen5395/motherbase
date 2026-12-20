@@ -109,7 +109,8 @@ class ChatSession(
         val hook = beforePrompt ?: return
         val id = _state.value.storedSessionId ?: return
         try {
-            hook(id)
+            // Bounded here too, whatever the hook does: past this the prompt goes without it.
+            withTimeoutOrNull(BEFORE_PROMPT_WAIT_MS) { hook(id) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -2471,6 +2472,9 @@ class ChatSession(
 
         /** Uploads of several MB over a phone link take a while. */
         const val UPLOAD_TIMEOUT_MS = 120_000L
+
+        /** The longest a [beforePrompt] hook may hold a prompt back. */
+        const val BEFORE_PROMPT_WAIT_MS = 6_000L
 
         /** The gateway's "busy": a turn is running, so nothing was cut. */
         const val BUSY = 4009

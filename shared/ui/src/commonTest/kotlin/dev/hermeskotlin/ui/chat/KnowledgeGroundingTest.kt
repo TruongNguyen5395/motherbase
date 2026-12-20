@@ -91,7 +91,7 @@ class KnowledgeGroundingTest {
     }
 
     /** How the plugin answers; each test sets what it cares about. */
-    private var health: () -> HttpStatusCode = { HttpStatusCode.OK }
+    private var health: suspend () -> HttpStatusCode = { HttpStatusCode.OK }
     private var getSession: suspend (String) -> Pair<HttpStatusCode, String> = { id -> HttpStatusCode.OK to """{"session_id":"$id","enabled":false}""" }
     private var putSession: suspend (String, Boolean) -> Pair<HttpStatusCode, String> = { id, on -> HttpStatusCode.OK to """{"session_id":"$id","enabled":$on}""" }
     private var citationsJson: (String) -> String = { """{"citations":[]}""" }
@@ -220,6 +220,23 @@ class KnowledgeGroundingTest {
         c.toggle()
         assertEquals(2, puts().size)
         assertFalse(c.state.value.enabled)
+    }
+
+    @Test
+    fun aPromptSentBeforeAStoredChatsSwitchIsReadDoesNotTurnItOff() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        health = { gate.await(); HttpStatusCode.OK }
+        getSession = { id -> HttpStatusCode.OK to """{"session_id":"$id","enabled":true}""" }
+        val c = controller()
+        val chat = chat("s1")
+        c.follow(url, chat)
+        // The prompt goes while the plugin is still being looked for, so the switch has not been read yet.
+        chat.beforePrompt!!.invoke("s1")
+        gate.complete(Unit)
+        // The read still decides: the switch shows on, and nothing was written.
+        assertTrue(c.state.value.enabled)
+        assertTrue(c.state.value.ready)
+        assertEquals(emptyList(), puts())
     }
 
     @Test

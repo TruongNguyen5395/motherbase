@@ -152,7 +152,9 @@ class KnowledgeGroundingController(
     private suspend fun applyPending(gen: Long, url: GatewayUrl, id: String) {
         val api = api ?: return
         applyLock.withLock {
-            if (gen != generation || knownFor == id) return
+            // Only the first session of a chat started here: a stored chat, or the next id after the gateway
+            // rotates the session, is read by load(), which this must not get ahead of.
+            if (gen != generation || !startedNew || knownFor != null) return
             knownFor = id
             if (!pending) {
                 _state.update { it.copy(enabled = false, ready = true) }
