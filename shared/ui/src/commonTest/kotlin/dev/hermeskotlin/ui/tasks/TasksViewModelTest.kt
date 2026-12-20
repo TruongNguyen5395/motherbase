@@ -565,9 +565,9 @@ class TasksViewModelTest {
             assertEquals("stored-new", dispatched.activeChannel?.id)
 
             h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"message.start","payload":{}}}""")
-            h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"tool.start","payload":{"name":"task_task_board"}}}""")
-            val runningTool = withTimeout(5_000) { h.vm.state.first { it.channelTurnStatus == "task_task_board" } }
-            assertEquals("task_task_board", runningTool.channelTurnStatus)
+            h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"tool.start","payload":{"name":"task_board"}}}""")
+            val runningTool = withTimeout(5_000) { h.vm.state.first { it.channelTurnStatus == "task_board" } }
+            assertEquals("task_board", runningTool.channelTurnStatus)
 
             h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"message.delta","payload":{"text":"Checking nginx "}}}""")
             h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"message.delta","payload":{"text":"workers."}}}""")

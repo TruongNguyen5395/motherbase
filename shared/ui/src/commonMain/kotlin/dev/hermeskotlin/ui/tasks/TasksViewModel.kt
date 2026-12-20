@@ -2496,7 +2496,7 @@ class TasksViewModel(
                     append("Prepare an actionable support plan for task ${task.id} (${task.title}). ")
                     if (project != null) append("Project: ${project.name}. ")
                     if (!task.description.isNullOrBlank()) append("Context: ${task.description}. ")
-                    append("Read recent tweak_deltas via `task_task_board`, then save 2-3 inline parameter chips and action options once using `task_stage_plan` (force=true).")
+                    append("Read recent tweak_deltas via `task_board`, then save 2-3 inline parameter chips and action options once using `task_stage_plan` (force=true).")
                 }
                 val idx = latestTask.channels.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
                 val watermark = readWatermarkFor(latestTask)

@@ -377,7 +377,7 @@ class TasksPageUiTest {
                 ChannelChatLine(key = "a-1", speaker = "Hermes", text = "Checking **nginx** workers…", fromUser = false, streaming = true),
             ),
             channelTurnRunning = true,
-            channelTurnStatus = "task_task_board",
+            channelTurnStatus = "task_board",
             channelInputRequests = listOf(clarify),
             gatewayConnected = true,
             todayEpochDay = epochDayFromCivilIso("2026-11-18")!!,
@@ -406,7 +406,7 @@ class TasksPageUiTest {
             onAllNodesWithText("Checking nginx workers…", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         onNodeWithText("Checking nginx workers…", substring = true).assertIsDisplayed()
-        onNodeWithText("task_task_board").assertIsDisplayed()
+        onNodeWithText("task_board").assertIsDisplayed()
         onNodeWithText("Confirm storage domain?").assertIsDisplayed()
         onNodeWithText("cloud.example.com").assertIsDisplayed()
 
