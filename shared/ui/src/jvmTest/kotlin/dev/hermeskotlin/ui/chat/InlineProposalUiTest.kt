@@ -296,7 +296,7 @@ class InlineProposalUiTest {
         assertEquals("action_inbox:47307014bacf:1", resolveInboxOpenKey("inbox:47307014bacf:1"))
         assertEquals("action_inbox:abc", resolveInboxOpenKey("action_inbox:abc"))
         assertTrue(!isResourceOpenable(""))
-        assertTrue(!isResourceOpenable("directus:c6453f06"))
+        assertTrue(!isResourceOpenable("task:c6453f06"))
         assertTrue(!isResourceOpenable("calendar:event-1"))
     }
 

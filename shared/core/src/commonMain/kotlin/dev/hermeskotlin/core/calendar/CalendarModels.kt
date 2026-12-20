@@ -59,7 +59,7 @@ data class CalendarHealthStatus(
     @SerialName("has_hermes_google_token") val hasHermesGoogleToken: Boolean = false,
     @SerialName("hermes_google_email") val hermesGoogleEmail: String? = null,
     @SerialName("has_hermes_google_client") val hasHermesGoogleClient: Boolean = false,
-    @SerialName("directus_configured") val directusConfigured: Boolean = false,
+    @SerialName("dispatch_configured") val dispatchConfigured: Boolean = false,
     val settings: CalendarSettings = CalendarSettings(),
 )
 
@@ -153,7 +153,7 @@ data class FreeSlot(
     @SerialName("duration_minutes") val durationMinutes: Int,
 )
 
-/** A 2-way synced Directus `mb_time_blocks` row. */
+/** A 2-way synced `mb_time_blocks` row. */
 @Serializable
 data class DispatchTimeBlock(
     val id: String,

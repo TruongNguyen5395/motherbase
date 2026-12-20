@@ -26,7 +26,7 @@ data class DueCheckinMatch(
 )
 
 /**
- * Board-level Dispatch Coordinator Agent configuration persisted on the gateway inside `directus-tasks`
+ * Board-level Dispatch Coordinator Agent configuration persisted on the gateway inside `motherbase-tasks`
  * so all devices share the same coordinator profile, dedicated board session, standing prompt, and check-in state.
  */
 @Serializable
@@ -178,34 +178,17 @@ data class DispatchCoordinatorUpdate(
     @SerialName("last_interaction_at") val lastInteractionAt: Double? = null,
 )
 
-/** Public configuration state returned by the gateway's `directus-tasks` plugin (never exposes the raw token). */
+/** Tasks state returned by the gateway's `motherbase-tasks` plugin: whether it is ready, plus the Dispatch coordinator settings. */
 @Serializable
-data class DirectusConfigStatus(
+data class TasksConfigStatus(
     val configured: Boolean = false,
-    val url: String = "",
-    @SerialName("token_set") val tokenSet: Boolean = false,
-    @SerialName("token_preview") val tokenPreview: String = "",
     val source: String = "none",
     val coordinator: DispatchCoordinatorConfig = DispatchCoordinatorConfig(),
 )
 
-@Serializable
-data class DirectusConfigUpdate(
-    val url: String,
-    val token: String? = null,
-    val verify: Boolean = true,
-    val coordinator: DispatchCoordinatorUpdate? = null,
-)
-
-@Serializable
-data class DirectusConnectionTestResult(
-    val ok: Boolean = false,
-    val collections: Map<String, Boolean> = emptyMap(),
-)
-
 /** Explicit project grouping (`mb_projects`) mapped optionally to a Hermes project and working folder. */
 @Serializable
-data class DirectusProject(
+data class TaskProject(
     val id: String,
     val name: String,
     @SerialName("hermes_project_id") val hermesProjectId: String? = null,
@@ -244,7 +227,7 @@ data class TaskWorkLog(
     val status: String? = null,
 )
 
-/** A Hermes execution channel (either a multi-bot Room or a single-bot Session) bound to a Directus task. */
+/** A Hermes execution channel (either a multi-bot Room or a single-bot Session) bound to a task. */
 @Serializable
 data class TaskChannel(
     val type: String,
@@ -286,7 +269,7 @@ data class PlanAction(
     val instruction: String = label,
 )
 
-/** Pre-generated action plan persisted in Directus (`mb_task_contexts.staged_plan`) so idle tasks cost 0 tokens. */
+/** Pre-generated action plan persisted on the gateway (`mb_task_contexts.staged_plan`) so idle tasks cost 0 tokens. */
 @Serializable
 data class StagedPlan(
     val summary: String = "",
@@ -343,7 +326,7 @@ enum class EisenhowerQuadrant(
     }
 }
 
-/** Maps a 2D (impact, urgency) cell back onto Directus's 1D `priority` field so external views stay aligned. */
+/** Maps a 2D (impact, urgency) cell back onto the 1D `priority` field so external views stay aligned. */
 fun matrixSyncedPriority(impact: MatrixLevel, urgency: MatrixLevel): String = when {
     impact == MatrixLevel.HIGH && urgency == MatrixLevel.HIGH -> "urgent"
     impact == MatrixLevel.HIGH || (impact == MatrixLevel.MEDIUM && urgency == MatrixLevel.HIGH) -> "high"
@@ -390,9 +373,9 @@ data class TaskContext(
     }
 }
 
-/** Combined view of a Directus task and its optional [TaskContext]. */
+/** Combined view of a task and its optional [TaskContext]. */
 @Serializable
-data class DirectusTask(
+data class Task(
     val id: String,
     val title: String,
     val description: String? = null,
@@ -428,19 +411,19 @@ data class DirectusTask(
 }
 
 @Serializable
-data class DirectusBoardResponse(
+data class TasksBoardResponse(
     val configured: Boolean = false,
-    val projects: List<DirectusProject> = emptyList(),
-    val tasks: List<DirectusTask> = emptyList(),
+    val projects: List<TaskProject> = emptyList(),
+    val tasks: List<Task> = emptyList(),
     val coordinator: DispatchCoordinatorConfig? = null,
 )
 
-/** Paginated response from `GET /api/plugins/directus-tasks/tasks/completed`. */
+/** Paginated response from `GET /api/plugins/motherbase-tasks/tasks/completed`. */
 @Serializable
 data class CompletedTasksResponse(
     val configured: Boolean = false,
-    val projects: List<DirectusProject> = emptyList(),
-    val tasks: List<DirectusTask> = emptyList(),
+    val projects: List<TaskProject> = emptyList(),
+    val tasks: List<Task> = emptyList(),
     val total: Int = 0,
     val limit: Int = 50,
     val offset: Int = 0,
@@ -456,7 +439,7 @@ data class CompletedTasksResponse(
 data class CreateTaskRequest(
     val title: String,
     val description: String? = null,
-    val status: String = DirectusTask.STATUS_TODO,
+    val status: String = Task.STATUS_TODO,
     val priority: String? = "medium",
     @SerialName("due_date") val dueDate: String? = null,
     @SerialName("parent_id") val parentId: String? = null,

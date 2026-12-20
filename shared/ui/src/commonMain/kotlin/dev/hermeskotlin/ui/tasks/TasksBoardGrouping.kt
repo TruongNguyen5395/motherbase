@@ -1,7 +1,7 @@
 package dev.hermeskotlin.ui.tasks
 
-import dev.hermeskotlin.core.tasks.DirectusProject
-import dev.hermeskotlin.core.tasks.DirectusTask
+import dev.hermeskotlin.core.tasks.TaskProject
+import dev.hermeskotlin.core.tasks.Task
 import dev.hermeskotlin.core.tasks.EisenhowerQuadrant
 import dev.hermeskotlin.core.tasks.MatrixLevel
 import dev.hermeskotlin.core.tasks.TaskChannel
@@ -54,20 +54,20 @@ internal data class TaskMatrixPosition(
 
 internal data class ProjectBucket(
     val key: String,
-    val project: DirectusProject?,
-    val tasks: List<DirectusTask>,
+    val project: TaskProject?,
+    val tasks: List<Task>,
 )
 
 internal data class WorkstreamGroup(
     val key: String,
     val title: String,
-    val tasks: List<DirectusTask>,
+    val tasks: List<Task>,
     val alertCount: Int,
     val unreadCount: Int = 0,
 )
 
 internal data class AttentionSplit(
-    val highPriority: List<DirectusTask> = emptyList(),
+    val highPriority: List<Task> = emptyList(),
     val extraHighPriorityCount: Int = 0,
 ) {
     val totalCount: Int get() = highPriority.size + extraHighPriorityCount
@@ -77,7 +77,7 @@ internal data class AttentionSplit(
 private val EXPLICIT_TZ_OFFSET_RE = Regex("""[+-]\d{2}:?\d{2}$""")
 
 /**
- * Parses an ISO-8601 datetime (`2026-11-28T06:05:50Z`, `...+00:00`, or bare Directus UTC
+ * Parses an ISO-8601 datetime (`2026-11-28T06:05:50Z`, `...+00:00`, or bare UTC
  * `2026-11-28T06:05:50` / `2026-11-28 06:05:50`) into epoch milliseconds. Returns null on blank
  * or non-datetime strings.
  */
@@ -93,7 +93,7 @@ internal fun parseUtcOrOffsetIsoMillis(raw: String?): Long? {
     return runCatching { Instant.parse(normalized).toEpochMilliseconds() }.getOrNull()
 }
 
-/** Formats a Directus UTC or offset datetime into a concise local clock/date label using [messageTime]. */
+/** Formats a UTC or offset datetime into a concise local clock/date label using [messageTime]. */
 @OptIn(ExperimentalTime::class)
 internal fun formatCompletedTimestamp(
     raw: String?,
@@ -112,9 +112,9 @@ internal fun currentLocalEpochDay(): Long =
     localMoment(Clock.System.now().toEpochMilliseconds()).epochDay
 
 /**
- * Resolves a Directus `due_date` string onto a local calendar epoch day.
+ * Resolves a `due_date` string onto a local calendar epoch day.
  * Offset/UTC timestamps map through [localMoment]; bare wall-clock strings (`YYYY-MM-DD` or
- * `YYYY-MM-DDTHH:MM:SS`) already carry local calendar dates from Directus.
+ * `YYYY-MM-DDTHH:MM:SS`) already carry local calendar dates from the gateway.
  */
 @OptIn(ExperimentalTime::class)
 internal fun parseDueEpochDay(dueDate: String?): Long? {
@@ -164,14 +164,14 @@ internal fun formatShortDueLabel(dueEpochDay: Long, words: TimeWords = TimeWords
     return fill(words.monthDay, monthLabel, day)
 }
 
-internal fun taskOverdueDays(task: DirectusTask, todayEpochDay: Long): Int {
-    if (task.status == DirectusTask.STATUS_DONE) return 0
+internal fun taskOverdueDays(task: Task, todayEpochDay: Long): Int {
+    if (task.status == Task.STATUS_DONE) return 0
     val dueDay = parseDueEpochDay(task.dueDate) ?: return 0
     return (todayEpochDay - dueDay).toInt().coerceAtLeast(0)
 }
 
-internal fun taskDaysUntilDue(task: DirectusTask, todayEpochDay: Long): Int? {
-    if (task.status == DirectusTask.STATUS_DONE) return null
+internal fun taskDaysUntilDue(task: Task, todayEpochDay: Long): Int? {
+    if (task.status == Task.STATUS_DONE) return null
     val dueDay = parseDueEpochDay(task.dueDate) ?: return null
     return (dueDay - todayEpochDay).toInt()
 }
@@ -191,21 +191,21 @@ internal fun inferUrgencyFromPriority(priority: String?): MatrixLevel = when (pr
 }
 
 /**
- * Resolves a task's 2D Impact × Urgency position. Explicit manual [DirectusTask.urgency] is always
+ * Resolves a task's 2D Impact × Urgency position. Explicit manual [Task.urgency] is always
  * respected so dragging a task to Schedule/Later sticks even when overdue; unplaced tasks
  * (`urgency == null`) elevate automatically when blocked, overdue, or due within 1–2 days.
  */
-internal fun resolveTaskMatrix(task: DirectusTask, todayEpochDay: Long): TaskMatrixPosition {
+internal fun resolveTaskMatrix(task: Task, todayEpochDay: Long): TaskMatrixPosition {
     val impact = MatrixLevel.fromWire(task.impact) ?: inferImpactFromPriority(task.priority)
     val explicitUrgency = MatrixLevel.fromWire(task.urgency)
     val rawUrgency = explicitUrgency ?: inferUrgencyFromPriority(task.priority)
-    val effectiveUrgency = if (task.status == DirectusTask.STATUS_DONE || explicitUrgency != null) {
+    val effectiveUrgency = if (task.status == Task.STATUS_DONE || explicitUrgency != null) {
         rawUrgency
     } else {
         val overdue = taskOverdueDays(task, todayEpochDay)
         val daysUntil = taskDaysUntilDue(task, todayEpochDay)
         when {
-            task.status == DirectusTask.STATUS_BLOCKED || overdue > 0 || (daysUntil != null && daysUntil <= 1) -> MatrixLevel.HIGH
+            task.status == Task.STATUS_BLOCKED || overdue > 0 || (daysUntil != null && daysUntil <= 1) -> MatrixLevel.HIGH
             daysUntil == 2 && rawUrgency.rank < MatrixLevel.MEDIUM.rank -> MatrixLevel.MEDIUM
             else -> rawUrgency
         }
@@ -220,13 +220,13 @@ internal fun resolveTaskMatrix(task: DirectusTask, todayEpochDay: Long): TaskMat
 }
 
 internal fun resolveTaskReplyBadge(
-    task: DirectusTask,
+    task: Task,
     seenRoomSeqs: Map<String, Int> = emptyMap(),
     waitingSessionIds: Set<String> = emptySet(),
     localReadAtByTaskId: Map<String, Double> = emptyMap(),
     localUnreadTaskIds: Set<String> = emptySet(),
 ): TaskReplyBadge {
-    if (task.status == DirectusTask.STATUS_DONE) return TaskReplyBadge.NONE
+    if (task.status == Task.STATUS_DONE) return TaskReplyBadge.NONE
     if (task.channels.any { it.isSession && it.id in waitingSessionIds }) return TaskReplyBadge.WAITING_INPUT
     if (task.id in localUnreadTaskIds) return TaskReplyBadge.UNREAD
     val rs = task.replyStatus ?: return TaskReplyBadge.NONE
@@ -249,26 +249,26 @@ internal fun resolveTaskReplyBadge(
 
 /**
  * Resolves whether a non-Done task is currently executing an agent turn.
- * Live gateway/session signals override a stale Directus `running` state after a turn completes.
+ * Live gateway/session signals override a stale `running` state after a turn completes.
  */
 internal fun isTaskActivelyRunning(
-    task: DirectusTask,
+    task: Task,
     runningSessionIds: Set<String> = emptySet(),
     clearedStaleRunningTaskIds: Set<String> = emptySet(),
     activeTurnOverride: Boolean = false,
 ): Boolean {
-    if (task.status == DirectusTask.STATUS_DONE) return false
+    if (task.status == Task.STATUS_DONE) return false
     if (activeTurnOverride) return true
     if (task.channels.any { it.isSession && it.id in runningSessionIds }) return true
     return task.agentState == TaskContext.STATE_RUNNING && task.id !in clearedStaleRunningTaskIds
 }
 
-internal fun isAttentionRisk(task: DirectusTask, todayEpochDay: Long): Boolean =
-    task.status != DirectusTask.STATUS_DONE &&
-        (task.status == DirectusTask.STATUS_BLOCKED || taskOverdueDays(task, todayEpochDay) > 0)
+internal fun isAttentionRisk(task: Task, todayEpochDay: Long): Boolean =
+    task.status != Task.STATUS_DONE &&
+        (task.status == Task.STATUS_BLOCKED || taskOverdueDays(task, todayEpochDay) > 0)
 
-internal fun isHighPriorityAttention(task: DirectusTask, todayEpochDay: Long): Boolean {
-    if (task.status == DirectusTask.STATUS_DONE) return false
+internal fun isHighPriorityAttention(task: Task, todayEpochDay: Long): Boolean {
+    if (task.status == Task.STATUS_DONE) return false
     val matrix = resolveTaskMatrix(task, todayEpochDay)
     return matrix.quadrant == EisenhowerQuadrant.DO_NOW ||
         isAttentionRisk(task, todayEpochDay)
@@ -283,33 +283,33 @@ private fun priorityWeight(priority: String?): Int = when (priority?.lowercase()
 }
 
 private fun taskUrgencyScore(
-    task: DirectusTask,
+    task: Task,
     todayEpochDay: Long,
     replyBadge: TaskReplyBadge = TaskReplyBadge.NONE,
 ): Int {
-    if (task.status == DirectusTask.STATUS_DONE) return -1_000 + priorityWeight(task.priority)
+    if (task.status == Task.STATUS_DONE) return -1_000 + priorityWeight(task.priority)
     val matrix = resolveTaskMatrix(task, todayEpochDay)
     var score = matrix.impact.rank * 600 + matrix.effectiveUrgency.rank * 500 + priorityWeight(task.priority)
     if (replyBadge == TaskReplyBadge.WAITING_INPUT) score += 14_000
     if (replyBadge == TaskReplyBadge.UNREAD) score += 11_000
     if (matrix.quadrant == EisenhowerQuadrant.DO_NOW) score += 6_000
-    if (task.status == DirectusTask.STATUS_BLOCKED) score += 4_500
+    if (task.status == Task.STATUS_BLOCKED) score += 4_500
     val overdue = taskOverdueDays(task, todayEpochDay)
     if (overdue > 0) score += 3_000 + minOf(overdue, 90) * 15
-    if (task.status == DirectusTask.STATUS_IN_PROGRESS) score += 1_000
+    if (task.status == Task.STATUS_IN_PROGRESS) score += 1_000
     if (task.agentState == TaskContext.STATE_RUNNING || task.agentState == TaskContext.STATE_QUEUED) score += 600
     if (parseDueEpochDay(task.dueDate) != null) score += 20
     return score
 }
 
 internal fun sortTasksForBoard(
-    tasks: List<DirectusTask>,
+    tasks: List<Task>,
     todayEpochDay: Long,
     replyBadges: Map<String, TaskReplyBadge> = emptyMap(),
-): List<DirectusTask> =
+): List<Task> =
     tasks.withIndex()
         .sortedWith(
-            compareByDescending<IndexedValue<DirectusTask>> {
+            compareByDescending<IndexedValue<Task>> {
                 taskUrgencyScore(it.value, todayEpochDay, replyBadges[it.value.id] ?: TaskReplyBadge.NONE)
             }
                 .thenBy { parseDueEpochDay(it.value.dueDate) ?: Long.MAX_VALUE }
@@ -318,20 +318,20 @@ internal fun sortTasksForBoard(
         .map { it.value }
 
 internal fun buildAttentionSplit(
-    tasks: List<DirectusTask>,
+    tasks: List<Task>,
     todayEpochDay: Long,
     @Suppress("UNUSED_PARAMETER") replyBadges: Map<String, TaskReplyBadge> = emptyMap(),
     priorityLimit: Int = DEFAULT_ATTENTION_PRIORITY_LIMIT,
 ): AttentionSplit {
-    val active = tasks.filter { it.status != DirectusTask.STATUS_DONE }
+    val active = tasks.filter { it.status != Task.STATUS_DONE }
     val allHighPriority = active
         .filter { isHighPriorityAttention(it, todayEpochDay) }
         .withIndex()
         .sortedWith(
-            compareByDescending<IndexedValue<DirectusTask>> {
+            compareByDescending<IndexedValue<Task>> {
                 if (resolveTaskMatrix(it.value, todayEpochDay).quadrant == EisenhowerQuadrant.DO_NOW) 1 else 0
             }
-                .thenByDescending { if (it.value.status == DirectusTask.STATUS_BLOCKED) 1 else 0 }
+                .thenByDescending { if (it.value.status == Task.STATUS_BLOCKED) 1 else 0 }
                 .thenByDescending { taskOverdueDays(it.value, todayEpochDay) }
                 .thenByDescending { taskUrgencyScore(it.value, todayEpochDay) }
                 .thenBy { parseDueEpochDay(it.value.dueDate) ?: Long.MAX_VALUE }
@@ -346,12 +346,12 @@ internal fun buildAttentionSplit(
 }
 
 internal fun buildMatrixQuadrants(
-    tasks: List<DirectusTask>,
+    tasks: List<Task>,
     todayEpochDay: Long,
     replyBadges: Map<String, TaskReplyBadge> = emptyMap(),
-): Map<EisenhowerQuadrant, List<DirectusTask>> {
+): Map<EisenhowerQuadrant, List<Task>> {
     val grouped = tasks
-        .filter { it.status != DirectusTask.STATUS_DONE }
+        .filter { it.status != Task.STATUS_DONE }
         .groupBy { resolveTaskMatrix(it, todayEpochDay).quadrant }
     return EisenhowerQuadrant.entries.associateWith { quad ->
         sortTasksForBoard(grouped[quad].orEmpty(), todayEpochDay, replyBadges)
@@ -359,8 +359,8 @@ internal fun buildMatrixQuadrants(
 }
 
 internal fun buildProjectBuckets(
-    projects: List<DirectusProject>,
-    tasks: List<DirectusTask>,
+    projects: List<TaskProject>,
+    tasks: List<Task>,
     todayEpochDay: Long,
     replyBadges: Map<String, TaskReplyBadge> = emptyMap(),
 ): List<ProjectBucket> {
@@ -422,7 +422,7 @@ internal fun distributeBentoMasonry(
  * promoting sub-parents that own children into separate workstreams so deep project trees flatten cleanly.
  */
 internal fun buildWorkstreamGroups(
-    tasks: List<DirectusTask>,
+    tasks: List<Task>,
     todayEpochDay: Long,
     standaloneTitle: String,
     replyBadges: Map<String, TaskReplyBadge> = emptyMap(),
@@ -447,7 +447,7 @@ internal fun buildWorkstreamGroups(
     val assignedIds = mutableSetOf<String>()
     val groups = mutableListOf<WorkstreamGroup>()
 
-    fun collectOwnedDescendants(node: DirectusTask, acc: MutableList<DirectusTask>) {
+    fun collectOwnedDescendants(node: Task, acc: MutableList<Task>) {
         if (!assignedIds.add(node.id)) return
         acc += node
         childrenByParent[node.id].orEmpty().forEach { child ->
@@ -458,7 +458,7 @@ internal fun buildWorkstreamGroups(
     }
 
     workstreamRoots.forEach { root ->
-        val collected = mutableListOf<DirectusTask>()
+        val collected = mutableListOf<Task>()
         collectOwnedDescendants(root, collected)
         if (collected.isNotEmpty()) {
             val sorted = sortTasksForBoard(collected, todayEpochDay, replyBadges)

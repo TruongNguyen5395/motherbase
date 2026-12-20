@@ -34,7 +34,7 @@ import dev.hermeskotlin.core.cron.CronJob
 import dev.hermeskotlin.core.rooms.Room
 import dev.hermeskotlin.core.rooms.RoomMember
 import dev.hermeskotlin.core.sessions.SessionSummary
-import dev.hermeskotlin.core.tasks.DirectusTask
+import dev.hermeskotlin.core.tasks.Task
 import dev.hermeskotlin.core.tasks.DispatchRoomEntry
 import dev.hermeskotlin.core.tasks.DispatchSessionEntry
 import dev.hermeskotlin.core.threads.ChatThread
@@ -189,7 +189,7 @@ class UnifiedAgentSidebarTest {
         val coord = Bot(name = "default", isDefault = true, displayName = "Hermes", canonicalSession = BotSession(id = "canon-def", preview = "Ready"))
         val coder = Bot(name = "coder", displayName = "Coder", canonicalSession = BotSession(id = "canon-coder", preview = "Working on UI"))
         val dispatch = mapOf(
-            "d-1" to DispatchSessionEntry("d-1", "task-1", "Deploy sidebar", DirectusTask.STATUS_IN_PROGRESS, profile = "coder"),
+            "d-1" to DispatchSessionEntry("d-1", "task-1", "Deploy sidebar", Task.STATUS_IN_PROGRESS, profile = "coder"),
         )
         val coderSessions = listOf(
             SessionSummary(id = "d-1", title = "Deploy sidebar", lastActive = 100.0),

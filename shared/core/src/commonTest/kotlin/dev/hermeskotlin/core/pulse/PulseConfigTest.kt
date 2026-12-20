@@ -48,7 +48,7 @@ class PulseConfigTest {
         assertEquals(6, snap.config.quietHours.endHour)
         assertFalse(snap.config.sources.calendar)
         assertFalse(snap.config.modes.isEnabled(PulseModes.MODE_PRE_MEETING))
-        assertEquals(listOf("urgent", "high", "medium"), snap.config.thresholds.directusPriorities)
+        assertEquals(listOf("urgent", "high", "medium"), snap.config.thresholds.taskPriorities)
         assertEquals("30 7 * * *", snap.schedules["morning"]?.schedule)
         assertEquals(1, snap.recentRuns.size)
         assertEquals(4, snap.watermarkCount)
@@ -99,7 +99,7 @@ class PulseConfigTest {
     fun decodesDispatchSourceAndMcpChecksWithBackwardCompatDefaults() {
         val legacy = HermesJson.decodeFromString(
             PulseStateSnapshot.serializer(),
-            """{"ok": true, "config": {"sources": {"directus": true, "calendar": true, "inbox": true}}}""",
+            """{"ok": true, "config": {"sources": {"tasks": true, "calendar": true, "inbox": true}}}""",
         )
         assertTrue(legacy.config.sources.dispatch)
         assertEquals(emptyList(), legacy.config.mcpChecks)
@@ -111,7 +111,7 @@ class PulseConfigTest {
             {
               "ok": true,
               "config": {
-                "sources": {"directus": true, "calendar": true, "inbox": true, "dispatch": false},
+                "sources": {"tasks": true, "calendar": true, "inbox": true, "dispatch": false},
                 "mcp_checks": [
                   {"server": "tracker-mcp", "enabled": true, "modes": ["morning", "eod"], "instruction": "Check blocked items"}
                 ]

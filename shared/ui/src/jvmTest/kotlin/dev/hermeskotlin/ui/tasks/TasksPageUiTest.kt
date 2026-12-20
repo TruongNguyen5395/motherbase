@@ -35,9 +35,9 @@ import dev.hermeskotlin.core.models.ModelOption
 import dev.hermeskotlin.core.models.ModelProvider
 import dev.hermeskotlin.core.network.createHttpClient
 import dev.hermeskotlin.core.settings.AppSettings
-import dev.hermeskotlin.core.tasks.DirectusConfigStatus
-import dev.hermeskotlin.core.tasks.DirectusProject
-import dev.hermeskotlin.core.tasks.DirectusTask
+import dev.hermeskotlin.core.tasks.TasksConfigStatus
+import dev.hermeskotlin.core.tasks.TaskProject
+import dev.hermeskotlin.core.tasks.Task
 import dev.hermeskotlin.core.tasks.DispatchCheckinSchedule
 import dev.hermeskotlin.core.tasks.MatrixLevel
 import dev.hermeskotlin.core.tasks.PlanAction
@@ -202,24 +202,24 @@ class TasksPageUiTest {
     @Test
     fun largeProjectCapsAtFiveTasksExpandsAndSwitchesToFocusWorkstreams() = runDesktopComposeUiTest(width = 1080, height = 760) {
         val today = epochDayFromCivilIso("2026-11-18")!!
-        val alpha = DirectusProject(id = "alpha", name = "Release Rollout", sort = 1)
-        val beta = DirectusProject(id = "beta", name = "Core Infra", sort = 2)
-        val root = DirectusTask(id = "wg-pack", title = "Packaging stream", status = DirectusTask.STATUS_IN_PROGRESS, context = TaskContext(taskId = "wg-pack", projectId = "alpha"))
+        val alpha = TaskProject(id = "alpha", name = "Release Rollout", sort = 1)
+        val beta = TaskProject(id = "beta", name = "Core Infra", sort = 2)
+        val root = Task(id = "wg-pack", title = "Packaging stream", status = Task.STATUS_IN_PROGRESS, context = TaskContext(taskId = "wg-pack", projectId = "alpha"))
         val alphaTasks = listOf(root) + (1..6).map { idx ->
-            DirectusTask(
+            Task(
                 id = "a-$idx",
                 title = "Packaging step $idx",
-                status = if (idx == 1) DirectusTask.STATUS_BLOCKED else DirectusTask.STATUS_TODO,
+                status = if (idx == 1) Task.STATUS_BLOCKED else Task.STATUS_TODO,
                 parentId = "wg-pack",
                 dueDate = if (idx == 2) "2026-11-16" else null,
                 context = TaskContext(taskId = "a-$idx", projectId = "alpha"),
             )
         }
-        val betaTask = DirectusTask(id = "b-1", title = "Calibrate checks", context = TaskContext(taskId = "b-1", projectId = "beta"))
+        val betaTask = Task(id = "b-1", title = "Calibrate checks", context = TaskContext(taskId = "b-1", projectId = "beta"))
 
         var state by mutableStateOf(
             TasksUiState(
-                config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
+                config = TasksConfigStatus(configured = true),
                 projects = listOf(alpha, beta),
                 tasks = alphaTasks + betaTask,
                 todayEpochDay = today,
@@ -265,10 +265,10 @@ class TasksPageUiTest {
 
     @Test
     fun emptyAttentionRendersCompactSingleLineBar() = runDesktopComposeUiTest(width = 960, height = 640) {
-        val proj = DirectusProject(id = "p1", name = "Alpha", sort = 1)
-        val cleanTask = DirectusTask(id = "t1", title = "Routine check", context = TaskContext(taskId = "t1", projectId = "p1"))
+        val proj = TaskProject(id = "p1", name = "Alpha", sort = 1)
+        val cleanTask = Task(id = "t1", title = "Routine check", context = TaskContext(taskId = "t1", projectId = "p1"))
         val state = TasksUiState(
-            config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
+            config = TasksConfigStatus(configured = true),
             projects = listOf(proj),
             tasks = listOf(cleanTask),
             todayEpochDay = epochDayFromCivilIso("2026-11-18")!!,
@@ -288,8 +288,8 @@ class TasksPageUiTest {
     }
 
     @Test
-    fun unconfiguredBoardRendersUnavailableStateWithoutDirectusForm() = runDesktopComposeUiTest(width = 412, height = 820) {
-        val state = TasksUiState(config = DirectusConfigStatus(configured = false))
+    fun unconfiguredBoardRendersUnavailableStateWithoutSetupForm() = runDesktopComposeUiTest(width = 412, height = 820) {
+        val state = TasksUiState(config = TasksConfigStatus(configured = false))
         setContent {
             HermesTheme(ColorScheme.Dark) {
                 CompositionLocalProvider(LocalDesktopLayout provides false) {
@@ -306,8 +306,6 @@ class TasksPageUiTest {
         waitForIdle()
         onNodeWithText("Tasks plugin not available on this gateway").assertIsDisplayed()
         onNodeWithText("Enable the Tasks plugin on your gateway to manage tasks and projects across devices.").assertIsDisplayed()
-        assertTrue(onAllNodesWithText("Connect Directus").fetchSemanticsNodes().isEmpty())
-        assertTrue(onAllNodesWithText("Directus URL").fetchSemanticsNodes().isEmpty())
         assertTrue(onAllNodesWithText("API token").fetchSemanticsNodes().isEmpty())
     }
 
@@ -345,10 +343,10 @@ class TasksPageUiTest {
     @Test
     fun liveChatPanelRendersUserBubbleStreamingMarkdownToolStatusClarifyAndSendsFollowUp() = runDesktopComposeUiTest(width = 1080, height = 760) {
         val session = TaskChannel(type = TaskChannel.TYPE_SESSION, id = "sess-nc", label = "Session (@Hermes)")
-        val task = DirectusTask(
+        val task = Task(
             id = "t-nc",
             title = "Deploy object storage stack",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             priority = "high",
             context = TaskContext(
                 taskId = "t-nc",
@@ -369,8 +367,8 @@ class TasksPageUiTest {
         )
         var sentMessage: String? = null
         val state = TasksUiState(
-            config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
-            projects = listOf(DirectusProject(id = "p1", name = "Infra", sort = 1)),
+            config = TasksConfigStatus(configured = true),
+            projects = listOf(TaskProject(id = "p1", name = "Infra", sort = 1)),
             tasks = listOf(task),
             selectedTaskId = task.id,
             activeChannelIdx = 0,
@@ -379,7 +377,7 @@ class TasksPageUiTest {
                 ChannelChatLine(key = "a-1", speaker = "Hermes", text = "Checking **nginx** workers…", fromUser = false, streaming = true),
             ),
             channelTurnRunning = true,
-            channelTurnStatus = "directus_task_board",
+            channelTurnStatus = "task_task_board",
             channelInputRequests = listOf(clarify),
             gatewayConnected = true,
             todayEpochDay = epochDayFromCivilIso("2026-11-18")!!,
@@ -408,7 +406,7 @@ class TasksPageUiTest {
             onAllNodesWithText("Checking nginx workers…", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         onNodeWithText("Checking nginx workers…", substring = true).assertIsDisplayed()
-        onNodeWithText("directus_task_board").assertIsDisplayed()
+        onNodeWithText("task_task_board").assertIsDisplayed()
         onNodeWithText("Confirm storage domain?").assertIsDisplayed()
         onNodeWithText("cloud.example.com").assertIsDisplayed()
 
@@ -421,17 +419,17 @@ class TasksPageUiTest {
 
     @Test
     fun markdownDescriptionAndWindowsCaptionControlsAvoidance() = runDesktopComposeUiTest(width = 1080, height = 760) {
-        val task = DirectusTask(
+        val task = Task(
             id = "t-md",
             title = "Summarize chat service",
             description = "**Target goal:** /srv/docs/README.md",
-            status = DirectusTask.STATUS_TODO,
+            status = Task.STATUS_TODO,
             dueDate = "2026-11-14",
             context = TaskContext(taskId = "t-md", projectId = "p1", agentState = TaskContext.STATE_IDLE),
         )
         val state = TasksUiState(
-            config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
-            projects = listOf(DirectusProject(id = "p1", name = "Operations", sort = 1)),
+            config = TasksConfigStatus(configured = true),
+            projects = listOf(TaskProject(id = "p1", name = "Operations", sort = 1)),
             tasks = listOf(task),
             selectedTaskId = task.id,
             todayEpochDay = epochDayFromCivilIso("2026-11-18")!!,
@@ -475,10 +473,10 @@ class TasksPageUiTest {
     fun composerSupportsMultilineGrowthAttachmentsAndSessionVsRoomModelPicker() = runDesktopComposeUiTest(width = 1080, height = 760) {
         val session = TaskChannel(type = TaskChannel.TYPE_SESSION, id = "sess-ops", label = "Session (@ops)", profile = "ops")
         val room = TaskChannel(type = TaskChannel.TYPE_ROOM, id = "room-ops", label = "Room (@ops, @dev)")
-        val task = DirectusTask(
+        val task = Task(
             id = "t-comp",
             title = "Review cluster telemetry",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             context = TaskContext(
                 taskId = "t-comp",
                 projectId = "p1",
@@ -501,8 +499,8 @@ class TasksPageUiTest {
         var sentTexts = mutableListOf<String>()
         var state by mutableStateOf(
             TasksUiState(
-                config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
-                projects = listOf(DirectusProject(id = "p1", name = "Infra", sort = 1)),
+                config = TasksConfigStatus(configured = true),
+                projects = listOf(TaskProject(id = "p1", name = "Infra", sort = 1)),
                 tasks = listOf(task),
                 selectedTaskId = task.id,
                 activeChannelIdx = 0,
@@ -576,10 +574,10 @@ class TasksPageUiTest {
 
     @Test
     fun slideUpPlanDrawerStartsCollapsedOnTaskOpenAndAutoOpensOnlyWhenNewlyPrepared() = runDesktopComposeUiTest(width = 1080, height = 760) {
-        val pendingTask = DirectusTask(
+        val pendingTask = Task(
             id = "t-pending",
             title = "Pending proposal task",
-            status = DirectusTask.STATUS_TODO,
+            status = Task.STATUS_TODO,
             context = TaskContext(
                 taskId = "t-pending",
                 projectId = "p1",
@@ -591,10 +589,10 @@ class TasksPageUiTest {
                 ),
             ),
         )
-        val approvedTask = DirectusTask(
+        val approvedTask = Task(
             id = "t-approved",
             title = "Already approved task",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             context = TaskContext(
                 taskId = "t-approved",
                 projectId = "p1",
@@ -607,17 +605,17 @@ class TasksPageUiTest {
                 ),
             ),
         )
-        val noPlanTask = DirectusTask(
+        val noPlanTask = Task(
             id = "t-empty",
             title = "Unplanned task",
-            status = DirectusTask.STATUS_TODO,
+            status = Task.STATUS_TODO,
             context = TaskContext(taskId = "t-empty", projectId = "p1", agentState = TaskContext.STATE_IDLE),
         )
         var preparedFor: String? = null
         var state by mutableStateOf(
             TasksUiState(
-                config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
-                projects = listOf(DirectusProject(id = "p1", name = "Ops", sort = 1)),
+                config = TasksConfigStatus(configured = true),
+                projects = listOf(TaskProject(id = "p1", name = "Ops", sort = 1)),
                 tasks = listOf(pendingTask, approvedTask, noPlanTask),
                 selectedTaskId = null,
                 gatewayConnected = true,
@@ -703,7 +701,7 @@ class TasksPageUiTest {
         var savedSchedules: List<DispatchCheckinSchedule> = emptyList()
         var state by mutableStateOf(
             PageSamples.tasks(selectedTaskId = null).copy(
-                config = DirectusConfigStatus(configured = true, url = "", tokenSet = false),
+                config = TasksConfigStatus(configured = true),
                 checkinDueSlot = "2026-11-20@16:00",
                 gatewayConnected = true,
             ),
@@ -773,8 +771,6 @@ class TasksPageUiTest {
         onNodeWithText("Coordinator agent").assertIsDisplayed()
         onNodeWithText("Standing instructions (default prompt)").assertIsDisplayed()
         onNodeWithText("Scheduled check-ins").assertIsDisplayed()
-        assertTrue(onAllNodesWithText("Directus connection").fetchSemanticsNodes().isEmpty())
-        assertTrue(onAllNodesWithText("Directus URL").fetchSemanticsNodes().isEmpty())
 
         // Add a custom check-in schedule rule with time, window, and standing instruction.
         onNodeWithTag("tasks_checkin_add_button").performScrollTo().performClick()
@@ -805,15 +801,15 @@ class TasksPageUiTest {
     @Test
     fun attentionIndicatorsFilterUnreadAndMatrixViewsRenderOnDesktopAndPhone() = runDesktopComposeUiTest(width = 1120, height = 760) {
         val today = epochDayFromCivilIso("2026-11-18")!!
-        val proj = DirectusProject(id = "p1", name = "Core", sort = 1)
-        val unreadTask = DirectusTask(
+        val proj = TaskProject(id = "p1", name = "Core", sort = 1)
+        val unreadTask = Task(
             id = "t-reply",
             title = "Review agent summary",
             priority = "low",
             context = TaskContext(taskId = "t-reply", projectId = "p1", impact = "low", urgency = "low"),
             replyStatus = TaskReplyStatus(hasUnreadReply = true, awaitingReply = true, lastReplyAt = 2000.0),
         )
-        val doNowTask = DirectusTask(
+        val doNowTask = Task(
             id = "t-crit",
             title = "Fix billing outage",
             priority = "urgent",
@@ -823,7 +819,7 @@ class TasksPageUiTest {
         var updatedMatrix by mutableStateOf<Triple<String, MatrixLevel, MatrixLevel>?>(null)
         var state by mutableStateOf(
             TasksUiState(
-                config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
+                config = TasksConfigStatus(configured = true),
                 projects = listOf(proj),
                 tasks = listOf(unreadTask, doNowTask),
                 todayEpochDay = today,
@@ -903,11 +899,11 @@ class TasksPageUiTest {
 
     @Test
     fun dispatchSessionSidePanelEditsMetadataAndOpensActionProposalWithoutPlanReadyChip() = runDesktopComposeUiTest(width = 520, height = 760) {
-        val pendingTask = DirectusTask(
+        val pendingTask = Task(
             id = "t-side",
             title = "Ship landing page checklist",
             description = "Finalize design handoff checklist.",
-            status = DirectusTask.STATUS_TODO,
+            status = Task.STATUS_TODO,
             context = TaskContext(
                 taskId = "t-side",
                 projectId = "p1",
@@ -926,8 +922,8 @@ class TasksPageUiTest {
         var approved = false
         var updatedMatrix: Pair<MatrixLevel, MatrixLevel>? = null
         val state = TasksUiState(
-            config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
-            projects = listOf(DirectusProject(id = "p1", name = "Delivery", sort = 1)),
+            config = TasksConfigStatus(configured = true),
+            projects = listOf(TaskProject(id = "p1", name = "Delivery", sort = 1)),
             tasks = listOf(pendingTask),
             selectedTaskId = "t-side",
             todayEpochDay = epochDayFromCivilIso("2026-11-27")!!,
@@ -985,15 +981,15 @@ class TasksPageUiTest {
     @Test
     fun narrowPhoneMatrixViewRendersInteractiveMinimapWithoutTruncation() = runDesktopComposeUiTest(width = 360, height = 800) {
         val today = epochDayFromCivilIso("2026-11-18")!!
-        val proj = DirectusProject(id = "p1", name = "Mobile", sort = 1)
-        val laterTask = DirectusTask(
+        val proj = TaskProject(id = "p1", name = "Mobile", sort = 1)
+        val laterTask = Task(
             id = "t-later",
             title = "Clean up old feature flags",
             priority = "low",
             context = TaskContext(taskId = "t-later", projectId = "p1", impact = "low", urgency = "low"),
         )
         val state = TasksUiState(
-            config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
+            config = TasksConfigStatus(configured = true),
             projects = listOf(proj),
             tasks = listOf(laterTask),
             todayEpochDay = today,
@@ -1065,11 +1061,11 @@ class TasksPageUiTest {
     @Test
     fun runningSpinnerAndReviewIndicatorStayVisibleIndependentlyAcrossBoardAndMatrix() = runDesktopComposeUiTest(width = 1280, height = 800) {
         val today = epochDayFromCivilIso("2026-11-18")!!
-        val proj = DirectusProject(id = "p1", name = "Ops", sort = 1)
-        val runningAndUnread = DirectusTask(
+        val proj = TaskProject(id = "p1", name = "Ops", sort = 1)
+        val runningAndUnread = Task(
             id = "t-run-rev",
             title = "Active task with unread review",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             priority = "medium",
             context = TaskContext(
                 taskId = "t-run-rev",
@@ -1085,7 +1081,7 @@ class TasksPageUiTest {
 
         setContent {
             val state = TasksUiState(
-                config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
+                config = TasksConfigStatus(configured = true),
                 projects = listOf(proj),
                 tasks = listOf(runningAndUnread),
                 selectedTaskId = "t-run-rev",
@@ -1122,12 +1118,12 @@ class TasksPageUiTest {
     @Test
     fun dispatchSidebarExtractsMediaPdfCardAndOpensPreviewViewer() = runDesktopComposeUiTest(width = 1280, height = 800) {
         val today = epochDayFromCivilIso("2026-11-18")!!
-        val proj = DirectusProject(id = "p1", name = "Ops", sort = 1)
+        val proj = TaskProject(id = "p1", name = "Ops", sort = 1)
         val channel = TaskChannel(type = TaskChannel.TYPE_SESSION, id = "sess-ops", label = "Session (@ops)", profile = "ops")
-        val task = DirectusTask(
+        val task = Task(
             id = "t-media",
             title = "Share weekly summary",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             priority = "medium",
             context = TaskContext(
                 taskId = "t-media",
@@ -1143,7 +1139,7 @@ class TasksPageUiTest {
             respond("""{"detail":"Missing"}""", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "application/json"))
         }))
         val state = TasksUiState(
-            config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
+            config = TasksConfigStatus(configured = true),
             projects = listOf(proj),
             tasks = listOf(task),
             selectedTaskId = "t-media",
@@ -1197,12 +1193,12 @@ class TasksPageUiTest {
     @Test
     fun dispatchSidebarRoomMessagesUseLineProfileAndStripGeneratedEchoes() = runDesktopComposeUiTest(width = 1280, height = 800) {
         val today = epochDayFromCivilIso("2026-11-18")!!
-        val proj = DirectusProject(id = "p1", name = "Ops", sort = 1)
+        val proj = TaskProject(id = "p1", name = "Ops", sort = 1)
         val roomChannel = TaskChannel(type = TaskChannel.TYPE_ROOM, id = "task-room", label = "Room")
-        val task = DirectusTask(
+        val task = Task(
             id = "t-room",
             title = "Review room outputs",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             priority = "medium",
             context = TaskContext(
                 taskId = "t-room",
@@ -1227,7 +1223,7 @@ class TasksPageUiTest {
             }
         }))
         val state = TasksUiState(
-            config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
+            config = TasksConfigStatus(configured = true),
             projects = listOf(proj),
             tasks = listOf(task),
             selectedTaskId = "t-room",
@@ -1291,16 +1287,16 @@ class TasksPageUiTest {
 
     @Test
     fun completedViewRendersArchivedProjectsWorkLogsAndReopenAction() = runDesktopComposeUiTest(width = 1280, height = 800) {
-        val archivedProj = DirectusProject(id = "proj-arch", name = "Archive Ops", sort = 1, archived = true)
-        val doneTask = DirectusTask(
+        val archivedProj = TaskProject(id = "proj-arch", name = "Archive Ops", sort = 1, archived = true)
+        val doneTask = Task(
             id = "t-done-ui",
             title = "Research sawmill management",
-            status = DirectusTask.STATUS_DONE,
+            status = Task.STATUS_DONE,
             priority = "medium",
             completedAt = "2026-11-28T06:05:50",
             workLogs = listOf(
-                TaskWorkLog(loggedAt = "2026-11-28T05:10:00+00:00", content = "Step 1: Audited mill", status = DirectusTask.STATUS_IN_PROGRESS),
-                TaskWorkLog(loggedAt = "2026-11-28T06:05:50+00:00", content = "Final research report ready", status = DirectusTask.STATUS_DONE),
+                TaskWorkLog(loggedAt = "2026-11-28T05:10:00+00:00", content = "Step 1: Audited mill", status = Task.STATUS_IN_PROGRESS),
+                TaskWorkLog(loggedAt = "2026-11-28T06:05:50+00:00", content = "Final research report ready", status = Task.STATUS_DONE),
             ),
             context = TaskContext(
                 taskId = "t-done-ui",
@@ -1317,7 +1313,7 @@ class TasksPageUiTest {
 
         setContent {
             val state = TasksUiState(
-                config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
+                config = TasksConfigStatus(configured = true),
                 completedProjects = listOf(archivedProj),
                 completedTasks = listOf(doneTask),
                 completedTotal = 1,
@@ -1366,11 +1362,11 @@ class TasksPageUiTest {
 
     @Test
     fun inspectorCloseTaskRequiresConfirmationBeforeClosing() = runDesktopComposeUiTest(width = 1280, height = 800) {
-        val proj = DirectusProject(id = "p1", name = "Ops", sort = 1)
-        val openTask = DirectusTask(
+        val proj = TaskProject(id = "p1", name = "Ops", sort = 1)
+        val openTask = Task(
             id = "t-open-ui",
             title = "Prepare handoff summary",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             priority = "medium",
             context = TaskContext(
                 taskId = "t-open-ui",
@@ -1384,7 +1380,7 @@ class TasksPageUiTest {
 
         setContent {
             val state = TasksUiState(
-                config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true),
+                config = TasksConfigStatus(configured = true),
                 projects = listOf(proj),
                 tasks = listOf(openTask),
                 selectedTaskId = "t-open-ui",

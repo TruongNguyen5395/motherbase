@@ -17,62 +17,58 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
-class DirectusTasksApiTest {
+class TasksApiTest {
 
     private val gatewayUrl = GatewayUrl.parse("https://hermes.example.ts.net")
     private val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
 
     @Test
-    fun readsAndSavesMaskedConfig() = runTest {
+    fun getConfigParsesStatusWithoutRemovedFieldsAndUsesTasksPluginPath() = runTest {
         val requests = mutableListOf<String>()
-        val api = DirectusTasksApi(
+        val api = TasksApi(
             createHttpClient(
                 MockEngine { req ->
                     requests += "${req.method.value} ${req.url.encodedPath}"
-                    when (req.method) {
-                        HttpMethod.Get -> respond(
-                            """{"configured":false,"url":"","token_set":false,"token_preview":"","source":"none"}""",
-                            HttpStatusCode.OK,
-                            jsonHeaders,
-                        )
-                        HttpMethod.Put -> {
-                            val body = req.body.toByteArray().decodeToString()
-                            assertTrue("https://directus.example.com" in body)
-                            respond(
-                                """{"configured":true,"url":"https://directus.example.com","token_set":true,"token_preview":"••••4321","source":"saved"}""",
-                                HttpStatusCode.OK,
-                                jsonHeaders,
-                            )
-                        }
-                        else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
-                    }
+                    respond(
+                        """{"configured":true,"source":"sqlite","coordinator":{"profile":"default"}}""",
+                        HttpStatusCode.OK,
+                        jsonHeaders,
+                    )
                 },
             ),
         )
 
-        val initial = assertIs<ApiResult.Success<DirectusConfigStatus>>(api.getConfig(gatewayUrl)).value
-        assertFalse(initial.configured)
+        val cfg = assertIs<ApiResult.Success<TasksConfigStatus>>(api.getConfig(gatewayUrl)).value
+        assertTrue(cfg.configured)
+        assertEquals("sqlite", cfg.source)
+        assertEquals("default", cfg.coordinator.profile)
+        assertEquals(listOf("GET /api/plugins/motherbase-tasks/config"), requests)
+    }
 
-        val saved = assertIs<ApiResult.Success<DirectusConfigStatus>>(
-            api.saveConfig(gatewayUrl, DirectusConfigUpdate(url = "https://directus.example.com", token = "demo-token-4321")),
-        ).value
-        assertTrue(saved.configured)
-        assertEquals("••••4321", saved.tokenPreview)
-        assertEquals(
-            listOf(
-                "GET /api/plugins/directus-tasks/config",
-                "PUT /api/plugins/directus-tasks/config",
+    @Test
+    fun getConfigIgnoresLegacyConnectionFieldsFromOlderGateways() = runTest {
+        val api = TasksApi(
+            createHttpClient(
+                MockEngine {
+                    respond(
+                        """{"configured":false,"url":"x","token_set":true,"token_preview":"..","source":"none"}""",
+                        HttpStatusCode.OK,
+                        jsonHeaders,
+                    )
+                },
             ),
-            requests,
         )
+        val cfg = assertIs<ApiResult.Success<TasksConfigStatus>>(api.getConfig(gatewayUrl)).value
+        assertFalse(cfg.configured)
+        assertEquals("none", cfg.source)
     }
 
     @Test
     fun fetchesBoardWithProjectsAndStagedPlanContext() = runTest {
-        val api = DirectusTasksApi(
+        val api = TasksApi(
             createHttpClient(
                 MockEngine { req ->
-                    assertEquals("/api/plugins/directus-tasks/board", req.url.encodedPath)
+                    assertEquals("/api/plugins/motherbase-tasks/board", req.url.encodedPath)
                     respond(
                         """{
                             "configured": true,
@@ -114,7 +110,7 @@ class DirectusTasksApiTest {
             ),
         )
 
-        val board = assertIs<ApiResult.Success<DirectusBoardResponse>>(api.fetchBoard(gatewayUrl)).value
+        val board = assertIs<ApiResult.Success<TasksBoardResponse>>(api.fetchBoard(gatewayUrl)).value
         assertTrue(board.configured)
         assertEquals("Project Alpha", board.projects.single().name)
         val task = board.tasks.single()
@@ -129,11 +125,11 @@ class DirectusTasksApiTest {
     @Test
     fun approvesTaskWithTweakDeltas() = runTest {
         var sentBody = ""
-        val api = DirectusTasksApi(
+        val api = TasksApi(
             createHttpClient(
                 MockEngine { req ->
                     assertEquals(HttpMethod.Post, req.method)
-                    assertEquals("/api/plugins/directus-tasks/tasks/t1/approve", req.url.encodedPath)
+                    assertEquals("/api/plugins/motherbase-tasks/tasks/t1/approve", req.url.encodedPath)
                     sentBody = req.body.toByteArray().decodeToString()
                     respond(
                         """{"task":{"id":"t1","title":"Design widget protocol","status":"in_progress","context":{"id":"c1","task_id":"t1","project_id":"p1","agent_state":"running","assigned_bots":["architect"],"channels":[{"type":"session","id":"sess-2","label":"Session (@architect)","profile":"architect"}]}}}""",
@@ -144,13 +140,13 @@ class DirectusTasksApiTest {
             ),
         )
 
-        val updated = assertIs<ApiResult.Success<DirectusTask>>(
+        val updated = assertIs<ApiResult.Success<Task>>(
             api.approveTask(
                 gatewayUrl,
                 "t1",
                 ApproveTaskRequest(
                     summary = "Implement API layer",
-                    newStatus = DirectusTask.STATUS_IN_PROGRESS,
+                    newStatus = Task.STATUS_IN_PROGRESS,
                     tweaks = listOf(
                         TweakDeltaInput(
                             paramKey = "bot",
@@ -174,18 +170,15 @@ class DirectusTasksApiTest {
     @Test
     fun savesCoordinatorConfigAndEvaluatesCheckinWindowWithCooldownAndGrace() = runTest {
         var sentBody = ""
-        val api = DirectusTasksApi(
+        val api = TasksApi(
             createHttpClient(
                 MockEngine { req ->
                     assertEquals(HttpMethod.Put, req.method)
-                    assertEquals("/api/plugins/directus-tasks/coordinator", req.url.encodedPath)
+                    assertEquals("/api/plugins/motherbase-tasks/coordinator", req.url.encodedPath)
                     sentBody = req.body.toByteArray().decodeToString()
                     respond(
                         """{
                             "configured": true,
-                            "url": "https://directus.example.com",
-                            "token_set": true,
-                            "token_preview": "••••4321",
                             "source": "saved",
                             "coordinator": {
                                 "profile": "default",
@@ -212,7 +205,7 @@ class DirectusTasksApiTest {
             ),
         )
 
-        val res = assertIs<ApiResult.Success<DirectusConfigStatus>>(
+        val res = assertIs<ApiResult.Success<TasksConfigStatus>>(
             api.saveCoordinatorConfig(
                 gatewayUrl,
                 DispatchCoordinatorUpdate(
@@ -256,12 +249,12 @@ class DirectusTasksApiTest {
     @Test
     fun fetchesCompletedTasksWithFiltersPaginationAndSingleTaskById() = runTest {
         val requests = mutableListOf<String>()
-        val api = DirectusTasksApi(
+        val api = TasksApi(
             createHttpClient(
                 MockEngine { req ->
                     requests += "${req.method.value} ${req.url.encodedPath}?${req.url.encodedQuery}"
                     when (req.url.encodedPath) {
-                        "/api/plugins/directus-tasks/tasks/completed" -> {
+                        "/api/plugins/motherbase-tasks/tasks/completed" -> {
                             assertEquals("mill", req.url.parameters["q"])
                             assertEquals("proj-arch", req.url.parameters["project_id"])
                             assertEquals("ops", req.url.parameters["bot"])
@@ -300,7 +293,7 @@ class DirectusTasksApiTest {
                                 jsonHeaders,
                             )
                         }
-                        "/api/plugins/directus-tasks/tasks/t-42" -> respond(
+                        "/api/plugins/motherbase-tasks/tasks/t-42" -> respond(
                             """{
                                 "task": {
                                     "id": "t-42",
@@ -337,7 +330,7 @@ class DirectusTasksApiTest {
         assertEquals("t-42", completed.tasks.single().id)
         assertEquals("Report ready", completed.tasks.single().workLogs.single().content)
 
-        val single = assertIs<ApiResult.Success<DirectusTask>>(api.getTask(gatewayUrl, "t-42")).value
+        val single = assertIs<ApiResult.Success<Task>>(api.getTask(gatewayUrl, "t-42")).value
         assertEquals("t-42", single.id)
         assertEquals("done", single.status)
         assertEquals("2026-11-28T06:05:50", single.completedAt)

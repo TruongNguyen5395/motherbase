@@ -67,7 +67,7 @@ val uiModule = module {
             get(),
             get(),
             cacheStore = getOrNull(),
-            directusApi = getOrNull(),
+            tasksApi = getOrNull(),
             sessionsApi = getOrNull(),
             botsApi = getOrNull(),
             roomsApi = getOrNull(),
@@ -88,7 +88,7 @@ val uiModule = module {
             // Only Android says whether the phone is locked.
             deviceLock = getOrNull() ?: DeviceLock.None,
             nextPromptApi = get(),
-            directusTasksApi = get(),
+            tasksApi = get(),
             calendarApi = getOrNull(),
         )
     }
@@ -104,7 +104,7 @@ val uiModule = module {
             readAloudVoices = getOrNull(),
             deviceLock = getOrNull() ?: DeviceLock.None,
             nextPromptApi = get(),
-            directusTasksApi = get(),
+            tasksApi = get(),
             calendarApi = getOrNull(),
         )
     }

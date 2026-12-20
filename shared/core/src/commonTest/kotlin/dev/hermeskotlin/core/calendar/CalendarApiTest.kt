@@ -30,7 +30,7 @@ class CalendarApiTest {
                     requests += "${req.method.value} ${req.url.encodedPath}"
                     when (req.url.encodedPath) {
                         "/api/plugins/motherbase-calendar/health" -> respond(
-                            """{"ok":true,"accounts_count":1,"calendars_count":2,"has_hermes_google_token":true,"directus_configured":true}""",
+                            """{"ok":true,"accounts_count":1,"calendars_count":2,"has_hermes_google_token":true,"dispatch_configured":true}""",
                             HttpStatusCode.OK,
                             jsonHeaders,
                         )

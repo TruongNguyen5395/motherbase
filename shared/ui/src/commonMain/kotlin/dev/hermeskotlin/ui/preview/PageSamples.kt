@@ -80,9 +80,9 @@ import dev.hermeskotlin.core.journey.JourneyGraph
 import dev.hermeskotlin.core.journey.JourneyNode
 import dev.hermeskotlin.ui.journey.JourneyState
 import dev.hermeskotlin.core.plugins.PluginTab
-import dev.hermeskotlin.core.tasks.DirectusConfigStatus
-import dev.hermeskotlin.core.tasks.DirectusProject
-import dev.hermeskotlin.core.tasks.DirectusTask
+import dev.hermeskotlin.core.tasks.TasksConfigStatus
+import dev.hermeskotlin.core.tasks.TaskProject
+import dev.hermeskotlin.core.tasks.Task
 import dev.hermeskotlin.core.tasks.PlanAction
 import dev.hermeskotlin.core.tasks.PlanParam
 import dev.hermeskotlin.core.tasks.StagedPlan
@@ -529,11 +529,11 @@ internal object PageSamples {
     /** Picked lately, newest first. */
     val recentModels = listOf("openai-codex/gpt-6.1-sol", "openrouter/deepseek/deepseek-v4", "anthropic/claude-opus-5-5")
 
-    /** Directus Command Board sample with priority strip, project bento boxes, Room+Session channels, and staged action card. */
+    /** Tasks Command Board sample with priority strip, project bento boxes, Room+Session channels, and staged action card. */
     fun tasks(selectedTaskId: String? = "task-1"): TasksUiState {
         val projects = listOf(
-            DirectusProject(id = "proj-homelab", name = "Homelab", workspaceCwd = "/srv/homelab", defaultBots = listOf("ops"), color = "#3B82F6", sort = 1),
-            DirectusProject(id = "proj-api", name = "Backend API", workspaceCwd = "/srv/api", defaultBots = listOf("dev", "reviewer"), color = "#10B981", sort = 2),
+            TaskProject(id = "proj-homelab", name = "Homelab", workspaceCwd = "/srv/homelab", defaultBots = listOf("ops"), color = "#3B82F6", sort = 1),
+            TaskProject(id = "proj-api", name = "Backend API", workspaceCwd = "/srv/api", defaultBots = listOf("dev", "reviewer"), color = "#10B981", sort = 2),
         )
         val plan = StagedPlan(
             summary = "Snapshots aged out on two nodes; prune and verify checksums.",
@@ -544,16 +544,16 @@ internal object PageSamples {
                 PlanParam(key = "bot", label = "Agent", options = listOf("@ops", "@reviewer"), default = "@ops"),
             ),
             actions = listOf(
-                PlanAction(label = "Run maintenance", description = "Execute cleanup and log result to Directus", instruction = "Run snapshot pruning"),
+                PlanAction(label = "Run maintenance", description = "Execute cleanup and log result to the board", instruction = "Run snapshot pruning"),
                 PlanAction(label = "Inspect nodes first", description = "Collect disk report only", instruction = "Inspect disk usage before pruning"),
             ),
         )
         val tasks = listOf(
-            DirectusTask(
+            Task(
                 id = "task-1",
                 title = "Prune aged backup snapshots",
                 description = "Two storage nodes are above 85% utilization.",
-                status = DirectusTask.STATUS_TODO,
+                status = Task.STATUS_TODO,
                 priority = "high",
                 context = TaskContext(
                     taskId = "task-1",
@@ -569,10 +569,10 @@ internal object PageSamples {
                     stagedPlan = plan,
                 ),
             ),
-            DirectusTask(
+            Task(
                 id = "task-2",
                 title = "Audit gateway rate-limit middleware",
-                status = DirectusTask.STATUS_IN_PROGRESS,
+                status = Task.STATUS_IN_PROGRESS,
                 priority = "medium",
                 context = TaskContext(
                     taskId = "task-2",
@@ -583,7 +583,7 @@ internal object PageSamples {
             ),
         )
         return TasksUiState(
-            config = DirectusConfigStatus(configured = true, url = "https://directus.example.com", tokenSet = true, tokenPreview = "dir_••••1234", source = "file"),
+            config = TasksConfigStatus(configured = true, source = "file"),
             projects = projects,
             tasks = tasks,
             bots = BotSamples.roster.bots,

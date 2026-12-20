@@ -425,8 +425,8 @@ internal fun PulseSettingsView(
                     SwitchRow(
                         title = stringResource(Res.string.pulse_source_tasks),
                         detail = stringResource(Res.string.pulse_source_tasks_detail),
-                        checked = draft.sources.directus,
-                        onCheckedChange = { onDraftChange(draft.copy(sources = draft.sources.copy(directus = it))) },
+                        checked = draft.sources.tasks,
+                        onCheckedChange = { onDraftChange(draft.copy(sources = draft.sources.copy(tasks = it))) },
                         icon = Lucide.ListChecks,
                     )
                     Divider()
@@ -682,13 +682,13 @@ internal fun PulseSettingsView(
                                 "medium" to Res.string.pulse_filter_medium,
                                 "low" to Res.string.pulse_filter_low,
                             ).forEach { (prio, labelRes) ->
-                                val selected = prio in th.directusPriorities
+                                val selected = prio in th.taskPriorities
                                 Chip(
                                     text = stringResource(labelRes),
                                     selected = selected,
                                     onClick = {
-                                        val next = if (selected) th.directusPriorities - prio else th.directusPriorities + prio
-                                        onDraftChange(draft.copy(thresholds = th.copy(directusPriorities = next)))
+                                        val next = if (selected) th.taskPriorities - prio else th.taskPriorities + prio
+                                        onDraftChange(draft.copy(thresholds = th.copy(taskPriorities = next)))
                                     },
                                 )
                             }

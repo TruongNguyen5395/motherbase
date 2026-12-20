@@ -80,7 +80,7 @@ class PulseSettingsUiTest {
                                     tier = 1,
                                     delivered = false,
                                     dryRun = true,
-                                    items = listOf(PulseSignalPreview(key = "directus:1", source = "directus", title = "Review deployment checklist")),
+                                    items = listOf(PulseSignalPreview(key = "task:1", source = "tasks", title = "Review deployment checklist")),
                                 )
                             },
                             onSave = { saveCount++ },

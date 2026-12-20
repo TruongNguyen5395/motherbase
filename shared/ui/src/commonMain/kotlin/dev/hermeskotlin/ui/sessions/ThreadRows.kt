@@ -11,7 +11,7 @@ import dev.hermeskotlin.core.threads.ThreadsRepository
 /** A thread as its row shows it: the thread, and its chat as the list has it now (made up when not listed yet). */
 data class ThreadRow(val thread: ChatThread, val session: SessionSummary)
 
-/** A Directus Dispatch session row paired with its task metadata so the sidebar displays the task title. */
+/** A Dispatch session row paired with its task metadata so the sidebar displays the task title. */
 data class DispatchRow(val entry: DispatchSessionEntry, val session: SessionSummary) {
     /** Session rendered in the sidebar, preferring the Dispatch task title when present. */
     val displaySession: SessionSummary

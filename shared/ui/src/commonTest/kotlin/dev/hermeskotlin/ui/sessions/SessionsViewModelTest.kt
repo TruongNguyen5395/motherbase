@@ -26,7 +26,7 @@ import dev.hermeskotlin.core.sessions.SessionListFilter
 import dev.hermeskotlin.core.sessions.SessionMessage
 import dev.hermeskotlin.core.sessions.SessionSummary
 import dev.hermeskotlin.core.sessions.SessionsApi
-import dev.hermeskotlin.core.tasks.DirectusTasksApi
+import dev.hermeskotlin.core.tasks.TasksApi
 import dev.hermeskotlin.core.tasks.DispatchSessionsStore
 import dev.hermeskotlin.core.storage.InMemoryKeyValueStore
 import io.ktor.client.engine.mock.MockEngine
@@ -110,7 +110,7 @@ class SessionsViewModelTest {
                     """{"sessions":[${dynamicRows?.invoke() ?: rows}],"total":$total}""",
                     if (listFails()) HttpStatusCode.InternalServerError else listStatus, json,
                 )
-                request.url.encodedPath == "/api/plugins/directus-tasks/board" -> respond(
+                request.url.encodedPath == "/api/plugins/motherbase-tasks/board" -> respond(
                     dispatchBoardJson?.invoke() ?: """{"configured":false,"projects":[],"tasks":[]}""",
                     HttpStatusCode.OK,
                     json,
@@ -147,7 +147,7 @@ class SessionsViewModelTest {
             ThreadsRepository(ThreadsApi(connection), SessionsApi(client), ProfilesApi(client)),
             cache,
             MediaApi(client),
-            DirectusTasksApi(client).takeIf { dispatchBoardJson != null },
+            TasksApi(client).takeIf { dispatchBoardJson != null },
             dispatchStore,
         )
     }

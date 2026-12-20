@@ -129,8 +129,8 @@ import dev.hermeskotlin.core.rooms.Room
 import dev.hermeskotlin.core.settings.AppSettings
 import dev.hermeskotlin.core.settings.SettingsStore
 import dev.hermeskotlin.core.tasks.CompletedTasksResponse
-import dev.hermeskotlin.core.tasks.DirectusProject
-import dev.hermeskotlin.core.tasks.DirectusTask
+import dev.hermeskotlin.core.tasks.TaskProject
+import dev.hermeskotlin.core.tasks.Task
 import dev.hermeskotlin.core.tasks.DispatchCheckinSchedule
 import dev.hermeskotlin.core.tasks.DispatchCoordinatorConfig
 import dev.hermeskotlin.core.tasks.DispatchCoordinatorUpdate
@@ -276,13 +276,13 @@ internal data class TasksBoardActions(
     val onAssignProject: (taskId: String, projectId: String?) -> Unit = { _, _ -> },
     val onUpdateStatus: (taskId: String, status: String) -> Unit = { _, _ -> },
     val onUpdateTaskMatrix: (taskId: String, impact: MatrixLevel, urgency: MatrixLevel) -> Unit = { _, _, _ -> },
-    val onCreateSessionChannel: (DirectusTask, profile: String?) -> Unit = { _, _ -> },
-    val onCreateRoomChannel: (DirectusTask, members: List<Bot>) -> Unit = { _, _ -> },
-    val onReplaceWithSession: (DirectusTask, oldChannel: TaskChannel, profile: String?) -> Unit = { _, _, _ -> },
-    val onReplaceWithRoom: (DirectusTask, oldChannel: TaskChannel, members: List<Bot>) -> Unit = { _, _, _ -> },
-    val onUnlinkChannel: (DirectusTask, channel: TaskChannel) -> Unit = { _, _ -> },
-    val onSwitchToAssignedAgent: (DirectusTask) -> Unit = {},
-    val onSendToChannel: (DirectusTask, text: String) -> Unit = { _, _ -> },
+    val onCreateSessionChannel: (Task, profile: String?) -> Unit = { _, _ -> },
+    val onCreateRoomChannel: (Task, members: List<Bot>) -> Unit = { _, _ -> },
+    val onReplaceWithSession: (Task, oldChannel: TaskChannel, profile: String?) -> Unit = { _, _, _ -> },
+    val onReplaceWithRoom: (Task, oldChannel: TaskChannel, members: List<Bot>) -> Unit = { _, _, _ -> },
+    val onUnlinkChannel: (Task, channel: TaskChannel) -> Unit = { _, _ -> },
+    val onSwitchToAssignedAgent: (Task) -> Unit = {},
+    val onSendToChannel: (Task, text: String) -> Unit = { _, _ -> },
     val onOpenCoordinator: () -> Unit = {},
     val onCloseCoordinator: () -> Unit = {},
     val onToggleCoordinator: () -> Unit = {},
@@ -298,11 +298,11 @@ internal data class TasksBoardActions(
     val onSetFast: (Boolean) -> Unit = {},
     val onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit = {},
     val onAnswerRequest: (InputRequest, JsonObject) -> Unit = { _, _ -> },
-    val onPreparePlan: (DirectusTask) -> Unit = {},
-    val onApprovePlan: (DirectusTask, ReplyInteraction.Option, Map<String, String>, List<TweakDeltaInput>) -> Unit = { _, _, _, _ -> },
-    val onOpenFullscreen: (DirectusTask, TaskChannel) -> Unit = { _, _ -> },
+    val onPreparePlan: (Task) -> Unit = {},
+    val onApprovePlan: (Task, ReplyInteraction.Option, Map<String, String>, List<TweakDeltaInput>) -> Unit = { _, _, _, _ -> },
+    val onOpenFullscreen: (Task, TaskChannel) -> Unit = { _, _ -> },
     val onDismissFeedback: () -> Unit = {},
-    val onOpenScheduleBlock: (DirectusTask, DispatchTimeBlock?) -> Unit = { _, _ -> },
+    val onOpenScheduleBlock: (Task, DispatchTimeBlock?) -> Unit = { _, _ -> },
     val onDeleteTimeBlock: (String) -> Unit = {},
     val onOpenCalendar: (() -> Unit)? = null,
     val onApplyProposal: (String, List<String>, Boolean) -> Unit = { _, _, _ -> },
@@ -330,7 +330,7 @@ private val KANBAN_THREE_COL_THRESHOLD = 840.dp
 private val PRIORITY_OPTIONS = listOf("low", "medium", "high", "urgent")
 
 /**
- * Directus Tasks Command Board: Priority strip toggle + explicit Project Bento boxes + Right-Rail detail
+ * Tasks Command Board: Priority strip toggle + explicit Project Bento boxes + Right-Rail detail
  * inspector with dual Room/Session channels, live chat log, and parameterized action cards.
  */
 @Composable
@@ -923,7 +923,7 @@ internal fun TasksBoardContent(
     }
 
     if (setupDialogOpen) {
-        DirectusSetupDialog(
+        DispatchSettingsDialog(
             config = state.config,
             bots = state.bots,
             botAvatars = state.botAvatars,
@@ -1403,8 +1403,8 @@ private fun CompletedTasksBoard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompletedTaskCard(
-    task: DirectusTask,
-    project: DirectusProject?,
+    task: Task,
+    project: TaskProject?,
     unassignedLabel: String,
     archivedLabel: String,
     selected: Boolean,
@@ -1756,7 +1756,7 @@ private fun BoardScrollGrid(
 @Composable
 private fun AttentionStripSection(
     split: AttentionSplit,
-    projectById: Map<String, DirectusProject>,
+    projectById: Map<String, TaskProject>,
     unassignedLabel: String,
     todayEpochDay: Long,
     replyBadges: Map<String, TaskReplyBadge>,
@@ -1847,9 +1847,9 @@ private fun AttentionStripSection(
 private fun AttentionSubgroupColumn(
     heading: String,
     headingColor: Color,
-    tasks: List<DirectusTask>,
+    tasks: List<Task>,
     extraCount: Int,
-    projectById: Map<String, DirectusProject>,
+    projectById: Map<String, TaskProject>,
     unassignedLabel: String,
     todayEpochDay: Long,
     replyBadges: Map<String, TaskReplyBadge>,
@@ -1925,7 +1925,7 @@ private fun BentoColumnStack(
 
 @Composable
 private fun FocusedProjectHeader(
-    project: DirectusProject?,
+    project: TaskProject?,
     projectLabel: String,
     taskCount: Int,
     onClearFocus: () -> Unit,
@@ -2086,13 +2086,13 @@ private fun WorkstreamSectionCard(
 
 private data class KanbanBucket(
     val title: String,
-    val tasks: List<DirectusTask>,
+    val tasks: List<Task>,
     val accentColor: Color,
 )
 
 @Composable
 private fun StatusKanbanBoard(
-    tasks: List<DirectusTask>,
+    tasks: List<Task>,
     projectLabel: String,
     todayEpochDay: Long,
     replyBadges: Map<String, TaskReplyBadge>,
@@ -2103,10 +2103,10 @@ private fun StatusKanbanBoard(
     runningTaskIds: Set<String> = emptySet(),
     onSelectTask: (String?) -> Unit,
 ) {
-    val blockedOrOverdue = tasks.filter { it.status != DirectusTask.STATUS_DONE && isAttentionRisk(it, todayEpochDay) }
-    val inProgress = tasks.filter { it.status == DirectusTask.STATUS_IN_PROGRESS && !isAttentionRisk(it, todayEpochDay) }
-    val todo = tasks.filter { it.status == DirectusTask.STATUS_TODO && !isAttentionRisk(it, todayEpochDay) }
-    val done = if (includeDone) tasks.filter { it.status == DirectusTask.STATUS_DONE } else emptyList()
+    val blockedOrOverdue = tasks.filter { it.status != Task.STATUS_DONE && isAttentionRisk(it, todayEpochDay) }
+    val inProgress = tasks.filter { it.status == Task.STATUS_IN_PROGRESS && !isAttentionRisk(it, todayEpochDay) }
+    val todo = tasks.filter { it.status == Task.STATUS_TODO && !isAttentionRisk(it, todayEpochDay) }
+    val done = if (includeDone) tasks.filter { it.status == Task.STATUS_DONE } else emptyList()
 
     val columns = buildList {
         add(KanbanBucket(stringResource(Res.string.tasks_status_blocked_or_overdue), blockedOrOverdue, Theme[colors][danger]))
@@ -2360,7 +2360,7 @@ private fun ProjectBentoCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TaskPill(
-    task: DirectusTask,
+    task: Task,
     projectName: String,
     showProjectBadge: Boolean,
     todayEpochDay: Long,
@@ -2375,10 +2375,10 @@ private fun TaskPill(
     val overdueDays = taskOverdueDays(task, todayEpochDay)
     val dueEpochDay = parseDueEpochDay(task.dueDate)
     val matrixPos = resolveTaskMatrix(task, todayEpochDay)
-    val isDoNow = task.status != DirectusTask.STATUS_DONE && matrixPos.quadrant == EisenhowerQuadrant.DO_NOW
+    val isDoNow = task.status != Task.STATUS_DONE && matrixPos.quadrant == EisenhowerQuadrant.DO_NOW
     val isWaitingInput = replyBadge == TaskReplyBadge.WAITING_INPUT
     val isUnread = replyBadge == TaskReplyBadge.UNREAD || isWaitingInput
-    val isRisk = task.status == DirectusTask.STATUS_BLOCKED || overdueDays > 0 || isDoNow
+    val isRisk = task.status == Task.STATUS_BLOCKED || overdueDays > 0 || isDoNow
     val surfaceColor = Theme[colors][surface]
     val fill = when {
         selected -> Theme[colors][accentSoft].compositeOver(surfaceColor)
@@ -2427,15 +2427,15 @@ private fun TaskPill(
         else -> stateDotColor(task, overdueDays)
     }
     val neutralBadgeBg = if (flat) Theme[colors][surface2] else surfaceColor
-    val showMatrixBadge = task.status != DirectusTask.STATUS_DONE &&
+    val showMatrixBadge = task.status != Task.STATUS_DONE &&
         (isDoNow || task.impact != null || task.urgency != null)
     val showRunningBadge = running || task.agentState == TaskContext.STATE_QUEUED
     val hasMetaBadges = showProjectBadge ||
         showMatrixBadge ||
         showRunningBadge ||
-        task.status != DirectusTask.STATUS_TODO ||
+        task.status != Task.STATUS_TODO ||
         overdueDays > 0 ||
-        (dueEpochDay != null && task.status != DirectusTask.STATUS_DONE) ||
+        (dueEpochDay != null && task.status != Task.STATUS_DONE) ||
         task.assignedBots.isNotEmpty()
 
     Column(
@@ -2500,8 +2500,8 @@ private fun TaskPill(
                         isRunning = running,
                     )
                 }
-                if (task.status != DirectusTask.STATUS_TODO) {
-                    val isBlocked = task.status == DirectusTask.STATUS_BLOCKED
+                if (task.status != Task.STATUS_TODO) {
+                    val isBlocked = task.status == Task.STATUS_BLOCKED
                     MiniBadge(
                         text = taskStatusLabel(task.status),
                         backgroundColor = if (isBlocked) Theme[colors][dangerSoft] else neutralBadgeBg,
@@ -2514,7 +2514,7 @@ private fun TaskPill(
                         backgroundColor = Theme[colors][dangerSoft],
                         contentColor = Theme[colors][danger],
                     )
-                } else if (dueEpochDay != null && task.status != DirectusTask.STATUS_DONE) {
+                } else if (dueEpochDay != null && task.status != Task.STATUS_DONE) {
                     if (dueEpochDay == todayEpochDay) {
                         MiniBadge(
                             text = stringResource(Res.string.tasks_due_today),
@@ -2789,8 +2789,8 @@ private fun CoordinatorInspector(
 
 @Composable
 private fun TaskDetailInspector(
-    task: DirectusTask,
-    projects: List<DirectusProject>,
+    task: Task,
+    projects: List<TaskProject>,
     bots: List<Bot>,
     botAvatars: Map<String, ByteArray>,
     todayEpochDay: Long,
@@ -2821,8 +2821,8 @@ private fun TaskDetailInspector(
     onClose: () -> Unit,
     onAssignProject: (String?) -> Unit,
     onUpdateStatus: (String) -> Unit,
-    onConfirmClose: () -> Unit = { onUpdateStatus(DirectusTask.STATUS_DONE) },
-    onReopen: () -> Unit = { onUpdateStatus(DirectusTask.STATUS_IN_PROGRESS) },
+    onConfirmClose: () -> Unit = { onUpdateStatus(Task.STATUS_DONE) },
+    onReopen: () -> Unit = { onUpdateStatus(Task.STATUS_IN_PROGRESS) },
     onUpdateMatrix: (MatrixLevel, MatrixLevel) -> Unit,
     onSelectChannel: (Int) -> Unit,
     onRefreshChannel: () -> Unit,
@@ -2858,7 +2858,7 @@ private fun TaskDetailInspector(
 ) {
     val steerState = rememberTextFieldState("")
     LaunchedEffect(task.id) { steerState.clearText() }
-    var detailsExpanded by remember(task.id) { mutableStateOf(task.status == DirectusTask.STATUS_DONE && task.workLogs.isNotEmpty()) }
+    var detailsExpanded by remember(task.id) { mutableStateOf(task.status == Task.STATUS_DONE && task.workLogs.isNotEmpty()) }
     var descExpanded by remember(task.id) { mutableStateOf(false) }
     var matrixPadOpen by remember(task.id) { mutableStateOf(false) }
     var confirmCloseOpen by remember(task.id) { mutableStateOf(false) }
@@ -2952,7 +2952,7 @@ private fun TaskDetailInspector(
                     RunningPillBadge(agentState = task.agentState, isRunning = running)
                 }
             }
-            if (task.status != DirectusTask.STATUS_DONE) {
+            if (task.status != Task.STATUS_DONE) {
                 Row(
                     Modifier
                         .testTag("inspector_close_task_button")
@@ -3019,7 +3019,7 @@ private fun TaskDetailInspector(
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
         )
 
-        if (task.status == DirectusTask.STATUS_DONE) {
+        if (task.status == Task.STATUS_DONE) {
             TaskCompletedBanner(
                 task = task,
                 busy = busy,
@@ -3063,7 +3063,7 @@ private fun TaskDetailInspector(
                     matrixPosition = matrixPos,
                     onAssignProject = onAssignProject,
                     onUpdateStatus = { st ->
-                        if (st == DirectusTask.STATUS_DONE && task.status != DirectusTask.STATUS_DONE) {
+                        if (st == Task.STATUS_DONE && task.status != Task.STATUS_DONE) {
                             confirmCloseOpen = true
                         } else {
                             onUpdateStatus(st)
@@ -3201,7 +3201,7 @@ private fun TaskDetailInspector(
             }
         }
 
-        if (task.status != DirectusTask.STATUS_DONE) {
+        if (task.status != Task.STATUS_DONE) {
             // Docked plan bar directly above the composer: triggers plan prep or toggles the slide-up drawer.
             TaskPlanDockBar(
                 hasPlan = plan != null,
@@ -3318,8 +3318,8 @@ private data class EditingCheckinState(
 )
 
 @Composable
-private fun DirectusSetupDialog(
-    config: dev.hermeskotlin.core.tasks.DirectusConfigStatus?,
+private fun DispatchSettingsDialog(
+    config: dev.hermeskotlin.core.tasks.TasksConfigStatus?,
     bots: List<Bot>,
     botAvatars: Map<String, ByteArray>,
     petSprite: PetSprite?,
@@ -3955,7 +3955,7 @@ private fun NewProjectDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NewTaskDialog(
-    projects: List<DirectusProject>,
+    projects: List<TaskProject>,
     bots: List<Bot>,
     onDismiss: () -> Unit,
     onCreate: (title: String, description: String?, projectId: String?, priority: String, assignedBots: List<String>) -> Unit,

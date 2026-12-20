@@ -69,7 +69,7 @@ interface ChatActions {
     /** Puts [text] into the composer (preserving any existing draft) so the user can edit before sending. */
     fun fillComposer(text: String) {}
 
-    /** Persists inline parameter tweaks made on an ActionCard attached to a Directus task. */
+    /** Persists inline parameter tweaks made on an ActionCard attached to a task. */
     fun recordTaskTweaks(
         taskId: String,
         projectId: String?,

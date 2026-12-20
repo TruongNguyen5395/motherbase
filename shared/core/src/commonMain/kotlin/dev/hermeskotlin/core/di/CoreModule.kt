@@ -24,7 +24,7 @@ import dev.hermeskotlin.core.capabilities.CapabilitiesApi
 import dev.hermeskotlin.core.capabilities.SkillsHubApi
 import dev.hermeskotlin.core.plugins.NextPromptApi
 import dev.hermeskotlin.core.plugins.PluginsApi
-import dev.hermeskotlin.core.tasks.DirectusTasksApi
+import dev.hermeskotlin.core.tasks.TasksApi
 import dev.hermeskotlin.core.tasks.DispatchSessionsStore
 import dev.hermeskotlin.core.calendar.CalendarAgentStore
 import dev.hermeskotlin.core.calendar.CalendarApi
@@ -111,7 +111,7 @@ val coreModule = module {
     single { SkillsHubApi(get()) }
     single { PluginsApi(get()) }
     single { NextPromptApi(get(), get(), get()) }
-    single { DirectusTasksApi(get()) }
+    single { TasksApi(get()) }
     single { DispatchSessionsStore(get()) }
     single { CalendarApi(get()) }
     single { CalendarCacheStore(get()) }
