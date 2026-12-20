@@ -119,6 +119,20 @@ class KnowledgeViewModelTest {
             server.notes[server.nextSlug] = Triple(title, sent["type"]!!.jsonPrimitive.content, emptyList())
             respond("""{"note":${noteJson(server.nextSlug, title)}}""", HttpStatusCode.Created, json)
         }
+        path == "graph" -> {
+            val tag = req.url.parameters["tag"]
+            val center = req.url.parameters["center"]
+            val links = listOf("deep-work" to "flow", "morning-run" to "flow", "deep-work" to "deep-work")
+            var slugs = server.notes.filter { (_, n) -> tag == null || tag in n.third }.keys
+            if (center != null) {
+                slugs = slugs.filter { it == center || links.any { (a, b) -> (a == center && b == it) || (b == center && a == it) } }.toSet()
+            }
+            val edges = links.filter { (a, b) -> a in slugs && b in slugs }
+            respond(
+                """{"nodes":[${slugs.joinToString(",") { "{\"slug\":\"$it\",\"title\":\"${server.notes.getValue(it).first}\",\"type\":\"${server.notes.getValue(it).second}\",\"tags\":[],\"degree\":1}" }}],"edges":[${edges.joinToString(",") { "{\"source\":\"${it.first}\",\"target\":\"${it.second}\"}" }}]}""",
+                HttpStatusCode.OK, json,
+            )
+        }
         path.startsWith("notes/") -> {
             val slug = path.removePrefix("notes/")
             if (slug !in server.notes) respond("""{"detail":"No note"}""", HttpStatusCode.NotFound, json)
@@ -517,5 +531,116 @@ class KnowledgeViewModelTest {
         assertNull(normalizeTag(" # "))
         assertNull(normalizeTag(""))
         assertEquals("tiếng-việt", normalizeTag("Tiếng Việt"))
+    }
+
+    // --- the graph
+
+    @Test
+    fun showingTheGraphLoadsAllNotesPlacedAndDropsDuplicateLinks() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.showGraph(true)
+        val graph = h.until { it.graph.placed != null }.graph
+        assertFalse(graph.loading)
+        val placed = graph.placed!!
+        assertEquals(3, placed.size)
+        // The self-loop the gateway sent is dropped; the two real links stay.
+        assertEquals(2, placed.edgeCount)
+        assertTrue(placed.xs.all { it in -1f..1f } && placed.ys.all { it in -1f..1f })
+        assertTrue(h.server.log.any { it.startsWith("GET a/graph?") && "center" !in it })
+    }
+
+    @Test
+    fun theGraphTagFilterAsksForThatTagOnly() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.showGraph(true)
+        h.until { it.graph.placed?.size == 3 }
+        h.vm.setGraphTag("focus")
+        val graph = h.until { it.graph.tag == "focus" && it.graph.placed?.size == 2 && !it.graph.loading }.graph
+        assertEquals(setOf("deep-work", "morning-run"), graph.placed!!.nodes.map { it.slug }.toSet())
+        assertTrue(h.server.log.any { "graph?" in it && "tag=focus" in it })
+        // The list's own filter is not touched.
+        assertNull(h.vm.state.value.tag)
+    }
+
+    @Test
+    fun theLocalGraphAsksForTheNoteAndTheDepthChosen() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.openNote("deep-work")
+        h.vm.loadLocalGraph("deep-work")
+        val local = h.until { it.localGraph?.placed != null && it.localGraph?.loading == false }.localGraph!!
+        assertEquals(setOf("deep-work", "flow"), local.placed!!.nodes.map { it.slug }.toSet())
+        assertTrue(h.server.log.any { "center=deep-work" in it && "depth=1" in it })
+        h.vm.setLocalDepth(2)
+        h.until { it.localGraph?.depth == 2 && it.localGraph?.loading == false }
+        assertTrue(h.server.log.any { "center=deep-work" in it && "depth=2" in it })
+    }
+
+    @Test
+    fun aReloadOfTheSameGraphKeepsTheLayoutAndANewLinkMakesANewOne() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.showGraph(true)
+        val first = h.until { it.graph.placed != null }.graph.placed!!
+        h.vm.showGraph(false)
+        h.vm.showGraph(true)
+        h.until { it.graph.placed != null && !it.graph.loading }
+        assertTrue(first === h.vm.state.value.graph.placed, "the same links should reuse the layout")
+        h.server.notes["new-one"] = Triple("New one", "note", emptyList())
+        h.vm.reload()
+        val second = h.until { it.graph.placed?.size == 4 && !it.graph.loading }.graph.placed!!
+        assertTrue(first !== second)
+    }
+
+    @Test
+    fun aGraphAnswerAfterSwitchingGatewayIsDropped() = runTest {
+        val h = harness()
+        h.ready()
+        val slow = h.server.hold("GET a/graph")
+        h.vm.showGraph(true)
+        h.vm.bind(gatewayB)
+        assertNull(h.vm.state.value.graph.placed)
+        slow.complete(Unit)
+        realDelay(300)
+        assertFalse(h.vm.state.value.showGraph)
+        assertNull(h.vm.state.value.graph.placed)
+    }
+
+    @Test
+    fun aLocalGraphAnswerAfterSwitchingGatewayIsDropped() = runTest {
+        val h = harness()
+        h.ready()
+        val slow = h.server.hold("GET a/graph")
+        h.vm.loadLocalGraph("deep-work")
+        h.vm.bind(gatewayB)
+        slow.complete(Unit)
+        realDelay(300)
+        assertNull(h.vm.state.value.localGraph)
+    }
+
+    @Test
+    fun aGatewayWithoutThePluginHasNoGraph() = runTest {
+        val h = harness()
+        h.server.pluginInstalled = false
+        h.vm.bind(gatewayA)
+        h.vm.showGraph(true)
+        val s = h.until { it.availability == KnowledgeAvailability.Missing && !it.graph.loading }
+        assertNull(s.graph.placed)
+        assertNull(s.graph.error)
+    }
+
+    @Test
+    fun aFailedGraphSaysWhyAndLoadsAgainOnReload() = runTest {
+        val h = harness()
+        h.ready()
+        h.server.fail = true
+        h.vm.showGraph(true)
+        val failed = h.until { it.graph.error != null }.graph
+        assertTrue(failed.error!!.endsWith("database is locked"), failed.error)
+        h.server.fail = false
+        h.vm.reload()
+        assertNotNull(h.until { it.graph.placed != null }.graph.placed)
     }
 }
