@@ -175,6 +175,7 @@ enum class SidebarPage(val label: StringResource) {
     Inbox(Res.string.app_page_inbox),
     Tasks(Res.string.app_page_tasks),
     Calendar(Res.string.app_page_calendar),
+    Knowledge(Res.string.knowledge_title),
     Scheduled(Res.string.app_page_scheduled),
     Archived(Res.string.app_page_archived),
     Capabilities(Res.string.app_page_capabilities),

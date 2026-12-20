@@ -25,6 +25,10 @@ import dev.hermeskotlin.ui.settings.PhoneToolsViewModel
 import dev.hermeskotlin.ui.settings.SettingsViewModel
 import dev.hermeskotlin.ui.signin.SignInViewModel
 import dev.hermeskotlin.ui.calendar.CalendarViewModel
+import dev.hermeskotlin.ui.knowledge.KnowledgeViewModel
+import dev.hermeskotlin.core.connection.ConnectionState
+import dev.hermeskotlin.core.connection.GatewayConnection
+import kotlinx.coroutines.flow.map
 import dev.hermeskotlin.ui.tasks.TasksViewModel
 import dev.hermeskotlin.core.phone.NoWatchedPlaces
 import dev.hermeskotlin.core.phone.WatchedPlaces
@@ -74,6 +78,13 @@ val uiModule = module {
             modelsApi = getOrNull(),
             calendarAgentStore = getOrNull(),
             settingsStore = getOrNull(),
+        )
+    }
+    viewModel {
+        KnowledgeViewModel(
+            get(),
+            get(),
+            connected = get<GatewayConnection>().state.map { it is ConnectionState.Connected },
         )
     }
     // Spelled out: past 22 parameters viewModelOf has no overload, and the last two are optional.

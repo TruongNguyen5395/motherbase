@@ -13,6 +13,7 @@ import com.composables.icons.lucide.Archive
 import com.composables.icons.lucide.AppWindow
 import com.composables.icons.lucide.Blocks
 import com.composables.icons.lucide.Bot
+import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.Calendar
 import com.composables.icons.lucide.CalendarClock
 import com.composables.icons.lucide.ChartColumn
@@ -149,6 +150,7 @@ private val PAGE_ICONS = listOf(
     SidebarPage.Inbox to Lucide.Inbox,
     SidebarPage.Tasks to Lucide.ListTodo,
     SidebarPage.Calendar to Lucide.Calendar,
+    SidebarPage.Knowledge to Lucide.BookOpen,
     SidebarPage.Scheduled to Lucide.CalendarClock,
     SidebarPage.Archived to Lucide.Archive,
     SidebarPage.Capabilities to Lucide.Wrench,
