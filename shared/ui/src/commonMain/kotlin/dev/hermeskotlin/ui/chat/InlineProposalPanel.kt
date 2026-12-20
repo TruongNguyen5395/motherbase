@@ -945,7 +945,7 @@ private fun ProposalResourceRow(
     val icon: ImageVector = when (resource.kind.trim().lowercase()) {
         "mail", "email" -> Lucide.Mail
         "file", "doc", "artifact" -> Lucide.FileText
-        "task", "directus" -> Lucide.ListTodo
+        "task" -> Lucide.ListTodo
         "calendar", "event" -> Lucide.Calendar
         else -> Lucide.Link
     }

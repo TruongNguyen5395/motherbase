@@ -35,7 +35,7 @@ import dev.hermeskotlin.core.rpc.RpcException
 import dev.hermeskotlin.core.sessions.SessionListFilter
 import dev.hermeskotlin.core.sessions.SessionSummary
 import dev.hermeskotlin.core.sessions.SessionsApi
-import dev.hermeskotlin.core.tasks.DirectusTasksApi
+import dev.hermeskotlin.core.tasks.TasksApi
 import dev.hermeskotlin.core.tasks.DispatchCoordinatorConfig
 import dev.hermeskotlin.core.tasks.DispatchJumpTarget
 import dev.hermeskotlin.core.tasks.DispatchRoomEntry
@@ -189,7 +189,7 @@ class SessionsViewModel(
     private val cache: OfflineCache? = null,
     /** Makes a new project's folder on the gateway's machine. */
     private val files: MediaApi? = null,
-    private val directusTasksApi: DirectusTasksApi? = null,
+    private val tasksApi: TasksApi? = null,
     private val dispatchStore: DispatchSessionsStore? = null,
     private val calendarApi: CalendarApi? = null,
     private val calendarAgentStore: CalendarAgentStore? = null,
@@ -205,7 +205,7 @@ class SessionsViewModel(
 
     private val bound = MutableStateFlow<Pair<GatewayUrl, String?>?>(null)
 
-    /** Active/recent Directus Dispatch sessions keyed by session id for the bound gateway. */
+    /** Active/recent Dispatch sessions keyed by session id for the bound gateway. */
     val dispatchSessions: StateFlow<Map<String, DispatchSessionEntry>> = bound
         .flatMapLatest { scope ->
             val url = scope?.first ?: return@flatMapLatest flowOf(emptyMap())
@@ -213,7 +213,7 @@ class SessionsViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
-    /** Active/recent Directus Dispatch hosted rooms keyed by room id for the bound gateway. */
+    /** Active/recent Dispatch hosted rooms keyed by room id for the bound gateway. */
     val dispatchRooms: StateFlow<Map<String, DispatchRoomEntry>> = bound
         .flatMapLatest { scope ->
             val url = scope?.first ?: return@flatMapLatest flowOf(emptyMap())
@@ -1151,7 +1151,7 @@ class SessionsViewModel(
         dispatchStore?.let { store ->
             viewModelScope.launch {
                 store.warm(url)
-                val api = directusTasksApi ?: return@launch
+                val api = tasksApi ?: return@launch
                 store.refreshIfNeeded(url, api, force = force)
             }
         }

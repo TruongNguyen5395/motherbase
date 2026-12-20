@@ -70,10 +70,10 @@ import dev.hermeskotlin.core.settings.SettingsStore
 import dev.hermeskotlin.core.tasks.ApproveTaskRequest
 import dev.hermeskotlin.core.tasks.CreateProjectRequest
 import dev.hermeskotlin.core.tasks.CreateTaskRequest
-import dev.hermeskotlin.core.tasks.DirectusConfigStatus
-import dev.hermeskotlin.core.tasks.DirectusProject
-import dev.hermeskotlin.core.tasks.DirectusTask
-import dev.hermeskotlin.core.tasks.DirectusTasksApi
+import dev.hermeskotlin.core.tasks.TasksConfigStatus
+import dev.hermeskotlin.core.tasks.TaskProject
+import dev.hermeskotlin.core.tasks.Task
+import dev.hermeskotlin.core.tasks.TasksApi
 import dev.hermeskotlin.core.tasks.DispatchCoordinatorConfig
 import dev.hermeskotlin.core.tasks.DispatchCoordinatorUpdate
 import dev.hermeskotlin.core.tasks.DispatchJumpTarget
@@ -165,13 +165,13 @@ data class TasksUiState(
     val error: String? = null,
     val pluginMissing: Boolean = false,
     val sessionExpired: Boolean = false,
-    val config: DirectusConfigStatus? = null,
+    val config: TasksConfigStatus? = null,
     val savingConfig: Boolean = false,
     val configError: String? = null,
-    val projects: List<DirectusProject> = emptyList(),
-    val tasks: List<DirectusTask> = emptyList(),
-    val completedTasks: List<DirectusTask> = emptyList(),
-    val completedProjects: List<DirectusProject> = emptyList(),
+    val projects: List<TaskProject> = emptyList(),
+    val tasks: List<Task> = emptyList(),
+    val completedTasks: List<Task> = emptyList(),
+    val completedProjects: List<TaskProject> = emptyList(),
     val completedTotal: Int = 0,
     val completedHasMore: Boolean = false,
     val completedLoading: Boolean = false,
@@ -230,10 +230,10 @@ data class TasksUiState(
     val busyProposalIds: Set<String> = emptySet(),
     val pendingProposalConflict: PendingProposalConflict? = null,
 ) {
-    internal fun findTask(taskId: String): DirectusTask? =
+    internal fun findTask(taskId: String): Task? =
         tasks.firstOrNull { it.id == taskId } ?: completedTasks.firstOrNull { it.id == taskId }
 
-    val selectedTask: DirectusTask?
+    val selectedTask: Task?
         get() = selectedTaskId?.let(::findTask)
 
     val coordinatorConfig: DispatchCoordinatorConfig
@@ -264,7 +264,7 @@ data class TasksUiState(
             else -> selectedTask?.channels?.getOrNull(activeChannelIdx) ?: selectedTask?.channels?.firstOrNull()
         }
 
-    val priorityTasks: List<DirectusTask>
+    val priorityTasks: List<Task>
         get() = tasks.filter { isHighPriorityAttention(it, todayEpochDay) }
 
     val replyBadges: Map<String, TaskReplyBadge>
@@ -303,7 +303,7 @@ private const val CHANNEL_MESSAGES_FETCH_LIMIT = 30
 
 @OptIn(ExperimentalUuidApi::class, ExperimentalTime::class)
 class TasksViewModel(
-    private val directusApi: DirectusTasksApi,
+    private val tasksApi: TasksApi,
     private val sessionsApi: SessionsApi,
     private val roomsApi: RoomsApi,
     private val projectsApi: ProjectsApi,
@@ -553,7 +553,7 @@ class TasksViewModel(
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null, pluginMissing = false) }
-            when (val cfgResult = directusApi.getConfig(gateway.gatewayUrl)) {
+            when (val cfgResult = tasksApi.getConfig(gateway.gatewayUrl)) {
                 is ApiResult.SessionExpired -> {
                     if (boundGateway == gateway) _state.update { it.copy(loading = false, sessionExpired = true) }
                     return@launch
@@ -600,7 +600,7 @@ class TasksViewModel(
         val includeDone = _state.value.includeDone
         fetchingBoard = true
         val boardResult = try {
-            directusApi.fetchBoard(gateway.gatewayUrl, includeDone = includeDone)
+            tasksApi.fetchBoard(gateway.gatewayUrl, includeDone = includeDone)
         } finally {
             fetchingBoard = false
         }
@@ -622,11 +622,11 @@ class TasksViewModel(
                         return
                     } else {
                         pendingExternalOpen = null
-                        val fetched = (directusApi.getTask(gateway.gatewayUrl, pending.taskId) as? ApiResult.Success)?.value
+                        val fetched = (tasksApi.getTask(gateway.gatewayUrl, pending.taskId) as? ApiResult.Success)?.value
                         if (boundGateway != gateway) return
                         if (fetched != null) {
                             resolvedTask = fetched
-                            resolvedFromCompleted = fetched.status == DirectusTask.STATUS_DONE
+                            resolvedFromCompleted = fetched.status == Task.STATUS_DONE
                         }
                     }
                 } else if (resolvedTask != null) {
@@ -637,7 +637,7 @@ class TasksViewModel(
                 val today = currentLocalEpochDay()
                 _state.update { cur ->
                     val mergedConfig = board.coordinator?.let { coord ->
-                        cur.config?.copy(coordinator = coord) ?: DirectusConfigStatus(configured = board.configured, coordinator = coord)
+                        cur.config?.copy(coordinator = coord) ?: TasksConfigStatus(configured = board.configured, coordinator = coord)
                     } ?: cur.config
                     val nextCompleted = if (resolvedFromCompleted && resolvedTask != null) {
                         listOf(resolvedTask) + cur.completedTasks.filterNot { it.id == resolvedTask.id }
@@ -760,7 +760,7 @@ class TasksViewModel(
         viewModelScope.launch {
             _state.update { it.copy(savingConfig = true, configError = null) }
             val resolved = prepareCoordinatorProfileSwitch(gateway, update) ?: update
-            when (val res = directusApi.saveCoordinatorConfig(gateway.gatewayUrl, resolved)) {
+            when (val res = tasksApi.saveCoordinatorConfig(gateway.gatewayUrl, resolved)) {
                 is ApiResult.Success -> {
                     if (boundGateway != gateway) return@launch
                     _state.update { it.copy(savingConfig = false, config = res.value, configError = null) }
@@ -876,7 +876,7 @@ class TasksViewModel(
             }
         }
         completedLoadJob = viewModelScope.launch {
-            val res = directusApi.fetchCompletedTasks(
+            val res = tasksApi.fetchCompletedTasks(
                 url = gateway.gatewayUrl,
                 query = cur.completedQuery,
                 projectId = cur.completedProjectFilter,
@@ -893,7 +893,7 @@ class TasksViewModel(
                             payload.tasks
                         } else {
                             val seen = HashSet<String>(latest.completedTasks.size + payload.tasks.size)
-                            val out = ArrayList<DirectusTask>(latest.completedTasks.size + payload.tasks.size)
+                            val out = ArrayList<Task>(latest.completedTasks.size + payload.tasks.size)
                             for (t in latest.completedTasks) if (seen.add(t.id)) out.add(t)
                             for (t in payload.tasks) if (seen.add(t.id)) out.add(t)
                             out
@@ -1037,9 +1037,9 @@ class TasksViewModel(
         }
         val knownDone = dispatchStore?.let { store ->
             store.byGateway.value[gateway.gatewayUrl]?.values?.any {
-                it.taskId == taskId && it.taskStatus == DirectusTask.STATUS_DONE
+                it.taskId == taskId && it.taskStatus == Task.STATUS_DONE
             } == true || store.roomsByGateway.value[gateway.gatewayUrl]?.values?.any {
-                it.taskId == taskId && it.taskStatus == DirectusTask.STATUS_DONE
+                it.taskId == taskId && it.taskStatus == Task.STATUS_DONE
             } == true
         } == true
         pendingExternalOpen = DispatchJumpTarget(gateway.gatewayUrl, taskId, channelId)
@@ -1091,9 +1091,9 @@ class TasksViewModel(
         }
         val knownDone = dispatchStore?.let { store ->
             store.byGateway.value[gateway.gatewayUrl]?.values?.any {
-                it.taskId == taskId && it.taskStatus == DirectusTask.STATUS_DONE
+                it.taskId == taskId && it.taskStatus == Task.STATUS_DONE
             } == true || store.roomsByGateway.value[gateway.gatewayUrl]?.values?.any {
-                it.taskId == taskId && it.taskStatus == DirectusTask.STATUS_DONE
+                it.taskId == taskId && it.taskStatus == Task.STATUS_DONE
             } == true
         } == true
         pendingExternalOpen = DispatchJumpTarget(gateway.gatewayUrl, taskId, channelId)
@@ -1114,7 +1114,7 @@ class TasksViewModel(
         openExternalTask(jump.taskId, jump.channelId)
     }
 
-    private fun preferredChannelIndex(task: DirectusTask, explicitChannelId: String?): Int {
+    private fun preferredChannelIndex(task: Task, explicitChannelId: String?): Int {
         if (explicitChannelId != null) {
             task.channels.indexOfFirst { it.id == explicitChannelId }.takeIf { it >= 0 }?.let { return it }
         }
@@ -1349,7 +1349,7 @@ class TasksViewModel(
                 }
                 val newChannel = createCoordinatorSession(gateway, checkinSlotToAck = null, nowSec = nowMs() / 1000.0)
                 if (newChannel == null) {
-                    val saved = directusApi.saveCoordinatorConfig(
+                    val saved = tasksApi.saveCoordinatorConfig(
                         gateway.gatewayUrl,
                         DispatchCoordinatorUpdate(sessionId = ""),
                     )
@@ -1454,7 +1454,7 @@ class TasksViewModel(
             lastInteractionAt = nowSec,
         )
         _state.update { cur ->
-            val nextCfg = (cur.config ?: DirectusConfigStatus(configured = true)).copy(coordinator = updatedCoord)
+            val nextCfg = (cur.config ?: TasksConfigStatus(configured = true)).copy(coordinator = updatedCoord)
             cur.copy(
                 config = nextCfg,
                 checkinDueSlot = if (checkinSlotToAck != null) null else cur.checkinDueSlot,
@@ -1464,7 +1464,7 @@ class TasksViewModel(
         dispatchStore?.syncCoordinator(gateway.gatewayUrl, updatedCoord)
         dispatchStore?.notifyLifecycleChange(gateway.gatewayUrl, unarchivedIds = setOf(storedId))
 
-        val saveRes = directusApi.saveCoordinatorConfig(
+        val saveRes = tasksApi.saveCoordinatorConfig(
             gateway.gatewayUrl,
             DispatchCoordinatorUpdate(
                 profile = profile,
@@ -1504,7 +1504,7 @@ class TasksViewModel(
             )
         }
         dispatchStore?.syncCoordinator(gateway.gatewayUrl, updatedCoord)
-        val res = directusApi.saveCoordinatorConfig(
+        val res = tasksApi.saveCoordinatorConfig(
             gateway.gatewayUrl,
             DispatchCoordinatorUpdate(
                 lastCheckinSlot = checkinSlotToAck,
@@ -1867,7 +1867,7 @@ class TasksViewModel(
 
     private suspend fun loadChannelLog(
         gateway: SavedGateway,
-        task: DirectusTask,
+        task: Task,
         channelIdx: Int,
         attachSession: Boolean = true,
     ) {
@@ -1966,7 +1966,7 @@ class TasksViewModel(
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         viewModelScope.launch {
-            when (val res = directusApi.createProject(
+            when (val res = tasksApi.createProject(
                 gateway.gatewayUrl,
                 CreateProjectRequest(
                     name = cleanName,
@@ -1993,7 +1993,7 @@ class TasksViewModel(
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return
         viewModelScope.launch {
-            when (val res = directusApi.createTask(
+            when (val res = tasksApi.createTask(
                 gateway.gatewayUrl,
                 CreateTaskRequest(
                     title = cleanTitle,
@@ -2033,7 +2033,7 @@ class TasksViewModel(
     fun assignProject(taskId: String, projectId: String?) {
         val gateway = boundGateway ?: return
         viewModelScope.launch {
-            val res = directusApi.upsertContext(gateway.gatewayUrl, taskId, UpsertContextRequest(projectId = projectId))
+            val res = tasksApi.upsertContext(gateway.gatewayUrl, taskId, UpsertContextRequest(projectId = projectId))
             if (res is ApiResult.Success && boundGateway == gateway) {
                 replaceTask(res.value)
                 dispatchStore?.syncTask(gateway.gatewayUrl, res.value)
@@ -2044,11 +2044,11 @@ class TasksViewModel(
     }
 
     fun confirmCloseTask(taskId: String) {
-        updateTaskStatus(taskId, DirectusTask.STATUS_DONE)
+        updateTaskStatus(taskId, Task.STATUS_DONE)
     }
 
     fun reopenTask(taskId: String) {
-        updateTaskStatus(taskId, DirectusTask.STATUS_IN_PROGRESS)
+        updateTaskStatus(taskId, Task.STATUS_IN_PROGRESS)
     }
 
     fun updateTaskStatus(taskId: String, status: String) {
@@ -2056,10 +2056,10 @@ class TasksViewModel(
         val previousTask = _state.value.tasks.firstOrNull { it.id == taskId }
             ?: _state.value.completedTasks.firstOrNull { it.id == taskId }
         viewModelScope.launch {
-            val res = directusApi.updateTask(gateway.gatewayUrl, taskId, UpdateTaskRequest(status = status))
+            val res = tasksApi.updateTask(gateway.gatewayUrl, taskId, UpdateTaskRequest(status = status))
             if (res is ApiResult.Success && boundGateway == gateway) {
                 val updated = res.value
-                if (updated.status == DirectusTask.STATUS_DONE) {
+                if (updated.status == Task.STATUS_DONE) {
                     reconciledClosedTaskIds += updated.id
                     if (!_state.value.includeDone) {
                         _state.update { cur ->
@@ -2100,7 +2100,7 @@ class TasksViewModel(
         )
         replaceTask(optimistic)
         viewModelScope.launch {
-            val ctxRes = directusApi.upsertContext(
+            val ctxRes = tasksApi.upsertContext(
                 gateway.gatewayUrl,
                 taskId,
                 UpsertContextRequest(impact = impact.wire, urgency = urgency.wire),
@@ -2110,7 +2110,7 @@ class TasksViewModel(
                 is ApiResult.Success -> {
                     val saved = ctxRes.value
                     val priorityRes = if (saved.priority != syncedPriority) {
-                        directusApi.updateTask(gateway.gatewayUrl, taskId, UpdateTaskRequest(priority = syncedPriority))
+                        tasksApi.updateTask(gateway.gatewayUrl, taskId, UpdateTaskRequest(priority = syncedPriority))
                     } else {
                         null
                     }
@@ -2153,7 +2153,7 @@ class TasksViewModel(
         }
     }
 
-    fun openOrCreateSessionChannel(task: DirectusTask, profile: String?) {
+    fun openOrCreateSessionChannel(task: Task, profile: String?) {
         val gateway = boundGateway ?: return
         viewModelScope.launch {
             markBusy(task.id, true)
@@ -2175,7 +2175,7 @@ class TasksViewModel(
         }
     }
 
-    fun openOrCreateRoomChannel(task: DirectusTask, members: List<Bot>) {
+    fun openOrCreateRoomChannel(task: Task, members: List<Bot>) {
         val gateway = boundGateway ?: return
         if (members.size < 2) return
         viewModelScope.launch {
@@ -2187,7 +2187,7 @@ class TasksViewModel(
                 val channel = TaskChannel(type = TaskChannel.TYPE_ROOM, id = room.roomId, label = label)
                 val mergedChannels = task.channels.filterNot { it.id == channel.id } + channel
                 val bots = (task.assignedBots + members.map { it.name }).distinct()
-                val res = directusApi.upsertContext(
+                val res = tasksApi.upsertContext(
                     gateway.gatewayUrl,
                     task.id,
                     UpsertContextRequest(channels = mergedChannels, assignedBots = bots),
@@ -2214,7 +2214,7 @@ class TasksViewModel(
     }
 
     /** Drops [oldChannel] from [task], creates a new single-agent session for [profile], and updates `assigned_bots`. */
-    fun replaceWithSessionChannel(task: DirectusTask, oldChannel: TaskChannel, profile: String?) {
+    fun replaceWithSessionChannel(task: Task, oldChannel: TaskChannel, profile: String?) {
         val gateway = boundGateway ?: return
         viewModelScope.launch {
             markBusy(task.id, true)
@@ -2225,7 +2225,7 @@ class TasksViewModel(
                 val newBot = created.channel.profile ?: defaultBotName()
                 val remainingSessionBots = remaining.filter { it.isSession }.map { effectiveChannelProfile(it) }
                 val nextBots = (listOf(newBot) + remainingSessionBots).distinct()
-                val res = directusApi.upsertContext(
+                val res = tasksApi.upsertContext(
                     gateway.gatewayUrl,
                     task.id,
                     UpsertContextRequest(channels = nextChannels, assignedBots = nextBots),
@@ -2260,7 +2260,7 @@ class TasksViewModel(
     }
 
     /** Drops [oldChannel] from [task], creates a new hosted room for [members], and updates `assigned_bots`. */
-    fun replaceWithRoomChannel(task: DirectusTask, oldChannel: TaskChannel, members: List<Bot>) {
+    fun replaceWithRoomChannel(task: Task, oldChannel: TaskChannel, members: List<Bot>) {
         val gateway = boundGateway ?: return
         if (members.size < 2) return
         viewModelScope.launch {
@@ -2274,7 +2274,7 @@ class TasksViewModel(
                 val nextChannels = remaining + channel
                 val remainingSessionBots = remaining.filter { it.isSession }.map { effectiveChannelProfile(it) }
                 val nextBots = (members.map { it.name } + remainingSessionBots).distinct()
-                val res = directusApi.upsertContext(
+                val res = tasksApi.upsertContext(
                     gateway.gatewayUrl,
                     task.id,
                     UpsertContextRequest(channels = nextChannels, assignedBots = nextBots),
@@ -2301,7 +2301,7 @@ class TasksViewModel(
     }
 
     /** Removes [channel] from [task], archives it if auto-managed and unshared, and syncs `assigned_bots`. */
-    fun unlinkChannel(task: DirectusTask, channel: TaskChannel) {
+    fun unlinkChannel(task: Task, channel: TaskChannel) {
         val gateway = boundGateway ?: return
         viewModelScope.launch {
             markBusy(task.id, true)
@@ -2316,7 +2316,7 @@ class TasksViewModel(
                         (base + remaining.filter { it.isSession }.map { effectiveChannelProfile(it) }).distinct()
                     }
                 }
-                val res = directusApi.upsertContext(
+                val res = tasksApi.upsertContext(
                     gateway.gatewayUrl,
                     task.id,
                     UpsertContextRequest(channels = remaining, assignedBots = nextBots),
@@ -2349,7 +2349,7 @@ class TasksViewModel(
     }
 
     /** Switches [task]'s active session to match `assignedBots.firstOrNull()`, creating/reusing one while keeping history. */
-    fun switchToAssignedAgent(task: DirectusTask) {
+    fun switchToAssignedAgent(task: Task) {
         val gateway = boundGateway ?: return
         val targetBot = task.assignedBots.firstOrNull()?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
@@ -2376,7 +2376,7 @@ class TasksViewModel(
         }
     }
 
-    fun sendToActiveChannel(task: DirectusTask, text: String) {
+    fun sendToActiveChannel(task: Task, text: String) {
         val gateway = boundGateway ?: return
         val clean = text.trim()
         val attachments = _state.value.channelAttachments
@@ -2466,7 +2466,7 @@ class TasksViewModel(
         }
     }
 
-    fun preparePlan(task: DirectusTask) {
+    fun preparePlan(task: Task) {
         val gateway = boundGateway ?: return
         viewModelScope.launch {
             markBusy(task.id, true)
@@ -2479,7 +2479,7 @@ class TasksViewModel(
                     createSessionChannel(gateway, currentTask, currentTask.assignedBots.firstOrNull()) ?: return@launch
                 }
 
-                val ctxRes = directusApi.upsertContext(
+                val ctxRes = tasksApi.upsertContext(
                     gateway.gatewayUrl,
                     task.id,
                     UpsertContextRequest(agentState = TaskContext.STATE_QUEUED),
@@ -2493,10 +2493,10 @@ class TasksViewModel(
 
                 val project = task.projectId?.let { pid -> _state.value.projects.firstOrNull { it.id == pid } }
                 val prompt = buildString {
-                    append("Prepare an actionable support plan for Directus task ${task.id} (${task.title}). ")
+                    append("Prepare an actionable support plan for task ${task.id} (${task.title}). ")
                     if (project != null) append("Project: ${project.name}. ")
                     if (!task.description.isNullOrBlank()) append("Context: ${task.description}. ")
-                    append("Read recent tweak_deltas via `directus_task_board`, then save 2-3 inline parameter chips and action options once using `directus_stage_plan` (force=true).")
+                    append("Read recent tweak_deltas via `task_board`, then save 2-3 inline parameter chips and action options once using `task_stage_plan` (force=true).")
                 }
                 val idx = latestTask.channels.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
                 val watermark = readWatermarkFor(latestTask)
@@ -2552,7 +2552,7 @@ class TasksViewModel(
     }
 
     fun approveStagedPlan(
-        task: DirectusTask,
+        task: Task,
         option: ReplyInteraction.Option,
         selectedParams: Map<String, String>,
         tweaks: List<TweakDeltaInput>,
@@ -2564,14 +2564,14 @@ class TasksViewModel(
         val conciseSummary = formatActionCardSummary(option, params, selectedParams)
         val requestedStatus = selectedParams["status"] ?: selectedParams["target_status"]
         val normalizedStatus = requestedStatus?.lowercase()?.replace(' ', '_')
-            ?.takeIf { it in setOf(DirectusTask.STATUS_TODO, DirectusTask.STATUS_IN_PROGRESS, DirectusTask.STATUS_BLOCKED, DirectusTask.STATUS_DONE) }
-            ?: if (task.status == DirectusTask.STATUS_TODO) DirectusTask.STATUS_IN_PROGRESS else null
+            ?.takeIf { it in setOf(Task.STATUS_TODO, Task.STATUS_IN_PROGRESS, Task.STATUS_BLOCKED, Task.STATUS_DONE) }
+            ?: if (task.status == Task.STATUS_TODO) Task.STATUS_IN_PROGRESS else null
 
         val chosenBot = resolveBotName(
             selectedParams["bot"] ?: selectedParams["agent"] ?: selectedParams["owner"],
         )
         val nextBots = if (chosenBot != null) (listOf(chosenBot) + task.assignedBots).distinct() else task.assignedBots
-        val closingTask = normalizedStatus == DirectusTask.STATUS_DONE
+        val closingTask = normalizedStatus == Task.STATUS_DONE
         val targetAgentState = if (closingTask) TaskContext.STATE_IDLE else TaskContext.STATE_RUNNING
 
         // Optimistic UI update (< 0.2s) before network round-trip.
@@ -2601,7 +2601,7 @@ class TasksViewModel(
                     }
                 }
 
-                val approveRes = directusApi.approveTask(
+                val approveRes = tasksApi.approveTask(
                     gateway.gatewayUrl,
                     task.id,
                     ApproveTaskRequest(
@@ -2618,7 +2618,7 @@ class TasksViewModel(
                 )
                 if (approveRes is ApiResult.Success && boundGateway == gateway) {
                     val approved = approveRes.value
-                    if (approved.status == DirectusTask.STATUS_DONE) {
+                    if (approved.status == Task.STATUS_DONE) {
                         reconciledClosedTaskIds += approved.id
                         if (!_state.value.includeDone) {
                             _state.update { cur ->
@@ -2647,7 +2647,7 @@ class TasksViewModel(
                         ?: optimistic
                     val idx = latest.channels.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
                     val keptOnBoard = _state.value.tasks.any { it.id == latest.id }
-                    // Session turns receive the full instruction via directus-tasks pre_llm_call context,
+                    // Session turns receive the full instruction via motherbase-tasks pre_llm_call context,
                     // so the visible chat bubble stays concise. Rooms and failed-approve fallbacks carry the full text.
                     val outboundText = if (!active.isRoom && approveRes is ApiResult.Success) {
                         conciseSummary
@@ -2717,7 +2717,7 @@ class TasksViewModel(
         }
     }
 
-    fun openChannelFullscreen(task: DirectusTask, channel: TaskChannel) {
+    fun openChannelFullscreen(task: Task, channel: TaskChannel) {
         val gateway = boundGateway
         viewModelScope.launch {
             if (gateway != null) {
@@ -2727,7 +2727,7 @@ class TasksViewModel(
         }
     }
 
-    private suspend fun emitOpenChannelNav(task: DirectusTask, channel: TaskChannel) {
+    private suspend fun emitOpenChannelNav(task: Task, channel: TaskChannel) {
         if (channel.isRoom) {
             val room = runCatching { roomsApi.state(channel.id).room }.getOrNull()
                 ?: Room(roomId = channel.id, name = task.title)
@@ -2771,7 +2771,7 @@ class TasksViewModel(
     }
 
     private suspend fun createTaskRoomWithFallback(
-        task: DirectusTask,
+        task: Task,
         members: List<Bot>,
         excludedChannelIds: Set<String> = emptySet(),
     ): Room {
@@ -2794,7 +2794,7 @@ class TasksViewModel(
 
     private suspend fun createSessionRecord(
         gateway: SavedGateway,
-        task: DirectusTask,
+        task: Task,
         profile: String?,
     ): CreatedSessionRecord? {
         val client = (connection.state.value as? ConnectionState.Connected)?.client ?: run {
@@ -2854,9 +2854,9 @@ class TasksViewModel(
 
     private suspend fun ensureAgentSessionChannel(
         gateway: SavedGateway,
-        task: DirectusTask,
+        task: Task,
         targetBot: String,
-    ): Pair<DirectusTask, TaskChannel>? {
+    ): Pair<Task, TaskChannel>? {
         val existing = task.channels.firstOrNull { ch ->
             ch.isSession && effectiveChannelProfile(ch).equals(targetBot, ignoreCase = true)
         }
@@ -2866,8 +2866,8 @@ class TasksViewModel(
 
     private suspend fun finalizeChannelMutation(
         gateway: SavedGateway,
-        previousTask: DirectusTask,
-        updatedTask: DirectusTask,
+        previousTask: Task,
+        updatedTask: Task,
         selectChannelId: String?,
         removedChannels: List<TaskChannel>,
     ) {
@@ -2919,15 +2919,15 @@ class TasksViewModel(
 
     private suspend fun createSessionChannel(
         gateway: SavedGateway,
-        task: DirectusTask,
+        task: Task,
         profile: String?,
-    ): Pair<DirectusTask, TaskChannel>? {
+    ): Pair<Task, TaskChannel>? {
         val created = createSessionRecord(gateway, task, profile) ?: return null
         val channel = created.channel
         val mergedChannels = task.channels + channel
         val profileForBots = channel.profile ?: profile
         val nextBots = if (profileForBots != null) (task.assignedBots + profileForBots).distinct() else task.assignedBots
-        val res = directusApi.upsertContext(
+        val res = tasksApi.upsertContext(
             gateway.gatewayUrl,
             task.id,
             UpsertContextRequest(channels = mergedChannels, assignedBots = nextBots),
@@ -3370,7 +3370,7 @@ class TasksViewModel(
                     )
                 }
                 val resolvedToolName = storedToolName(toolName, toolArgs) ?: toolName
-                if (event.type != "tool.start" && resolvedToolName.startsWith("directus_")) {
+                if (event.type != "tool.start" && resolvedToolName.startsWith("task_")) {
                     boundGateway?.let { gw -> viewModelScope.launch { refreshBoardSilently(gw) } }
                 }
             }
@@ -3419,7 +3419,7 @@ class TasksViewModel(
     private fun startTurnFallbackPoll(
         gateway: SavedGateway,
         channel: TaskChannel,
-        task: DirectusTask? = null,
+        task: Task? = null,
         channelIdx: Int = 0,
     ) {
         turnPollJob?.cancel()
@@ -3459,7 +3459,7 @@ class TasksViewModel(
 
     private suspend fun refreshBoardSilently(gateway: SavedGateway) {
         val includeDone = _state.value.includeDone
-        val res = directusApi.fetchBoard(gateway.gatewayUrl, includeDone = includeDone)
+        val res = tasksApi.fetchBoard(gateway.gatewayUrl, includeDone = includeDone)
         if (res !is ApiResult.Success || boundGateway != gateway) return
         val board = res.value
         val reconcileSnapshot = captureReconcileSnapshot(gateway)
@@ -3468,7 +3468,7 @@ class TasksViewModel(
             val keptLocalRead = keptLocalReadAt(cur.localReadAtByTaskId, board.tasks)
             val keptLocalUnread = cur.localUnreadTaskIds.filterTo(HashSet()) { id ->
                 val task = serverById[id]
-                task != null && task.status != DirectusTask.STATUS_DONE &&
+                task != null && task.status != Task.STATUS_DONE &&
                     !(externalContextOnly && externalViewingTaskId == id)
             }
             val keptClearedStale = cur.clearedStaleRunningTaskIds.filterTo(HashSet()) { id ->
@@ -3488,17 +3488,17 @@ class TasksViewModel(
     }
 
     private data class ReconcileSnapshot(
-        val prevActiveById: Map<String, DirectusTask>,
+        val prevActiveById: Map<String, Task>,
         val prevStoreManagedTaskIds: Set<String>,
     )
 
     private fun captureReconcileSnapshot(gateway: SavedGateway): ReconcileSnapshot {
         val prevActiveById = _state.value.tasks
-            .filter { it.status != DirectusTask.STATUS_DONE }
+            .filter { it.status != Task.STATUS_DONE }
             .associateBy { it.id }
         val prevStoreManagedTaskIds = dispatchStore?.byGateway?.value?.get(gateway.gatewayUrl)?.values
             ?.filter {
-                it.taskStatus != DirectusTask.STATUS_DONE &&
+                it.taskStatus != Task.STATUS_DONE &&
                     it.taskId != DispatchSessionsStore.COORDINATOR_TASK_ID &&
                     it.managed
             }
@@ -3509,22 +3509,22 @@ class TasksViewModel(
 
     /**
      * Auto-archives managed sessions when an agent closes a task directly on the server
-     * (`directus_log_context(status="done", confirm_close=true)`) and keeps [TasksUiState.completedTasks] aligned.
+     * (`task_log_context(status="done", confirm_close=true)`) and keeps [TasksUiState.completedTasks] aligned.
      */
     private fun scheduleExternallyClosedReconciliation(
         gateway: SavedGateway,
         snapshot: ReconcileSnapshot,
-        boardTasks: List<DirectusTask>,
+        boardTasks: List<Task>,
     ) {
         val boardById = boardTasks.associateBy { it.id }
         for (task in boardTasks) {
-            if (task.status != DirectusTask.STATUS_DONE) {
+            if (task.status != Task.STATUS_DONE) {
                 reconciledClosedTaskIds.remove(task.id)
             }
         }
         val transitionedInBoard = boardTasks.filter { task ->
-            task.status == DirectusTask.STATUS_DONE &&
-                snapshot.prevActiveById[task.id]?.status != DirectusTask.STATUS_DONE &&
+            task.status == Task.STATUS_DONE &&
+                snapshot.prevActiveById[task.id]?.status != Task.STATUS_DONE &&
                 task.id !in reconciledClosedTaskIds &&
                 (task.channels.any { it.isAutoManagedSession } || snapshot.prevActiveById[task.id]?.channels?.any { it.isAutoManagedSession } == true)
         }
@@ -3553,11 +3553,11 @@ class TasksViewModel(
             for (tid in missingCandidates) {
                 if (boundGateway != gateway) return@launch
                 if (tid in reconciledClosedTaskIds) continue
-                when (val taskRes = directusApi.getTask(gateway.gatewayUrl, tid)) {
+                when (val taskRes = tasksApi.getTask(gateway.gatewayUrl, tid)) {
                     is ApiResult.Success -> {
                         if (boundGateway != gateway) return@launch
                         val fetched = taskRes.value
-                        if (fetched.status == DirectusTask.STATUS_DONE) {
+                        if (fetched.status == Task.STATUS_DONE) {
                             reconciledClosedTaskIds += tid
                             syncSessionLifecycleOnStatusChange(gateway, snapshot.prevActiveById[tid], fetched)
                             upsertCompletedTaskFromTransition(fetched)
@@ -3574,8 +3574,8 @@ class TasksViewModel(
         }
     }
 
-    private fun upsertCompletedTaskFromTransition(task: DirectusTask) {
-        if (task.status != DirectusTask.STATUS_DONE) return
+    private fun upsertCompletedTaskFromTransition(task: Task) {
+        if (task.status != Task.STATUS_DONE) return
         _state.update { cur ->
             val exists = cur.completedTasks.any { it.id == task.id }
             val noActiveFilters = cur.completedQuery.isBlank() &&
@@ -3600,8 +3600,8 @@ class TasksViewModel(
      */
     private suspend fun syncSessionLifecycleOnStatusChange(
         gateway: SavedGateway,
-        previousTask: DirectusTask?,
-        updatedTask: DirectusTask,
+        previousTask: Task?,
+        updatedTask: Task,
     ) {
         val store = dispatchStore
         val managedChannels = (updatedTask.channels + previousTask?.channels.orEmpty())
@@ -3612,8 +3612,8 @@ class TasksViewModel(
             return
         }
 
-        val movedToDone = updatedTask.status == DirectusTask.STATUS_DONE
-        val reopenedFromDone = previousTask?.status == DirectusTask.STATUS_DONE && updatedTask.status != DirectusTask.STATUS_DONE
+        val movedToDone = updatedTask.status == Task.STATUS_DONE
+        val reopenedFromDone = previousTask?.status == Task.STATUS_DONE && updatedTask.status != Task.STATUS_DONE
         if (!movedToDone && !reopenedFromDone) {
             store?.syncTask(gateway.gatewayUrl, updatedTask)
             return
@@ -3634,12 +3634,12 @@ class TasksViewModel(
 
     private fun sharedActiveSessionIds(gateway: SavedGateway, excludeTaskId: String): Set<String> {
         val activeInBoard = _state.value.tasks
-            .filter { it.id != excludeTaskId && it.status != DirectusTask.STATUS_DONE }
+            .filter { it.id != excludeTaskId && it.status != Task.STATUS_DONE }
             .flatMap { it.channels }
             .filter { it.isSession }
             .mapTo(HashSet()) { it.id }
         val activeInStore = dispatchStore?.byGateway?.value?.get(gateway.gatewayUrl)?.values
-            ?.filter { it.taskId != excludeTaskId && it.taskStatus != DirectusTask.STATUS_DONE }
+            ?.filter { it.taskId != excludeTaskId && it.taskStatus != Task.STATUS_DONE }
             ?.mapTo(HashSet()) { it.sessionId }
             .orEmpty()
         return activeInBoard + activeInStore
@@ -3794,12 +3794,12 @@ class TasksViewModel(
         }
     }
 
-    private fun readWatermarkFor(task: DirectusTask): Double =
+    private fun readWatermarkFor(task: Task): Double =
         task.replyStatus?.lastReplyAt ?: 0.0
 
     private fun keptLocalReadAt(
         curMap: Map<String, Double>,
-        serverTasks: List<DirectusTask>,
+        serverTasks: List<Task>,
     ): Map<String, Double> {
         if (curMap.isEmpty()) return emptyMap()
         val serverById = serverTasks.associateBy { it.id }
@@ -3862,11 +3862,11 @@ class TasksViewModel(
         }
     }
 
-    private fun replaceTask(updated: DirectusTask) {
+    private fun replaceTask(updated: Task) {
         _state.update { cur ->
             val existsInTasks = cur.tasks.any { it.id == updated.id }
             val nextTasks = when {
-                updated.status == DirectusTask.STATUS_DONE && !cur.includeDone ->
+                updated.status == Task.STATUS_DONE && !cur.includeDone ->
                     cur.tasks.filterNot { it.id == updated.id }
                 existsInTasks ->
                     cur.tasks.map { if (it.id == updated.id) updated else it }
@@ -3875,7 +3875,7 @@ class TasksViewModel(
             }
             val existsInCompleted = cur.completedTasks.any { it.id == updated.id }
             val (nextCompleted, nextTotal) = if (existsInCompleted) {
-                if (updated.status == DirectusTask.STATUS_DONE) {
+                if (updated.status == Task.STATUS_DONE) {
                     cur.completedTasks.map { if (it.id == updated.id) updated else it } to cur.completedTotal
                 } else {
                     cur.completedTasks.filterNot { it.id == updated.id } to (cur.completedTotal - 1).coerceAtLeast(0)
@@ -3910,7 +3910,7 @@ class TasksViewModel(
         }
     }
 
-    fun openScheduleTaskBlock(task: DirectusTask, existingBlock: DispatchTimeBlock? = null) {
+    fun openScheduleTaskBlock(task: Task, existingBlock: DispatchTimeBlock? = null) {
         val blocks = _state.value.taskTimeBlocks[task.id].orEmpty()
         val tz = _state.value.calendarTimezone.ifBlank { null }
         val moment = existingBlock?.startAt?.let { calendarZonedFromIso(it, tz) }
@@ -4063,7 +4063,7 @@ class TasksViewModel(
     }
 }
 
-private fun DirectusTask.toDispatchCalendarTask(blocks: List<DispatchTimeBlock>): DispatchCalendarTask =
+private fun Task.toDispatchCalendarTask(blocks: List<DispatchTimeBlock>): DispatchCalendarTask =
     DispatchCalendarTask(
         id = id,
         title = title,

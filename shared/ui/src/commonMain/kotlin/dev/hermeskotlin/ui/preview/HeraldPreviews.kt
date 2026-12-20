@@ -184,7 +184,7 @@ enum class PreviewScene(val label: String) {
     Assistant("The assistant, called up over another app"),
     AssistantAnswer("The assistant, after a question about the screen"),
     Scheduled("Scheduled jobs"),
-    Tasks("Directus Tasks command board"),
+    Tasks("Tasks command board"),
     Calendar("Calendar workspace (4-day grid)"),
     CalendarSchedule("Calendar workspace (Schedule agenda)"),
     CalendarMonth("Calendar workspace (Month grid)"),

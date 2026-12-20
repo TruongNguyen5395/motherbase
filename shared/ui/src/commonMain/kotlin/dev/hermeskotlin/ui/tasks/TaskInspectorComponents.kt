@@ -82,8 +82,8 @@ import dev.hermeskotlin.core.calendar.DispatchTimeBlock
 import dev.hermeskotlin.core.calendar.calendarZonedFromIso
 import dev.hermeskotlin.core.calendar.formatClockCompact
 import dev.hermeskotlin.core.chat.ReplyInteraction
-import dev.hermeskotlin.core.tasks.DirectusProject
-import dev.hermeskotlin.core.tasks.DirectusTask
+import dev.hermeskotlin.core.tasks.TaskProject
+import dev.hermeskotlin.core.tasks.Task
 import dev.hermeskotlin.core.tasks.MatrixLevel
 import dev.hermeskotlin.core.tasks.TaskChannel
 import dev.hermeskotlin.core.tasks.TaskContext
@@ -144,14 +144,14 @@ import dev.hermeskotlin.ui.resources.*
 import org.jetbrains.compose.resources.stringResource
 
 internal val STATUS_OPTIONS = listOf(
-    DirectusTask.STATUS_TODO,
-    DirectusTask.STATUS_IN_PROGRESS,
-    DirectusTask.STATUS_BLOCKED,
-    DirectusTask.STATUS_DONE,
+    Task.STATUS_TODO,
+    Task.STATUS_IN_PROGRESS,
+    Task.STATUS_BLOCKED,
+    Task.STATUS_DONE,
 )
 
 internal data class PickChannelTarget(
-    val task: DirectusTask,
+    val task: Task,
     val replaceChannel: TaskChannel? = null,
 )
 
@@ -342,12 +342,12 @@ internal fun TaskDescriptionCard(
 
 @Composable
 internal fun TaskCompletedBanner(
-    task: DirectusTask,
+    task: Task,
     onReopen: () -> Unit,
     busy: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    if (task.status != DirectusTask.STATUS_DONE) return
+    if (task.status != Task.STATUS_DONE) return
     val use24Hour = uses24HourClock()
     val timeWords = rememberTimeWords()
     val completedLabel = remember(task.completedAt, task.statusChangedAt, use24Hour, timeWords) {
@@ -444,7 +444,7 @@ internal fun TaskWorkLogsSection(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         entry.status?.takeIf { it.isNotBlank() }?.let { st ->
-                            val isDone = st == DirectusTask.STATUS_DONE
+                            val isDone = st == Task.STATUS_DONE
                             MiniBadge(
                                 text = taskStatusLabel(st),
                                 backgroundColor = if (isDone) Theme[colors][successSoft] else Theme[colors][surface2],
@@ -507,7 +507,7 @@ internal fun ConfirmCloseTaskDialog(
 
 @Composable
 internal fun TaskHandlerMismatchBanner(
-    task: DirectusTask,
+    task: Task,
     activeChannel: TaskChannel?,
     bots: List<Bot>,
     busy: Boolean,
@@ -581,7 +581,7 @@ internal fun TaskHandlerMismatchBanner(
 internal fun TaskMetadataPickers(
     currentProjectId: String?,
     currentProjectLabel: String,
-    projects: List<DirectusProject>,
+    projects: List<TaskProject>,
     unassignedLabel: String,
     currentStatus: String,
     matrixPosition: TaskMatrixPosition,
@@ -1046,7 +1046,7 @@ internal fun TaskChannelHandlerBadge(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TaskTimeBlocksSection(
-    task: DirectusTask,
+    task: Task,
     timeBlocks: List<DispatchTimeBlock>,
     timezone: String,
     onScheduleBlock: (DispatchTimeBlock?) -> Unit,
@@ -1143,7 +1143,7 @@ internal fun TaskTimeBlocksSection(
 
 @Composable
 internal fun TaskStagedPlanSheet(
-    task: DirectusTask,
+    task: Task,
     busy: Boolean,
     maxSheetHeight: Dp,
     onCollapse: () -> Unit,
@@ -1419,17 +1419,17 @@ internal fun PickRoomBotsDialog(
 }
 
 @Composable
-internal fun stateDotColor(task: DirectusTask, overdueDays: Int): Color = when {
-    task.status == DirectusTask.STATUS_BLOCKED || overdueDays > 0 -> Theme[colors][danger]
-    task.agentState == TaskContext.STATE_RUNNING || task.agentState == TaskContext.STATE_QUEUED || task.status == DirectusTask.STATUS_IN_PROGRESS -> Theme[colors][accent]
-    task.status == DirectusTask.STATUS_DONE -> Theme[colors][success]
+internal fun stateDotColor(task: Task, overdueDays: Int): Color = when {
+    task.status == Task.STATUS_BLOCKED || overdueDays > 0 -> Theme[colors][danger]
+    task.agentState == TaskContext.STATE_RUNNING || task.agentState == TaskContext.STATE_QUEUED || task.status == Task.STATUS_IN_PROGRESS -> Theme[colors][accent]
+    task.status == Task.STATUS_DONE -> Theme[colors][success]
     else -> Theme[colors][textTertiary]
 }
 
 internal fun taskStatusLabel(status: String): String = when (status) {
-    DirectusTask.STATUS_IN_PROGRESS -> "In progress"
-    DirectusTask.STATUS_BLOCKED -> "Blocked"
-    DirectusTask.STATUS_DONE -> "Done"
+    Task.STATUS_IN_PROGRESS -> "In progress"
+    Task.STATUS_BLOCKED -> "Blocked"
+    Task.STATUS_DONE -> "Done"
     else -> "Todo"
 }
 
@@ -1505,15 +1505,15 @@ internal fun DispatchTaskSidePanel(
     onUpdateStatus: (String) -> Unit,
     onUpdateMatrix: (MatrixLevel, MatrixLevel) -> Unit,
     onSelectChannel: (Int) -> Unit,
-    onCreateSessionChannel: (DirectusTask, String?) -> Unit,
-    onCreateRoomChannel: (DirectusTask, List<Bot>) -> Unit,
-    onReplaceWithSession: (DirectusTask, TaskChannel, String?) -> Unit,
-    onReplaceWithRoom: (DirectusTask, TaskChannel, List<Bot>) -> Unit,
-    onUnlinkChannel: (DirectusTask, TaskChannel) -> Unit,
-    onSwitchToAssignedAgent: (DirectusTask) -> Unit,
-    onPreparePlan: (DirectusTask) -> Unit,
-    onApprovePlan: (DirectusTask, ReplyInteraction.Option, Map<String, String>, List<TweakDeltaInput>) -> Unit,
-    onOpenScheduleBlock: (DirectusTask, DispatchTimeBlock?) -> Unit,
+    onCreateSessionChannel: (Task, String?) -> Unit,
+    onCreateRoomChannel: (Task, List<Bot>) -> Unit,
+    onReplaceWithSession: (Task, TaskChannel, String?) -> Unit,
+    onReplaceWithRoom: (Task, TaskChannel, List<Bot>) -> Unit,
+    onUnlinkChannel: (Task, TaskChannel) -> Unit,
+    onSwitchToAssignedAgent: (Task) -> Unit,
+    onPreparePlan: (Task) -> Unit,
+    onApprovePlan: (Task, ReplyInteraction.Option, Map<String, String>, List<TweakDeltaInput>) -> Unit,
+    onOpenScheduleBlock: (Task, DispatchTimeBlock?) -> Unit,
     onDeleteTimeBlock: (String) -> Unit,
     onOpenCalendar: (() -> Unit)? = null,
     onDismissFeedback: () -> Unit = {},
@@ -1645,11 +1645,11 @@ internal fun DispatchTaskSidePanel(
                     onSwitchToAssignedAgent = { onSwitchToAssignedAgent(task) },
                 )
 
-                if (task.status == DirectusTask.STATUS_DONE) {
+                if (task.status == Task.STATUS_DONE) {
                     TaskCompletedBanner(
                         task = task,
                         busy = busy,
-                        onReopen = { onUpdateStatus(DirectusTask.STATUS_IN_PROGRESS) },
+                        onReopen = { onUpdateStatus(Task.STATUS_IN_PROGRESS) },
                     )
                 }
 
@@ -1674,7 +1674,7 @@ internal fun DispatchTaskSidePanel(
                     matrixPosition = matrixPos,
                     onAssignProject = onAssignProject,
                     onUpdateStatus = { st ->
-                        if (st == DirectusTask.STATUS_DONE && task.status != DirectusTask.STATUS_DONE) {
+                        if (st == Task.STATUS_DONE && task.status != Task.STATUS_DONE) {
                             confirmCloseOpen = true
                         } else {
                             onUpdateStatus(st)
@@ -1773,7 +1773,7 @@ internal fun DispatchTaskSidePanel(
             onDismiss = { confirmCloseOpen = false },
             onConfirm = {
                 confirmCloseOpen = false
-                onUpdateStatus(DirectusTask.STATUS_DONE)
+                onUpdateStatus(Task.STATUS_DONE)
             },
         )
     }

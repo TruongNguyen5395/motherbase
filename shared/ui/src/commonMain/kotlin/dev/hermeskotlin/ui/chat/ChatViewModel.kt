@@ -48,7 +48,7 @@ import dev.hermeskotlin.core.chat.regenerateTarget
 import dev.hermeskotlin.core.network.errorMessage
 import dev.hermeskotlin.core.plugins.NextPromptApi
 import dev.hermeskotlin.core.tasks.ApproveTaskRequest
-import dev.hermeskotlin.core.tasks.DirectusTasksApi
+import dev.hermeskotlin.core.tasks.TasksApi
 import dev.hermeskotlin.core.tasks.TweakDeltaInput
 import dev.hermeskotlin.core.profiles.ProfilesApi
 import dev.hermeskotlin.core.sessions.CaughtUp
@@ -229,7 +229,7 @@ class ChatViewModel(
     deviceLock: DeviceLock = DeviceLock.None,
     /** The Next Prompt plugin's suggestions; none without it. */
     nextPromptApi: NextPromptApi? = null,
-    private val directusTasksApi: DirectusTasksApi? = null,
+    private val tasksApi: TasksApi? = null,
     calendarApi: CalendarApi? = null,
 ) : ViewModel(), ChatActions {
 
@@ -1039,7 +1039,7 @@ class ChatViewModel(
         optionLabel: String,
         tweaks: List<TweakDeltaInput>,
     ) {
-        val api = directusTasksApi ?: return
+        val api = tasksApi ?: return
         val gatewayUrl = widgetSession.value?.second?.gateway?.gatewayUrl ?: return
         viewModelScope.launch {
             runCatching {

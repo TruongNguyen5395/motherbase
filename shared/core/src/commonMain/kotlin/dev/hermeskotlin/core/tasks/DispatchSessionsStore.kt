@@ -20,24 +20,24 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 
-/** Cached link between a Hermes session and its owning Directus Dispatch task. */
+/** Cached link between a Hermes session and its owning Dispatch task. */
 @Serializable
 data class DispatchSessionEntry(
     val sessionId: String,
     val taskId: String,
     val taskTitle: String,
-    val taskStatus: String = DirectusTask.STATUS_TODO,
+    val taskStatus: String = Task.STATUS_TODO,
     val profile: String? = null,
     val managed: Boolean = false,
 )
 
-/** Cached link between a hosted room and its owning Directus Dispatch task. */
+/** Cached link between a hosted room and its owning Dispatch task. */
 @Serializable
 data class DispatchRoomEntry(
     val roomId: String,
     val taskId: String,
     val taskTitle: String,
-    val taskStatus: String = DirectusTask.STATUS_TODO,
+    val taskStatus: String = Task.STATUS_TODO,
 )
 
 /** Navigation request to open Dispatch directly on [taskId] (or Coordinator when [DispatchSessionsStore.COORDINATOR_TASK_ID]). */
@@ -168,7 +168,7 @@ class DispatchSessionsStore(
                     sessionId = nextSid,
                     taskId = COORDINATOR_TASK_ID,
                     taskTitle = COORDINATOR_SESSION_TITLE,
-                    taskStatus = DirectusTask.STATUS_IN_PROGRESS,
+                    taskStatus = Task.STATUS_IN_PROGRESS,
                     profile = coordinator.profile,
                     managed = true,
                 )
@@ -181,9 +181,9 @@ class DispatchSessionsStore(
     /**
      * Synchronizes [gateway]'s cached Dispatch session index with [tasks]. When [includeDone] is false
      * (the default active-board fetch), tasks omitted from [tasks] retain their entries as `done` so
-     * non-archived sessions don't fall back into regular Chats if closed externally on Directus.
+     * non-archived sessions don't fall back into regular Chats if closed externally.
      */
-    suspend fun syncBoard(gateway: GatewayUrl, tasks: List<DirectusTask>, includeDone: Boolean = false) {
+    suspend fun syncBoard(gateway: GatewayUrl, tasks: List<Task>, includeDone: Boolean = false) {
         pluginMissing[gateway] = false
         lastSyncedAt[gateway] = nowMs()
         val boardTaskIds = tasks.mapTo(HashSet()) { it.id }
@@ -194,7 +194,7 @@ class DispatchSessionsStore(
                 when {
                     entry.taskId == COORDINATOR_TASK_ID -> merged[sid] = entry
                     !includeDone && entry.taskId !in boardTaskIds && merged.size < MAX_RETAINED_DONE_ENTRIES -> {
-                        merged[sid] = entry.copy(taskStatus = DirectusTask.STATUS_DONE)
+                        merged[sid] = entry.copy(taskStatus = Task.STATUS_DONE)
                     }
                 }
             }
@@ -203,7 +203,7 @@ class DispatchSessionsStore(
             if (!includeDone) {
                 for ((rid, entry) in previousRooms) {
                     if (entry.taskId !in boardTaskIds && mergedRooms.size < MAX_RETAINED_DONE_ENTRIES) {
-                        mergedRooms[rid] = entry.copy(taskStatus = DirectusTask.STATUS_DONE)
+                        mergedRooms[rid] = entry.copy(taskStatus = Task.STATUS_DONE)
                     }
                 }
             }
@@ -215,7 +215,7 @@ class DispatchSessionsStore(
     }
 
     /** Applies a single updated [task] (e.g., new channel attached or task reopened/completed). */
-    suspend fun syncTask(gateway: GatewayUrl, task: DirectusTask) {
+    suspend fun syncTask(gateway: GatewayUrl, task: Task) {
         val (nextMap, nextRooms) = stateMutex.withLock {
             val current = _byGateway.value[gateway].orEmpty()
             val updated = LinkedHashMap<String, DispatchSessionEntry>()
@@ -234,7 +234,7 @@ class DispatchSessionsStore(
         publishRooms(gateway, nextRooms)
     }
 
-    /** Removes cached Directus entries for [gateway] (e.g., Directus not configured there). */
+    /** Removes cached Dispatch entries for [gateway] (e.g., Tasks not configured there). */
     suspend fun clearGateway(gateway: GatewayUrl) {
         stateMutex.withLock {
             lastSyncedAt[gateway] = nowMs()
@@ -249,7 +249,7 @@ class DispatchSessionsStore(
      */
     suspend fun refreshIfNeeded(
         gateway: GatewayUrl,
-        api: DirectusTasksApi,
+        api: TasksApi,
         force: Boolean = false,
     ) {
         syncMutex.withLock {
@@ -296,19 +296,19 @@ class DispatchSessionsStore(
     private fun shouldKeepExistingActive(
         existingTaskId: String?,
         existingTaskStatus: String?,
-        incomingTask: DirectusTask,
+        incomingTask: Task,
     ): Boolean = existingTaskId != null &&
         existingTaskId != incomingTask.id &&
-        existingTaskStatus != DirectusTask.STATUS_DONE &&
-        incomingTask.status == DirectusTask.STATUS_DONE
+        existingTaskStatus != Task.STATUS_DONE &&
+        incomingTask.status == Task.STATUS_DONE
 
     private fun upsertTasksInto(
         targetSessions: MutableMap<String, DispatchSessionEntry>,
         targetRooms: MutableMap<String, DispatchRoomEntry>,
-        tasks: List<DirectusTask>,
+        tasks: List<Task>,
     ) {
         // Insert done tasks first so active tasks cleanly take ownership if two tasks share a channel id.
-        val ordered = tasks.sortedBy { if (it.status == DirectusTask.STATUS_DONE) 0 else 1 }
+        val ordered = tasks.sortedBy { if (it.status == Task.STATUS_DONE) 0 else 1 }
         for (task in ordered) {
             for (ch in task.channels) {
                 when {

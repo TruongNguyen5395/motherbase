@@ -1,7 +1,7 @@
 package dev.hermeskotlin.ui.tasks
 
-import dev.hermeskotlin.core.tasks.DirectusProject
-import dev.hermeskotlin.core.tasks.DirectusTask
+import dev.hermeskotlin.core.tasks.TaskProject
+import dev.hermeskotlin.core.tasks.Task
 import dev.hermeskotlin.core.tasks.EisenhowerQuadrant
 import dev.hermeskotlin.core.tasks.MatrixLevel
 import dev.hermeskotlin.core.tasks.TaskChannel
@@ -25,7 +25,7 @@ class TasksBoardGroupingTest {
     private fun task(
         id: String,
         title: String = id,
-        status: String = DirectusTask.STATUS_TODO,
+        status: String = Task.STATUS_TODO,
         priority: String = "medium",
         dueDate: String? = null,
         parentId: String? = null,
@@ -35,7 +35,7 @@ class TasksBoardGroupingTest {
         urgency: String? = null,
         channels: List<TaskChannel> = emptyList(),
         replyStatus: TaskReplyStatus? = null,
-    ) = DirectusTask(
+    ) = Task(
         id = id,
         title = title,
         status = status,
@@ -57,7 +57,7 @@ class TasksBoardGroupingTest {
     fun overdueDaysRespectsDoneStatusAndIsoFormats() {
         val late = task("t1", dueDate = "2026-11-15T18:00:00")
         val dueToday = task("t2", dueDate = "2026-11-18")
-        val doneLate = task("t3", status = DirectusTask.STATUS_DONE, dueDate = "2026-11-10T10:00:00")
+        val doneLate = task("t3", status = Task.STATUS_DONE, dueDate = "2026-11-10T10:00:00")
         val upcoming = task("t4", dueDate = "2026-11-20T17:00:00")
 
         assertEquals(3, taskOverdueDays(late, today))
@@ -121,7 +121,7 @@ class TasksBoardGroupingTest {
         )
         val doNowNoPlan = task("do-now", impact = "high", urgency = "high")
         val highOnTime = task("high-ok", impact = "high", urgency = "low", dueDate = "2026-11-25")
-        val blocked = task("blocked", status = DirectusTask.STATUS_BLOCKED)
+        val blocked = task("blocked", status = Task.STATUS_BLOCKED)
         val overdueTasks = (1..6).map { idx ->
             task("late-$idx", dueDate = "2026-11-1${idx}T12:00:00")
         }
@@ -180,9 +180,9 @@ class TasksBoardGroupingTest {
 
     @Test
     fun masonryBalancesShortProjectsBesideTallProject() {
-        val alpha = DirectusProject(id = "alpha", name = "Alpha", sort = 1)
-        val beta = DirectusProject(id = "beta", name = "Beta", sort = 2)
-        val gamma = DirectusProject(id = "gamma", name = "Gamma", sort = 3)
+        val alpha = TaskProject(id = "alpha", name = "Alpha", sort = 1)
+        val beta = TaskProject(id = "beta", name = "Beta", sort = 2)
+        val gamma = TaskProject(id = "gamma", name = "Gamma", sort = 3)
 
         val buckets = listOf(
             ProjectBucket("alpha", alpha, (1..21).map { task("a-$it", projectId = "alpha") }),
@@ -202,7 +202,7 @@ class TasksBoardGroupingTest {
         val packParent = task("wg-pack", title = "Packaging stream", parentId = "root")
         val packChild1 = task("pack-1", parentId = "wg-pack")
         val packChild2 = task("pack-2", parentId = "wg-pack")
-        val bomLeaf = task("bom-1", parentId = "root", status = DirectusTask.STATUS_BLOCKED)
+        val bomLeaf = task("bom-1", parentId = "root", status = Task.STATUS_BLOCKED)
         val standalone = task("solo", parentId = null)
 
         val groups = buildWorkstreamGroups(
@@ -228,7 +228,7 @@ class TasksBoardGroupingTest {
     }
 
     @Test
-    fun isTaskActivelyRunningUsesLiveSessionsAndSuppressesStaleDirectusRunningState() {
+    fun isTaskActivelyRunningUsesLiveSessionsAndSuppressesStaleRunningState() {
         val idleWithSession = task(
             id = "t-live",
             agentState = TaskContext.STATE_IDLE,
@@ -241,7 +241,7 @@ class TasksBoardGroupingTest {
         )
         val doneTask = task(
             id = "t-done",
-            status = DirectusTask.STATUS_DONE,
+            status = Task.STATUS_DONE,
             agentState = TaskContext.STATE_RUNNING,
             channels = listOf(TaskChannel(type = TaskChannel.TYPE_SESSION, id = "sess-live", label = "Session")),
         )
@@ -268,7 +268,7 @@ class TasksBoardGroupingTest {
 
     @OptIn(ExperimentalTime::class)
     @Test
-    fun parseUtcOrOffsetIsoMillisAndFormatCompletedTimestampHandleDirectusUtcAndOffsets() {
+    fun parseUtcOrOffsetIsoMillisAndFormatCompletedTimestampHandleUtcAndOffsets() {
         val expectedMillis = Instant.parse("2026-11-28T06:05:50Z").toEpochMilliseconds()
         assertEquals(expectedMillis, parseUtcOrOffsetIsoMillis("2026-11-28T06:05:50Z"))
         assertEquals(expectedMillis, parseUtcOrOffsetIsoMillis("2026-11-28T06:05:50+00:00"))

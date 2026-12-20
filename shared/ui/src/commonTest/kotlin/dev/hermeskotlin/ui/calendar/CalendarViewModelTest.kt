@@ -21,7 +21,7 @@ import dev.hermeskotlin.core.rpc.RpcTransport
 import dev.hermeskotlin.core.sessions.SessionsApi
 import dev.hermeskotlin.core.settings.SettingsStore
 import dev.hermeskotlin.core.storage.InMemoryKeyValueStore
-import dev.hermeskotlin.core.tasks.DirectusTasksApi
+import dev.hermeskotlin.core.tasks.TasksApi
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
@@ -156,7 +156,7 @@ class CalendarViewModelTest {
             calendarApi = CalendarApi(client),
             connection = connection,
             cacheStore = cache,
-            directusApi = DirectusTasksApi(client),
+            tasksApi = TasksApi(client),
             sessionsApi = SessionsApi(client),
             botsApi = BotsApi(connection),
             modelsApi = ModelsApi(connection),
@@ -223,7 +223,7 @@ class CalendarViewModelTest {
               ]
             }
         """
-        rec.path.endsWith("/api/plugins/directus-tasks/config") -> HttpStatusCode.OK to """
+        rec.path.endsWith("/api/plugins/motherbase-tasks/config") -> HttpStatusCode.OK to """
             {"configured":true,"coordinator":{"profile":"ops","session_id":"coord-1"}}
         """
         rec.path.endsWith("/api/plugins/motherbase-calendar/agent") -> HttpStatusCode.OK to """
@@ -348,7 +348,7 @@ class CalendarViewModelTest {
 
             assertEquals("cal-agent-1", h.vm.state.value.agentSessionId)
             assertEquals("calendar-bot", h.vm.state.value.agentProfile)
-            assertTrue(h.requests.none { it.path.endsWith("/api/plugins/directus-tasks/config") })
+            assertTrue(h.requests.none { it.path.endsWith("/api/plugins/motherbase-tasks/config") })
 
             h.vm.askAgent("Plan my afternoon tasks")
 
@@ -554,14 +554,14 @@ class CalendarViewModelTest {
                           "time_blocks": []
                         }
                     """
-                    rec.path.endsWith("/api/plugins/directus-tasks/board") -> HttpStatusCode.OK to """
+                    rec.path.endsWith("/api/plugins/motherbase-tasks/board") -> HttpStatusCode.OK to """
                         {
                           "configured": true,
                           "projects": [],
                           "tasks": [{"id":"task-2","title":"Deploy release","status":"todo"}]
                         }
                     """
-                    rec.path.endsWith("/api/plugins/directus-tasks/tasks/task-2/context") -> HttpStatusCode.OK to """
+                    rec.path.endsWith("/api/plugins/motherbase-tasks/tasks/task-2/context") -> HttpStatusCode.OK to """
                         {
                           "task": {
                             "id": "task-2",
@@ -608,7 +608,7 @@ class CalendarViewModelTest {
             assertNotNull(createCall)
             assertEquals("ops", createCall.second["profile"]?.jsonPrimitive?.content)
             assertEquals("/srv/core", createCall.second["cwd"]?.jsonPrimitive?.content)
-            assertTrue(h.requests.any { it.path.endsWith("/api/plugins/directus-tasks/tasks/task-2/context") })
+            assertTrue(h.requests.any { it.path.endsWith("/api/plugins/motherbase-tasks/tasks/task-2/context") })
         } finally {
             collectJob.cancel()
             h.connection.stop()

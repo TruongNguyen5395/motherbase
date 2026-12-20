@@ -25,10 +25,10 @@ class DispatchSessionsStoreTest {
         var now = 1_000L
         val writer = DispatchSessionsStore(kv) { now }
 
-        val task = DirectusTask(
+        val task = Task(
             id = "t1",
             title = "Migrate Google email",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             context = TaskContext(
                 taskId = "t1",
                 channels = listOf(
@@ -57,7 +57,7 @@ class DispatchSessionsStoreTest {
         var missing = false
         val client = createHttpClient(
             MockEngine { req ->
-                if (req.url.encodedPath == "/api/plugins/directus-tasks/board") {
+                if (req.url.encodedPath == "/api/plugins/motherbase-tasks/board") {
                     boardCalls++
                     if (missing) {
                         respond("""{"detail":"Not Found"}""", HttpStatusCode.NotFound, jsonHeaders)
@@ -89,7 +89,7 @@ class DispatchSessionsStoreTest {
                 }
             },
         )
-        val api = DirectusTasksApi(client)
+        val api = TasksApi(client)
         val store = DispatchSessionsStore(InMemoryKeyValueStore()) { now }
 
         store.refreshIfNeeded(gateway, api, force = false)
@@ -117,19 +117,19 @@ class DispatchSessionsStoreTest {
     @Test
     fun activeTaskTakesPriorityOverDoneTaskWhenSharingSession() = runTest {
         val store = DispatchSessionsStore(InMemoryKeyValueStore()) { 1_000L }
-        val doneTask = DirectusTask(
+        val doneTask = Task(
             id = "t-old",
             title = "Old task",
-            status = DirectusTask.STATUS_DONE,
+            status = Task.STATUS_DONE,
             context = TaskContext(
                 taskId = "t-old",
                 channels = listOf(TaskChannel(TaskChannel.TYPE_SESSION, "sess-shared", "Session (@ops)", managed = true)),
             ),
         )
-        val activeTask = DirectusTask(
+        val activeTask = Task(
             id = "t-new",
             title = "Active follow-up",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             context = TaskContext(
                 taskId = "t-new",
                 channels = listOf(TaskChannel(TaskChannel.TYPE_SESSION, "sess-shared", "Session (@ops)", managed = true)),
@@ -140,7 +140,7 @@ class DispatchSessionsStoreTest {
         val entry = store.byGateway.value[gateway]?.get("sess-shared")
         assertEquals("t-new", entry?.taskId)
         assertEquals("Active follow-up", entry?.taskTitle)
-        assertEquals(DirectusTask.STATUS_IN_PROGRESS, entry?.taskStatus)
+        assertEquals(Task.STATUS_IN_PROGRESS, entry?.taskStatus)
     }
 
     @Test
@@ -186,10 +186,10 @@ class DispatchSessionsStoreTest {
     fun syncBoardIndexesHostedRoomsAndJumpTargetUsesMonotonicCompareAndSet() = runTest {
         val kv = InMemoryKeyValueStore()
         val store = DispatchSessionsStore(kv) { 1_000L }
-        val task = DirectusTask(
+        val task = Task(
             id = "t-room",
             title = "Cross-agent review",
-            status = DirectusTask.STATUS_IN_PROGRESS,
+            status = Task.STATUS_IN_PROGRESS,
             context = TaskContext(
                 taskId = "t-room",
                 channels = listOf(

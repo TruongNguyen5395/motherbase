@@ -21,62 +21,42 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 @Serializable
-private data class ProjectEnvelope(val project: DirectusProject)
+private data class ProjectEnvelope(val project: TaskProject)
 
 @Serializable
-private data class ProjectsEnvelope(val projects: List<DirectusProject> = emptyList())
+private data class ProjectsEnvelope(val projects: List<TaskProject> = emptyList())
 
 @Serializable
-private data class TaskEnvelope(val task: DirectusTask)
+private data class TaskEnvelope(val task: Task)
 
 @Serializable
 private data class DeltasEnvelope(val deltas: List<TweakDeltaRecord> = emptyList())
 
 /**
- * Gateway-proxied Directus Tasks backend (`/api/plugins/directus-tasks/...`), reusing the signed-in
- * MotherBase session so Directus credentials live once on the gateway instead of on every client device.
+ * Tasks backend on the gateway (`/api/plugins/motherbase-tasks/...`), reusing the signed-in MotherBase session.
+ * Tasks live in the gateway's local database; clients only talk to this REST API.
  */
-class DirectusTasksApi(private val client: HttpClient) {
+class TasksApi(private val client: HttpClient) {
 
-    suspend fun getConfig(url: GatewayUrl): ApiResult<DirectusConfigStatus> = apiCall {
+    suspend fun getConfig(url: GatewayUrl): ApiResult<TasksConfigStatus> = apiCall {
         client.get(url.resolve("api/plugins/$PLUGIN/config"))
-    }.map { lenientJson.decodeFromString<DirectusConfigStatus>(it.bodyAsText()) }
-
-    suspend fun saveConfig(url: GatewayUrl, update: DirectusConfigUpdate): ApiResult<DirectusConfigStatus> = apiCall {
-        client.put(url.resolve("api/plugins/$PLUGIN/config")) {
-            contentType(ContentType.Application.Json)
-            setBody(update)
-        }
-    }.map { lenientJson.decodeFromString<DirectusConfigStatus>(it.bodyAsText()) }
+    }.map { lenientJson.decodeFromString<TasksConfigStatus>(it.bodyAsText()) }
 
     suspend fun saveCoordinatorConfig(
         url: GatewayUrl,
         update: DispatchCoordinatorUpdate,
-    ): ApiResult<DirectusConfigStatus> = apiCall {
+    ): ApiResult<TasksConfigStatus> = apiCall {
         client.put(url.resolve("api/plugins/$PLUGIN/coordinator")) {
             contentType(ContentType.Application.Json)
             setBody(update)
         }
-    }.map { lenientJson.decodeFromString<DirectusConfigStatus>(it.bodyAsText()) }
+    }.map { lenientJson.decodeFromString<TasksConfigStatus>(it.bodyAsText()) }
 
-    suspend fun testConnection(
-        url: GatewayUrl,
-        directusUrl: String? = null,
-        token: String? = null,
-    ): ApiResult<DirectusConnectionTestResult> = apiCall {
-        client.post(url.resolve("api/plugins/$PLUGIN/config/test")) {
-            if (directusUrl != null || token != null) {
-                contentType(ContentType.Application.Json)
-                setBody(DirectusConfigUpdate(url = directusUrl.orEmpty(), token = token, verify = false))
-            }
-        }
-    }.map { lenientJson.decodeFromString<DirectusConnectionTestResult>(it.bodyAsText()) }
-
-    suspend fun fetchBoard(url: GatewayUrl, includeDone: Boolean = false): ApiResult<DirectusBoardResponse> = apiCall {
+    suspend fun fetchBoard(url: GatewayUrl, includeDone: Boolean = false): ApiResult<TasksBoardResponse> = apiCall {
         client.get(url.resolve("api/plugins/$PLUGIN/board")) {
             if (includeDone) parameter("include_done", true)
         }
-    }.map { lenientJson.decodeFromString<DirectusBoardResponse>(it.bodyAsText()) }
+    }.map { lenientJson.decodeFromString<TasksBoardResponse>(it.bodyAsText()) }
 
     suspend fun fetchCompletedTasks(
         url: GatewayUrl,
@@ -95,17 +75,17 @@ class DirectusTasksApi(private val client: HttpClient) {
         }
     }.map { lenientJson.decodeFromString<CompletedTasksResponse>(it.bodyAsText()) }
 
-    suspend fun getTask(url: GatewayUrl, taskId: String): ApiResult<DirectusTask> = apiCall {
+    suspend fun getTask(url: GatewayUrl, taskId: String): ApiResult<Task> = apiCall {
         client.get(url.resolve("api/plugins/$PLUGIN/tasks/${taskId.encodeURLPathPart()}"))
     }.map { lenientJson.decodeFromString<TaskEnvelope>(it.bodyAsText()).task }
 
-    suspend fun listProjects(url: GatewayUrl, includeArchived: Boolean = false): ApiResult<List<DirectusProject>> = apiCall {
+    suspend fun listProjects(url: GatewayUrl, includeArchived: Boolean = false): ApiResult<List<TaskProject>> = apiCall {
         client.get(url.resolve("api/plugins/$PLUGIN/projects")) {
             if (includeArchived) parameter("include_archived", true)
         }
     }.map { lenientJson.decodeFromString<ProjectsEnvelope>(it.bodyAsText()).projects }
 
-    suspend fun createProject(url: GatewayUrl, request: CreateProjectRequest): ApiResult<DirectusProject> = apiCall {
+    suspend fun createProject(url: GatewayUrl, request: CreateProjectRequest): ApiResult<TaskProject> = apiCall {
         client.post(url.resolve("api/plugins/$PLUGIN/projects")) {
             contentType(ContentType.Application.Json)
             setBody(request)
@@ -116,18 +96,18 @@ class DirectusTasksApi(private val client: HttpClient) {
         url: GatewayUrl,
         projectId: String,
         request: UpdateProjectRequest,
-    ): ApiResult<DirectusProject> = apiCall {
+    ): ApiResult<TaskProject> = apiCall {
         client.patch(url.resolve("api/plugins/$PLUGIN/projects/${projectId.encodeURLPathPart()}")) {
             contentType(ContentType.Application.Json)
             setBody(request)
         }
     }.map { lenientJson.decodeFromString<ProjectEnvelope>(it.bodyAsText()).project }
 
-    suspend fun archiveProject(url: GatewayUrl, projectId: String): ApiResult<DirectusProject> = apiCall {
+    suspend fun archiveProject(url: GatewayUrl, projectId: String): ApiResult<TaskProject> = apiCall {
         client.delete(url.resolve("api/plugins/$PLUGIN/projects/${projectId.encodeURLPathPart()}"))
     }.map { lenientJson.decodeFromString<ProjectEnvelope>(it.bodyAsText()).project }
 
-    suspend fun createTask(url: GatewayUrl, request: CreateTaskRequest): ApiResult<DirectusTask> = apiCall {
+    suspend fun createTask(url: GatewayUrl, request: CreateTaskRequest): ApiResult<Task> = apiCall {
         client.post(url.resolve("api/plugins/$PLUGIN/tasks")) {
             contentType(ContentType.Application.Json)
             setBody(request)
@@ -138,7 +118,7 @@ class DirectusTasksApi(private val client: HttpClient) {
         url: GatewayUrl,
         taskId: String,
         request: UpdateTaskRequest,
-    ): ApiResult<DirectusTask> = apiCall {
+    ): ApiResult<Task> = apiCall {
         client.patch(url.resolve("api/plugins/$PLUGIN/tasks/${taskId.encodeURLPathPart()}")) {
             contentType(ContentType.Application.Json)
             setBody(request)
@@ -149,7 +129,7 @@ class DirectusTasksApi(private val client: HttpClient) {
         url: GatewayUrl,
         taskId: String,
         request: UpsertContextRequest,
-    ): ApiResult<DirectusTask> = apiCall {
+    ): ApiResult<Task> = apiCall {
         client.put(url.resolve("api/plugins/$PLUGIN/tasks/${taskId.encodeURLPathPart()}/context")) {
             contentType(ContentType.Application.Json)
             setBody(request)
@@ -160,7 +140,7 @@ class DirectusTasksApi(private val client: HttpClient) {
         url: GatewayUrl,
         taskId: String,
         request: ApproveTaskRequest,
-    ): ApiResult<DirectusTask> = apiCall {
+    ): ApiResult<Task> = apiCall {
         client.post(url.resolve("api/plugins/$PLUGIN/tasks/${taskId.encodeURLPathPart()}/approve")) {
             contentType(ContentType.Application.Json)
             setBody(request)
@@ -179,7 +159,7 @@ class DirectusTasksApi(private val client: HttpClient) {
     }.map { lenientJson.decodeFromString<DeltasEnvelope>(it.bodyAsText()).deltas }
 
     companion object {
-        const val PLUGIN = "directus-tasks"
+        const val PLUGIN = "motherbase-tasks"
         private val lenientJson = Json(HermesJson) { coerceInputValues = true }
     }
 }

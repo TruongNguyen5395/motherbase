@@ -59,8 +59,8 @@ import com.composables.icons.lucide.Lucide
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledIcon
 import com.composeunstyled.theme.Theme
-import dev.hermeskotlin.core.tasks.DirectusProject
-import dev.hermeskotlin.core.tasks.DirectusTask
+import dev.hermeskotlin.core.tasks.TaskProject
+import dev.hermeskotlin.core.tasks.Task
 import dev.hermeskotlin.core.tasks.EisenhowerQuadrant
 import dev.hermeskotlin.core.tasks.MatrixLevel
 import dev.hermeskotlin.core.tasks.TaskContext
@@ -212,7 +212,7 @@ internal fun MatrixPickerPill(
  */
 @Composable
 internal fun TaskMatrixPadDialog(
-    task: DirectusTask,
+    task: Task,
     todayEpochDay: Long,
     onDismiss: () -> Unit,
     onApply: (impact: MatrixLevel, urgency: MatrixLevel) -> Unit,
@@ -563,8 +563,8 @@ private fun ImpactUrgencyGridPad(
  */
 @Composable
 internal fun TasksEisenhowerMatrixBoard(
-    tasks: List<DirectusTask>,
-    projectById: Map<String, DirectusProject>,
+    tasks: List<Task>,
+    projectById: Map<String, TaskProject>,
     unassignedLabel: String,
     showProjectBadge: Boolean,
     todayEpochDay: Long,
@@ -581,19 +581,19 @@ internal fun TasksEisenhowerMatrixBoard(
         buildMatrixQuadrants(tasks, todayEpochDay, replyBadges)
     }
     var mobileSelectedQuadrant by remember { mutableStateOf(EisenhowerQuadrant.DO_NOW) }
-    var padTargetTask by remember { mutableStateOf<DirectusTask?>(null) }
+    var padTargetTask by remember { mutableStateOf<Task?>(null) }
 
     // Cross-platform drag state shared by Desktop 2×2 cards and Mobile minimap drop targets
     val dropBounds = remember { mutableStateMapOf<EisenhowerQuadrant, Rect>() }
     var containerRootOrigin by remember { mutableStateOf(Offset.Zero) }
-    var draggingTask by remember { mutableStateOf<DirectusTask?>(null) }
+    var draggingTask by remember { mutableStateOf<Task?>(null) }
     var dragPointerRoot by remember { mutableStateOf(Offset.Zero) }
     var hoveredQuadrant by remember { mutableStateOf<EisenhowerQuadrant?>(null) }
 
     fun resolveHover(pointerRoot: Offset): EisenhowerQuadrant? =
         dropBounds.entries.firstOrNull { (_, rect) -> rect.contains(pointerRoot) }?.key
 
-    fun startDrag(task: DirectusTask, pointerRoot: Offset) {
+    fun startDrag(task: Task, pointerRoot: Offset) {
         draggingTask = task
         dragPointerRoot = pointerRoot
         hoveredQuadrant = resolveHover(pointerRoot)
@@ -1015,8 +1015,8 @@ private fun MatrixMinimapTile(
 @Composable
 private fun MatrixQuadrantCard(
     quadrant: EisenhowerQuadrant,
-    tasks: List<DirectusTask>,
-    projectById: Map<String, DirectusProject>,
+    tasks: List<Task>,
+    projectById: Map<String, TaskProject>,
     unassignedLabel: String,
     showProjectBadge: Boolean,
     todayEpochDay: Long,
@@ -1027,8 +1027,8 @@ private fun MatrixQuadrantCard(
     dropHighlighted: Boolean,
     onBoundsChanged: (Rect) -> Unit,
     onSelectTask: (String?) -> Unit,
-    onOpenPad: (DirectusTask) -> Unit,
-    onStartDrag: (DirectusTask, Offset) -> Unit,
+    onOpenPad: (Task) -> Unit,
+    onStartDrag: (Task, Offset) -> Unit,
     onUpdateDrag: (Offset) -> Unit,
     onFinishDrag: () -> Unit,
     onCancelDrag: () -> Unit,
@@ -1124,7 +1124,7 @@ private fun MatrixQuadrantCard(
 
 @Composable
 private fun MatrixTaskRow(
-    task: DirectusTask,
+    task: Task,
     projectName: String,
     showProjectBadge: Boolean,
     todayEpochDay: Long,

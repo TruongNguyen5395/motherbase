@@ -73,7 +73,7 @@ import dev.hermeskotlin.core.rpc.JsonRpcClient
 import dev.hermeskotlin.core.rpc.RpcException
 import dev.hermeskotlin.core.sessions.SessionsApi
 import dev.hermeskotlin.core.settings.SettingsStore
-import dev.hermeskotlin.core.tasks.DirectusTasksApi
+import dev.hermeskotlin.core.tasks.TasksApi
 import dev.hermeskotlin.core.tasks.TaskChannel
 import dev.hermeskotlin.core.tasks.UpsertContextRequest
 import dev.hermeskotlin.ui.chat.ModelPickerState
@@ -273,7 +273,7 @@ class CalendarViewModel(
     private val calendarApi: CalendarApi,
     private val connection: GatewayConnection,
     private val cacheStore: CalendarCacheStore? = null,
-    private val directusApi: DirectusTasksApi? = null,
+    private val tasksApi: TasksApi? = null,
     private val sessionsApi: SessionsApi? = null,
     private val botsApi: BotsApi? = null,
     private val roomsApi: RoomsApi? = null,
@@ -1273,8 +1273,8 @@ class CalendarViewModel(
                 var assignedBots = cachedTask?.assignedBots.orEmpty()
                 var projectId = cachedTask?.projectId
 
-                if (channels.isEmpty() && directusApi != null) {
-                    val boardRes = directusApi.fetchBoard(gw.gatewayUrl, includeDone = true)
+                if (channels.isEmpty() && tasksApi != null) {
+                    val boardRes = tasksApi.fetchBoard(gw.gatewayUrl, includeDone = true)
                     if (boardRes is ApiResult.SessionExpired) {
                         _state.update { it.copy(sessionExpired = true) }
                         return@launch
@@ -1348,7 +1348,7 @@ class CalendarViewModel(
                 )
                 val nextChannels = channels + newChannel
                 val nextBots = if (profile != null && profile !in assignedBots) assignedBots + profile else assignedBots
-                directusApi?.upsertContext(
+                tasksApi?.upsertContext(
                     gw.gatewayUrl,
                     taskId,
                     UpsertContextRequest(channels = nextChannels, assignedBots = nextBots),

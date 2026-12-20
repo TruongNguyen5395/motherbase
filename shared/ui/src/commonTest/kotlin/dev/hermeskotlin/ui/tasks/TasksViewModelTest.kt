@@ -21,8 +21,8 @@ import dev.hermeskotlin.core.rpc.RpcTransport
 import dev.hermeskotlin.core.sessions.SessionMessage
 import dev.hermeskotlin.core.sessions.SessionsApi
 import dev.hermeskotlin.core.storage.InMemoryKeyValueStore
-import dev.hermeskotlin.core.tasks.DirectusTask
-import dev.hermeskotlin.core.tasks.DirectusTasksApi
+import dev.hermeskotlin.core.tasks.Task
+import dev.hermeskotlin.core.tasks.TasksApi
 import dev.hermeskotlin.core.tasks.DispatchCoordinatorConfig
 import dev.hermeskotlin.core.tasks.DispatchCoordinatorUpdate
 import dev.hermeskotlin.core.tasks.DispatchSessionsStore
@@ -183,7 +183,7 @@ class TasksViewModelTest {
         connection.start(gateway.gatewayUrl)
         withTimeout(5_000) { connection.state.first { it is ConnectionState.Connected } }
         val vm = TasksViewModel(
-            directusApi = DirectusTasksApi(client),
+            tasksApi = TasksApi(client),
             sessionsApi = SessionsApi(client),
             roomsApi = RoomsApi(connection),
             projectsApi = ProjectsApi(connection),
@@ -246,9 +246,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true,"token_preview":"tok_••99"}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
                     else -> HttpStatusCode.NotFound to "{}"
                 }
@@ -274,9 +274,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
                     "/api/sessions/sess-t1/messages" ->
                         HttpStatusCode.OK to """{"session_id":"sess-t1","messages":[{"id":1,"role":"assistant","content":"Session ready."}]}"""
@@ -324,11 +324,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
-                    "/api/plugins/directus-tasks/tasks/t1/approve" ->
+                    "/api/plugins/motherbase-tasks/tasks/t1/approve" ->
                         HttpStatusCode.OK to """
                             {
                               "task": {
@@ -390,7 +390,7 @@ class TasksViewModelTest {
             assertEquals("in_progress", updated.status)
             assertEquals(TaskContext.STATE_RUNNING, updated.agentState)
 
-            val approveReq = h.httpCalls.firstOrNull { it.path == "/api/plugins/directus-tasks/tasks/t1/approve" }
+            val approveReq = h.httpCalls.firstOrNull { it.path == "/api/plugins/motherbase-tasks/tasks/t1/approve" }
             assertNotNull(approveReq)
             assertTrue(approveReq.body.orEmpty().contains("14 days"))
             val sentGroup = h.socket.calls.firstOrNull { it.first == "groups.send" }
@@ -410,10 +410,10 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
+                    "/api/plugins/motherbase-tasks/config" ->
                         HttpStatusCode.OK to """{"configured":true,"url":"","token_set":false}"""
-                    "/api/plugins/directus-tasks/board" -> HttpStatusCode.OK to boardJson
-                    "/api/plugins/directus-tasks/coordinator" -> {
+                    "/api/plugins/motherbase-tasks/board" -> HttpStatusCode.OK to boardJson
+                    "/api/plugins/motherbase-tasks/coordinator" -> {
                         val cur = harness?.vm?.state?.value
                         if (shouldFail) {
                             savingDuringFailure = cur?.savingConfig
@@ -453,7 +453,7 @@ class TasksViewModelTest {
             assertEquals("Check blockers", saved.config?.coordinator?.defaultPrompt)
             assertEquals(
                 2,
-                h.httpCalls.count { it.method == HttpMethod.Put && it.path == "/api/plugins/directus-tasks/coordinator" },
+                h.httpCalls.count { it.method == HttpMethod.Put && it.path == "/api/plugins/motherbase-tasks/coordinator" },
             )
         } finally {
             h.connection.stop()
@@ -465,9 +465,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
                     else -> HttpStatusCode.NotFound to "{}"
                 }
@@ -505,11 +505,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
-                    "/api/plugins/directus-tasks/tasks/t2/context" ->
+                    "/api/plugins/motherbase-tasks/tasks/t2/context" ->
                         HttpStatusCode.OK to """
                             {
                               "task": {
@@ -565,9 +565,9 @@ class TasksViewModelTest {
             assertEquals("stored-new", dispatched.activeChannel?.id)
 
             h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"message.start","payload":{}}}""")
-            h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"tool.start","payload":{"name":"directus_task_board"}}}""")
-            val runningTool = withTimeout(5_000) { h.vm.state.first { it.channelTurnStatus == "directus_task_board" } }
-            assertEquals("directus_task_board", runningTool.channelTurnStatus)
+            h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"tool.start","payload":{"name":"task_board"}}}""")
+            val runningTool = withTimeout(5_000) { h.vm.state.first { it.channelTurnStatus == "task_board" } }
+            assertEquals("task_board", runningTool.channelTurnStatus)
 
             h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"message.delta","payload":{"text":"Checking nginx "}}}""")
             h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-new","type":"message.delta","payload":{"text":"workers."}}}""")
@@ -616,11 +616,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
-                    "/api/plugins/directus-tasks/tasks/t2/context" ->
+                    "/api/plugins/motherbase-tasks/tasks/t2/context" ->
                         HttpStatusCode.OK to """
                             {
                               "task": {
@@ -670,7 +670,7 @@ class TasksViewModelTest {
             }
             assertTrue(started.channelTurnRunning)
             val planSubmit = h.socket.calls.first { it.first == "prompt.submit" }.second
-            assertTrue(planSubmit["text"]?.jsonPrimitive?.content.orEmpty().contains("directus_stage_plan"))
+            assertTrue(planSubmit["text"]?.jsonPrimitive?.content.orEmpty().contains("task_stage_plan"))
             assertEquals("hidden", planSubmit["display_kind"]?.jsonPrimitive?.content)
             h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"rt-plan","type":"message.complete","payload":{}}}""")
             withTimeout(5_000) { h.vm.state.first { !it.channelTurnRunning } }
@@ -686,11 +686,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
-                    rec.path == "/api/plugins/directus-tasks/tasks/t2/context" -> {
+                    rec.path == "/api/plugins/motherbase-tasks/tasks/t2/context" -> {
                         rec.body?.let { capturedContextBodies += it }
                         HttpStatusCode.OK to """
                             {
@@ -796,16 +796,16 @@ class TasksViewModelTest {
             }
         """.trimIndent()
 
-        var currentStatus = DirectusTask.STATUS_IN_PROGRESS
+        var currentStatus = Task.STATUS_IN_PROGRESS
         val sessionPatches = mutableListOf<Pair<String, String>>()
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to lifecycleBoardJson
-                    rec.method == HttpMethod.Patch && rec.path == "/api/plugins/directus-tasks/tasks/t-close" -> {
+                    rec.method == HttpMethod.Patch && rec.path == "/api/plugins/motherbase-tasks/tasks/t-close" -> {
                         val next = Json.parseToJsonElement(rec.body.orEmpty()).jsonObject["status"]?.jsonPrimitive?.content ?: currentStatus
                         currentStatus = next
                         HttpStatusCode.OK to """
@@ -854,10 +854,10 @@ class TasksViewModelTest {
             withTimeout(5_000) { h.vm.state.first { !it.loading && it.includeDone } }
 
             // 1. Transition to Done: archives owned + legacy Dispatch sessions, skips shared & manual.
-            h.vm.updateTaskStatus("t-close", DirectusTask.STATUS_DONE)
+            h.vm.updateTaskStatus("t-close", Task.STATUS_DONE)
             withTimeout(5_000) {
                 h.vm.state.first { st ->
-                    st.tasks.firstOrNull { it.id == "t-close" }?.status == DirectusTask.STATUS_DONE &&
+                    st.tasks.firstOrNull { it.id == "t-close" }?.status == Task.STATUS_DONE &&
                         lifecycleEvents.any { it.archivedIds.isNotEmpty() }
                 }
             }
@@ -865,21 +865,21 @@ class TasksViewModelTest {
             assertEquals(setOf("sess-owned", "sess-legacy"), archivedIds)
             assertEquals(setOf("sess-owned", "sess-legacy"), sessionPatches.map { it.first }.toSet())
             assertTrue(sessionPatches.all { """"archived":true""" in it.second })
-            assertEquals(DirectusTask.STATUS_DONE, h.dispatchStore.byGateway.value[gateway.gatewayUrl]?.get("sess-owned")?.taskStatus)
+            assertEquals(Task.STATUS_DONE, h.dispatchStore.byGateway.value[gateway.gatewayUrl]?.get("sess-owned")?.taskStatus)
 
             // 2. Reopen Done -> In progress: unarchives only auto-managed sessions (skips manual).
             sessionPatches.clear()
-            h.vm.updateTaskStatus("t-close", DirectusTask.STATUS_IN_PROGRESS)
+            h.vm.updateTaskStatus("t-close", Task.STATUS_IN_PROGRESS)
             withTimeout(5_000) {
                 h.vm.state.first { st ->
-                    st.tasks.firstOrNull { it.id == "t-close" }?.status == DirectusTask.STATUS_IN_PROGRESS &&
+                    st.tasks.firstOrNull { it.id == "t-close" }?.status == Task.STATUS_IN_PROGRESS &&
                         lifecycleEvents.any { "sess-owned" in it.unarchivedIds }
                 }
             }
             assertEquals(setOf("sess-owned", "sess-legacy"), lifecycleEvents.last().unarchivedIds)
             assertEquals(setOf("sess-owned", "sess-legacy"), sessionPatches.map { it.first }.toSet())
             assertTrue(sessionPatches.all { """"archived":false""" in it.second })
-            assertEquals(DirectusTask.STATUS_IN_PROGRESS, h.dispatchStore.byGateway.value[gateway.gatewayUrl]?.get("sess-owned")?.taskStatus)
+            assertEquals(Task.STATUS_IN_PROGRESS, h.dispatchStore.byGateway.value[gateway.gatewayUrl]?.get("sess-owned")?.taskStatus)
             collector.cancel()
         } finally {
             h.connection.stop()
@@ -918,11 +918,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to stagedDoneBoardJson
-                    rec.path == "/api/plugins/directus-tasks/tasks/t-stage/approve" ->
+                    rec.path == "/api/plugins/motherbase-tasks/tasks/t-stage/approve" ->
                         HttpStatusCode.OK to """
                             {
                               "task":{
@@ -986,9 +986,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
                     "/api/sessions/sess-t1/messages" ->
                         HttpStatusCode.OK to """{"session_id":"sess-t1","messages":[]}"""
@@ -1064,11 +1064,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
-                    "/api/plugins/directus-tasks/tasks/t2/context" ->
+                    "/api/plugins/motherbase-tasks/tasks/t2/context" ->
                         HttpStatusCode.OK to """
                             {
                               "task": {
@@ -1135,9 +1135,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
                     "/api/sessions/sess-t1/messages" ->
                         HttpStatusCode.OK to """{"session_id":"sess-t1","messages":[{"id":1,"role":"user","content":"@file:/srv/report.pdf\n\nPlease review"}]}"""
@@ -1212,9 +1212,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
                     else -> HttpStatusCode.NotFound to "{}"
                 }
@@ -1267,12 +1267,10 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
+                    "/api/plugins/motherbase-tasks/config" ->
                         HttpStatusCode.OK to """
                             {
                               "configured": true,
-                              "url": "https://directus.example.com",
-                              "token_set": true,
                               "coordinator": {
                                 "profile": "default",
                                 "session_id": "$activeSessionId",
@@ -1283,9 +1281,9 @@ class TasksViewModelTest {
                               }
                             }
                         """.trimIndent()
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
-                    "/api/plugins/directus-tasks/coordinator" -> {
+                    "/api/plugins/motherbase-tasks/coordinator" -> {
                         val body = rec.body.orEmpty()
                         if (body.contains("\"session_id\"")) {
                             val parsed = Json.parseToJsonElement(body).jsonObject
@@ -1294,8 +1292,6 @@ class TasksViewModelTest {
                         HttpStatusCode.OK to """
                             {
                               "configured": true,
-                              "url": "https://directus.example.com",
-                              "token_set": true,
                               "coordinator": {
                                 "profile": "default",
                                 "session_id": "$activeSessionId",
@@ -1376,9 +1372,9 @@ class TasksViewModelTest {
             nowMs = { fakeNowMs },
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
+                    "/api/plugins/motherbase-tasks/config" ->
                         HttpStatusCode.OK to """{"configured":true,"url":"https://d.example","token_preview":"tok","source":"saved"}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to """
                         {
                           "configured": true,
@@ -1402,7 +1398,7 @@ class TasksViewModelTest {
                           }
                         }
                         """.trimIndent()
-                    "/api/plugins/directus-tasks/coordinator" ->
+                    "/api/plugins/motherbase-tasks/coordinator" ->
                         HttpStatusCode.OK to """
                         {
                           "coordinator": {
@@ -1470,7 +1466,7 @@ class TasksViewModelTest {
             h.vm.refresh()
             withTimeout(5_000) {
                 h.vm.state.first {
-                    !it.loading && h.httpCalls.count { call -> call.path == "/api/plugins/directus-tasks/board" } >= 3
+                    !it.loading && h.httpCalls.count { call -> call.path == "/api/plugins/motherbase-tasks/board" } >= 3
                 }
             }
             assertFalse(h.vm.state.value.coordinatorOpen)
@@ -1486,11 +1482,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
-                    rec.path == "/api/plugins/directus-tasks/tasks/t2/context" && rec.method == HttpMethod.Put -> {
+                    rec.path == "/api/plugins/motherbase-tasks/tasks/t2/context" && rec.method == HttpMethod.Put -> {
                         rec.body?.let { contextBodies += it }
                         HttpStatusCode.OK to """
                             {
@@ -1504,7 +1500,7 @@ class TasksViewModelTest {
                             }
                         """.trimIndent()
                     }
-                    rec.path == "/api/plugins/directus-tasks/tasks/t2" && rec.method == HttpMethod.Patch -> {
+                    rec.path == "/api/plugins/motherbase-tasks/tasks/t2" && rec.method == HttpMethod.Patch -> {
                         rec.body?.let { taskPatchBodies += it }
                         HttpStatusCode.OK to """
                             {
@@ -1550,9 +1546,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to """
                             {
                               "configured": true,
@@ -1648,9 +1644,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to """
                             {
                               "configured": true,
@@ -1694,7 +1690,7 @@ class TasksViewModelTest {
                         HttpStatusCode.OK to """{}"""
                     rec.path == "/api/sessions/sess-old/mutation-snapshot" ->
                         HttpStatusCode.OK to """{"exists":true,"runtime_revision":1,"runtime_generation":1}"""
-                    rec.path == "/api/plugins/directus-tasks/tasks/t2/context" && rec.method == HttpMethod.Put -> {
+                    rec.path == "/api/plugins/motherbase-tasks/tasks/t2/context" && rec.method == HttpMethod.Put -> {
                         replacedOnServer = true
                         HttpStatusCode.OK to """
                             {
@@ -1779,11 +1775,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
-                    "/api/plugins/directus-tasks/tasks/t1/approve" ->
+                    "/api/plugins/motherbase-tasks/tasks/t1/approve" ->
                         HttpStatusCode.OK to """
                             {
                               "task": {
@@ -1837,7 +1833,7 @@ class TasksViewModelTest {
                 task = task,
                 option = ReplyInteraction.Option(
                     label = "Run cleanup",
-                    value = "Call directus_log_context with detailed cleanup SQL and prune all stale backups older than retention",
+                    value = "Call task_log_context with detailed cleanup SQL and prune all stale backups older than retention",
                 ),
                 selectedParams = mapOf("retention" to "14 days"),
                 tweaks = emptyList(),
@@ -1889,9 +1885,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" -> {
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" -> {
                         boardCalls += 1
                         // Calls 1 (bind) and 2 (openExternalTask retry check with include_done=false) omit the done task;
                         // call 3 happens after TasksViewModel auto-enables includeDone=true.
@@ -1964,11 +1960,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to mixedBoardJson
-                    "/api/plugins/directus-tasks/tasks/t-mix/context" -> {
+                    "/api/plugins/motherbase-tasks/tasks/t-mix/context" -> {
                         HttpStatusCode.OK to """
                             {
                               "task":{
@@ -1991,7 +1987,7 @@ class TasksViewModelTest {
                             }
                         """.trimIndent()
                     }
-                    "/api/plugins/directus-tasks/tasks/t-mix/approve" ->
+                    "/api/plugins/motherbase-tasks/tasks/t-mix/approve" ->
                         HttpStatusCode.OK to """
                             {
                               "task":{
@@ -2069,9 +2065,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to """
                             {
                               "configured": true,
@@ -2094,7 +2090,7 @@ class TasksViewModelTest {
                               ]
                             }
                         """.trimIndent()
-                    rec.path == "/api/plugins/directus-tasks/tasks/t-rep/context" -> {
+                    rec.path == "/api/plugins/motherbase-tasks/tasks/t-rep/context" -> {
                         val hasOld = rec.body?.contains("sess-old") == true
                         val hasNew = rec.body?.contains("sess-new") == true
                         val channelsJson = when {
@@ -2180,9 +2176,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to """
                             {
                               "configured": true,
@@ -2214,12 +2210,12 @@ class TasksViewModelTest {
             val initial = withTimeout(5_000) { h.vm.state.first { !it.loading && it.tasks.isNotEmpty() } }
             assertFalse("t1" in initial.runningTaskIds)
 
-            // Gateway starts a turn for a task whose Directus agent_state is still "idle".
+            // Gateway starts a turn for a task whose agent_state is still "idle".
             h.socket.push("""{"jsonrpc":"2.0","method":"event","params":{"session_id":"sess-bg","type":"message.start","payload":{}}}""")
             val runningState = withTimeout(5_000) { h.vm.state.first { "t1" in it.runningTaskIds } }
             assertTrue("t1" in runningState.runningTaskIds)
 
-            // When the turn completes, even if Directus still reports stale agent_state="running",
+            // When the turn completes, even if the board still reports stale agent_state="running",
             // the task stops spinning and surfaces the Unread review indicator instead.
             agentStateFromServer = "running"
             unreadFromServer = true
@@ -2388,11 +2384,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to """{"configured":true,"projects":[{"id":"proj-1","name":"Active Ops","archived":false}],"tasks":[{"id":"t-open","title":"Open task","status":"todo"}]}"""
-                    rec.path == "/api/plugins/directus-tasks/tasks/completed" -> {
+                    rec.path == "/api/plugins/motherbase-tasks/tasks/completed" -> {
                         completedRequests += rec
                         val q = rec.query["q"]
                         val pid = rec.query["project_id"]
@@ -2440,7 +2436,7 @@ class TasksViewModelTest {
                             """.trimIndent()
                         }
                     }
-                    rec.method == HttpMethod.Patch && rec.path == "/api/plugins/directus-tasks/tasks/t-done-1" ->
+                    rec.method == HttpMethod.Patch && rec.path == "/api/plugins/motherbase-tasks/tasks/t-done-1" ->
                         HttpStatusCode.OK to """{"task":$reopenedTask1Json}"""
                     rec.path == "/api/sessions/sess-done-1/messages" ->
                         HttpStatusCode.OK to """{"messages":[{"id":1,"role":"assistant","content":"Done researching."}]}"""
@@ -2495,7 +2491,7 @@ class TasksViewModelTest {
             h.vm.reopenTask("t-done-1")
             val reopened = withTimeout(5_000) {
                 h.vm.state.first { st ->
-                    st.tasks.any { it.id == "t-done-1" && it.status == DirectusTask.STATUS_IN_PROGRESS } &&
+                    st.tasks.any { it.id == "t-done-1" && it.status == Task.STATUS_IN_PROGRESS } &&
                         st.completedTasks.none { it.id == "t-done-1" } &&
                         sessionPatches.any { it.first == "sess-done-1" && it.second.contains(""""archived":false""") }
                 }
@@ -2545,11 +2541,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to confirmBoardJson
-                    rec.path == "/api/plugins/directus-tasks/tasks/t-confirm/approve" -> {
+                    rec.path == "/api/plugins/motherbase-tasks/tasks/t-confirm/approve" -> {
                         approveBody = rec.body.orEmpty()
                         HttpStatusCode.OK to """
                             {
@@ -2636,11 +2632,11 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" ->
-                        HttpStatusCode.OK to """{"configured":true,"url":"https://directus.example.com","token_set":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" ->
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to (if (closedOnServer) closedBoard else openBoard)
-                    rec.method == HttpMethod.Get && rec.path == "/api/plugins/directus-tasks/tasks/t-ext" ->
+                    rec.method == HttpMethod.Get && rec.path == "/api/plugins/motherbase-tasks/tasks/t-ext" ->
                         HttpStatusCode.OK to """
                             {
                               "task":{
@@ -2762,8 +2758,8 @@ class TasksViewModelTest {
         val h1 = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" -> HttpStatusCode.OK to """{"configured":true}"""
-                    "/api/plugins/directus-tasks/board" -> HttpStatusCode.OK to boardJson
+                    "/api/plugins/motherbase-tasks/config" -> HttpStatusCode.OK to """{"configured":true}"""
+                    "/api/plugins/motherbase-tasks/board" -> HttpStatusCode.OK to boardJson
                     else -> HttpStatusCode.OK to "{}"
                 }
             },
@@ -2794,8 +2790,8 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" -> HttpStatusCode.OK to """{"configured":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" -> HttpStatusCode.OK to boardJson
+                    rec.path == "/api/plugins/motherbase-tasks/config" -> HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" -> HttpStatusCode.OK to boardJson
                     rec.path.contains("/sessions/") && rec.path.endsWith("/messages") -> HttpStatusCode.OK to """{"messages":[]}"""
                     else -> HttpStatusCode.OK to "{}"
                 }
@@ -2825,8 +2821,8 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when {
-                    rec.path == "/api/plugins/directus-tasks/config" -> HttpStatusCode.OK to """{"configured":true}"""
-                    rec.path == "/api/plugins/directus-tasks/board" -> HttpStatusCode.OK to boardJson
+                    rec.path == "/api/plugins/motherbase-tasks/config" -> HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" -> HttpStatusCode.OK to boardJson
                     rec.path.endsWith("/sessions/sess-t1/messages") -> HttpStatusCode.OK to """
                         {
                           "session_id": "sess-t1",
@@ -2887,9 +2883,9 @@ class TasksViewModelTest {
         val h = buildHarness(
             httpRespond = { rec ->
                 when (rec.path) {
-                    "/api/plugins/directus-tasks/config" ->
+                    "/api/plugins/motherbase-tasks/config" ->
                         HttpStatusCode.OK to """{"configured":true}"""
-                    "/api/plugins/directus-tasks/board" ->
+                    "/api/plugins/motherbase-tasks/board" ->
                         HttpStatusCode.OK to boardJson
                     "/api/sessions/sess-t1/messages" -> {
                         fetchCount += 1

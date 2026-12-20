@@ -369,7 +369,7 @@ fun SessionsSidebar(
     onInboxLinkTaken: (InboxLink) -> Unit = {},
     /** Opens a chat about an Inbox report: the run's own, or a new one in its profile with the report attached. */
     onOpenReportChat: (ReportChat) -> Unit = {},
-    /** Opens a session linked from the Directus Tasks Command Board in the chat pane. */
+    /** Opens a session linked from the Tasks Command Board in the chat pane. */
     onOpenTaskSession: (sessionId: String, title: String, profile: String?) -> Unit = { _, _, _ -> },
     /** Collapses an undocked phone drawer when a center-pane page opens in its place. */
     onCloseSidebar: () -> Unit = {},
@@ -2272,7 +2272,7 @@ internal fun SessionList(
     /** The Threads section shows drag handles; [onReordered] gets the order once the user is done. */
     reorderingThreads: Boolean = false,
     onReordered: (List<String>) -> Unit = {},
-    /** Directus Dispatch session rows, shown directly below Threads when present. */
+    /** Dispatch session rows, shown directly below Threads when present. */
     dispatch: List<DispatchRow> = emptyList(),
     /** Dedicated Calendar Agent session row, shown below Dispatch when present. */
     calendar: SessionSummary? = null,

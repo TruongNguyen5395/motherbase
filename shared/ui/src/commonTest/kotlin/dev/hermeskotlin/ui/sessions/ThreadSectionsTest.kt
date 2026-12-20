@@ -4,7 +4,7 @@ import dev.hermeskotlin.core.projects.Project
 import dev.hermeskotlin.core.projects.ProjectIndex
 import dev.hermeskotlin.core.sessions.SessionSummary
 import dev.hermeskotlin.core.tasks.DispatchSessionEntry
-import dev.hermeskotlin.core.tasks.DirectusTask
+import dev.hermeskotlin.core.tasks.Task
 import dev.hermeskotlin.core.threads.ChatThread
 import kotlin.test.Test
 import kotlin.test.assertEquals

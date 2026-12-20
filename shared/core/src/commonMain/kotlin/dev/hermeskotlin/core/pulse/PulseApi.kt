@@ -5,8 +5,10 @@ import dev.hermeskotlin.core.connection.GatewayConnection
 import dev.hermeskotlin.core.network.HermesJson
 import dev.hermeskotlin.core.rpc.JsonRpcClient
 import dev.hermeskotlin.core.rpc.RpcException
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -21,9 +23,10 @@ data class PulseQuietHours(
     @SerialName("end_hour") val endHour: Int = 7,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PulseSources(
-    val directus: Boolean = true,
+    @SerialName("tasks") @JsonNames("directus") val tasks: Boolean = true,
     val calendar: Boolean = true,
     val inbox: Boolean = true,
     val dispatch: Boolean = true,
@@ -84,6 +87,7 @@ data class PulseModes(
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PulseThresholds(
     @SerialName("meeting_min_minutes") val meetingMinMinutes: Int = 20,
@@ -92,7 +96,7 @@ data class PulseThresholds(
     @SerialName("max_items") val maxItems: Int = 6,
     @SerialName("max_proposals") val maxProposals: Int = 4,
     @SerialName("max_words") val maxWords: Int = 220,
-    @SerialName("directus_priorities") val directusPriorities: List<String> = listOf("urgent", "high"),
+    @SerialName("task_priorities") @JsonNames("directus_priorities") val taskPriorities: List<String> = listOf("urgent", "high"),
     @SerialName("include_overdue") val includeOverdue: Boolean = true,
     @SerialName("include_due_today") val includeDueToday: Boolean = true,
     @SerialName("include_blocked") val includeBlocked: Boolean = true,
