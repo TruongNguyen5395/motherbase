@@ -6,6 +6,7 @@ import dev.hermeskotlin.core.gateway.GatewayUrl
 import dev.hermeskotlin.core.gateway.SavedGateway
 import dev.hermeskotlin.core.knowledge.KnowledgeApi
 import dev.hermeskotlin.core.knowledge.KnowledgeAvailability
+import dev.hermeskotlin.core.knowledge.KnowledgeGraph
 import dev.hermeskotlin.core.knowledge.KnowledgeStore
 import dev.hermeskotlin.core.knowledge.NewNote
 import dev.hermeskotlin.core.knowledge.Note
@@ -18,6 +19,8 @@ import dev.hermeskotlin.core.knowledge.Tag
 import dev.hermeskotlin.core.knowledge.isMissing
 import dev.hermeskotlin.core.network.ApiResult
 import dev.hermeskotlin.core.network.errorMessage
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The note on show: what the list already knew of it, then the whole note once it has loaded. */
 data class OpenNote(
@@ -60,6 +64,24 @@ data class NoteDraft(
         else title != original.title || body != original.body || type != original.type || tags != original.tags
 }
 
+/** The graph of every note, or of the ones with [tag]. [placed] is the last one that loaded; it stays while the next loads. */
+data class GraphState(
+    val tag: String? = null,
+    val loading: Boolean = false,
+    val placed: PlacedGraph? = null,
+    /** Why it couldn't load, in the gateway's words (empty when it gave none). */
+    val error: String? = null,
+)
+
+/** The graph around the open note: [depth] steps out from [slug]. */
+data class LocalGraphState(
+    val slug: String,
+    val depth: Int = 1,
+    val loading: Boolean = true,
+    val placed: PlacedGraph? = null,
+    val error: String? = null,
+)
+
 enum class KnowledgeErrorKind { MoreNotes, Save, Delete }
 
 /** Something that went wrong in the background, said once in a banner: [why] is the gateway's own reason. */
@@ -87,6 +109,10 @@ data class KnowledgeUiState(
     val deleting: Boolean = false,
     val error: KnowledgeError? = null,
     val sessionExpired: Boolean = false,
+    /** The page shows the graph of all notes instead of the list. */
+    val showGraph: Boolean = false,
+    val graph: GraphState = GraphState(),
+    val localGraph: LocalGraphState? = null,
 ) {
     val searching: Boolean get() = query.isNotBlank()
     val filtered: Boolean get() = tag != null || type != null
@@ -119,6 +145,8 @@ class KnowledgeViewModel(
     /** Whether the gateway connection is up; a drop and a return reloads what's on screen. */
     private val connected: Flow<Boolean> = emptyFlow(),
     private val searchDebounceMs: Long = SEARCH_DEBOUNCE_MS,
+    /** Where graph layouts run: off the main thread. */
+    private val layoutDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(KnowledgeUiState())
@@ -134,7 +162,16 @@ class KnowledgeViewModel(
     private var searchJob: Job? = null
     private var noteJob: Job? = null
     private var tagsJob: Job? = null
+    private var graphSeq = 0
+    private var localSeq = 0
+    private var graphJob: Job? = null
+    private var localJob: Job? = null
     private var history = emptyList<String>()
+
+    /** Layouts already made, by gateway and tag (or centre and depth); a reload that finds the same graph reuses them. */
+    private val layouts = object : LinkedHashMap<String, Pair<Long, PlacedGraph>>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, PlacedGraph>>): Boolean = size > MAX_LAYOUTS
+    }
 
     init {
         viewModelScope.launch {
@@ -158,6 +195,10 @@ class KnowledgeViewModel(
         searchJob?.cancel()
         noteJob?.cancel()
         tagsJob?.cancel()
+        graphJob?.cancel()
+        localJob?.cancel()
+        graphSeq++
+        localSeq++
         history = emptyList()
         _state.value = KnowledgeUiState(availability = store.availabilityOf(target.gatewayUrl))
         reload()
@@ -169,6 +210,8 @@ class KnowledgeViewModel(
         loadList()
         loadTags()
         _state.value.open?.takeIf { _state.value.draft == null }?.let { loadNote(it.slug) }
+        if (_state.value.showGraph) loadGraph()
+        _state.value.localGraph?.let { loadLocalGraph(it.slug, it.depth) }
         if (_state.value.availability == KnowledgeAvailability.Unknown) checkPlugin()
     }
 
@@ -280,6 +323,84 @@ class KnowledgeViewModel(
             if (result is ApiResult.Success) _state.update { it.copy(tags = result.value.sortedByDescending(Tag::count)) }
             else if (result is ApiResult.SessionExpired) _state.update { it.copy(sessionExpired = true) }
         }
+    }
+
+    // --- the graph
+
+    /** Switches the page between the list and the graph of all notes. */
+    fun showGraph(show: Boolean) {
+        if (show == _state.value.showGraph) return
+        _state.update { it.copy(showGraph = show) }
+        // Notes may have changed since it was last drawn; the layout is reused when the links are the same.
+        if (show) loadGraph()
+    }
+
+    fun setGraphTag(tag: String?) {
+        if (tag == _state.value.graph.tag) return
+        // The old graph stays on screen until the new one is placed.
+        _state.update { it.copy(graph = it.graph.copy(tag = tag)) }
+        loadGraph()
+    }
+
+    private fun loadGraph() {
+        val url = gateway ?: return
+        val mine = epoch
+        val seq = ++graphSeq
+        graphJob?.cancel()
+        val tag = _state.value.graph.tag
+        _state.update { it.copy(graph = it.graph.copy(loading = true, error = null)) }
+        graphJob = viewModelScope.launch {
+            val result = api.graph(url, tag = tag)
+            if (mine != epoch || seq != graphSeq) return@launch
+            when (result) {
+                is ApiResult.Success -> {
+                    val placed = place("${url.value}|tag=${tag.orEmpty()}", result.value)
+                    if (mine != epoch || seq != graphSeq) return@launch
+                    _state.update { it.copy(graph = it.graph.copy(loading = false, placed = placed, error = null)) }
+                }
+                else -> if (result.isMissing) _state.update { it.copy(availability = KnowledgeAvailability.Missing, graph = it.graph.copy(loading = false)) }
+                else failed(result) { why -> copy(graph = graph.copy(loading = false, error = why ?: "")) }
+            }
+        }
+    }
+
+    /** Loads the graph around [slug] for the open note's graph section; the depth chosen last stays. */
+    fun loadLocalGraph(slug: String, depth: Int? = null) {
+        val url = gateway ?: return
+        val mine = epoch
+        val seq = ++localSeq
+        localJob?.cancel()
+        val steps = (depth ?: _state.value.localGraph?.takeIf { it.slug == slug }?.depth ?: 1).coerceIn(1, 3)
+        val same = _state.value.localGraph?.takeIf { it.slug == slug }
+        _state.update { it.copy(localGraph = LocalGraphState(slug, steps, loading = true, placed = same?.placed)) }
+        localJob = viewModelScope.launch {
+            val result = api.graph(url, center = slug, depth = steps)
+            if (mine != epoch || seq != localSeq) return@launch
+            when (result) {
+                is ApiResult.Success -> {
+                    val placed = place("${url.value}|center=$slug|depth=$steps", result.value)
+                    if (mine != epoch || seq != localSeq) return@launch
+                    _state.update { it.copy(localGraph = LocalGraphState(slug, steps, loading = false, placed = placed)) }
+                }
+                else -> if (result.isMissing) _state.update { it.copy(availability = KnowledgeAvailability.Missing, localGraph = it.localGraph?.copy(loading = false)) }
+                else failed(result) { why -> copy(localGraph = localGraph?.copy(loading = false, error = why ?: "")) }
+            }
+        }
+    }
+
+    fun setLocalDepth(depth: Int) {
+        val current = _state.value.localGraph ?: return
+        if (depth == current.depth) return
+        loadLocalGraph(current.slug, depth)
+    }
+
+    /** The layout for [key]: the one made before when it was of the same graph, else a new one made off the main thread. */
+    private suspend fun place(key: String, graph: KnowledgeGraph): PlacedGraph {
+        val signature = GraphLayout.signature(graph)
+        layouts[key]?.takeIf { it.first == signature }?.let { return it.second }
+        val placed = withContext(layoutDispatcher) { GraphLayout.place(graph) }
+        layouts[key] = signature to placed
+        return placed
     }
 
     // --- one note
@@ -445,8 +566,10 @@ class KnowledgeViewModel(
                         )
                     }
                     loadNote(note.slug)
+                    _state.value.localGraph?.takeIf { it.slug == note.slug }?.let { loadLocalGraph(it.slug, it.depth) }
                     loadList()
                     loadTags()
+                    if (_state.value.showGraph) loadGraph()
                 }
                 else -> failed(result) { why -> copy(saving = false, error = KnowledgeError(KnowledgeErrorKind.Save, why)) }
             }
@@ -487,6 +610,7 @@ class KnowledgeViewModel(
                     }
                     // A note it was linked from may be left with a dead link; and the tag counts changed.
                     loadTags()
+                    if (_state.value.showGraph) loadGraph()
                     history.lastOrNull()?.let { previous ->
                         history = history.dropLast(1)
                         openNote(previous)
@@ -511,6 +635,7 @@ class KnowledgeViewModel(
 
     companion object {
         const val SEARCH_DEBOUNCE_MS = 300L
+        private const val MAX_LAYOUTS = 12
     }
 }
 

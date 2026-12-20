@@ -157,6 +157,7 @@ internal fun NoteView(state: KnowledgeUiState, open: OpenNote, actions: Knowledg
                         } else {
                             MarkdownText(note.body)
                         }
+                        LocalGraphSection(state, open, actions, startOpen = split)
                         if (detail != null && detail.backlinks.isNotEmpty()) NoteLinks(stringResource(Res.string.knowledge_backlinks), detail.backlinks, actions)
                         if (detail != null && detail.related.isNotEmpty()) NoteLinks(stringResource(Res.string.knowledge_related), detail.related, actions)
                     }

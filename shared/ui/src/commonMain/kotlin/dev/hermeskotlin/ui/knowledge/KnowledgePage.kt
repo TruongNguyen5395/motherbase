@@ -52,6 +52,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.Link
+import com.composables.icons.lucide.List
+import com.composables.icons.lucide.Network
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.NotebookPen
 import com.composables.icons.lucide.Pencil
@@ -118,6 +120,7 @@ import org.koin.compose.viewmodel.koinViewModel
 
 private val SPLIT_WIDTH = 720.dp
 private val LIST_PANE_WIDTH = 360.dp
+private val GRAPH_NOTE_WIDTH = 440.dp
 
 /** What the page can do, as the screen calls it; a view model fills it in, a preview leaves it empty. */
 internal class KnowledgeActions(
@@ -146,6 +149,10 @@ internal class KnowledgeActions(
     val dismissDelete: () -> Unit = {},
     val confirmDelete: () -> Unit = {},
     val dismissError: () -> Unit = {},
+    val showGraph: (Boolean) -> Unit = {},
+    val graphTag: (String?) -> Unit = {},
+    val loadLocalGraph: (slug: String) -> Unit = {},
+    val localDepth: (Int) -> Unit = {},
 )
 
 /**
@@ -215,6 +222,10 @@ internal fun KnowledgePage(
             dismissDelete = viewModel::dismissDelete,
             confirmDelete = viewModel::confirmDelete,
             dismissError = viewModel::dismissError,
+            showGraph = viewModel::showGraph,
+            graphTag = viewModel::setGraphTag,
+            loadLocalGraph = { viewModel.loadLocalGraph(it) },
+            localDepth = viewModel::setLocalDepth,
         )
     }
     // Hosts what a note's code fences can open: a mermaid diagram or an html / svg block in a preview.
@@ -257,16 +268,27 @@ internal fun KnowledgePageContent(
                     }
                     split -> {
                         PageHeader(state, actions, onBack)
-                        Row(Modifier.fillMaxSize()) {
-                            Column(Modifier.width(LIST_PANE_WIDTH).fillMaxHeight()) { ListPane(state, actions, selected = state.open?.slug) }
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(Theme[colors][stroke]))
-                            Column(Modifier.weight(1f).fillMaxHeight()) { DetailPane(state, actions, split = true) }
+                        if (state.showGraph) {
+                            // The graph takes the room; a note opened from it reads beside it.
+                            Row(Modifier.fillMaxSize()) {
+                                Column(Modifier.weight(1f).fillMaxHeight()) { GraphPane(state, actions) }
+                                if (state.open != null || state.draft != null) {
+                                    Box(Modifier.width(1.dp).fillMaxHeight().background(Theme[colors][stroke]))
+                                    Column(Modifier.width(GRAPH_NOTE_WIDTH).fillMaxHeight()) { DetailPane(state, actions, split = true) }
+                                }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxSize()) {
+                                Column(Modifier.width(LIST_PANE_WIDTH).fillMaxHeight()) { ListPane(state, actions, selected = state.open?.slug) }
+                                Box(Modifier.width(1.dp).fillMaxHeight().background(Theme[colors][stroke]))
+                                Column(Modifier.weight(1f).fillMaxHeight()) { DetailPane(state, actions, split = true) }
+                            }
                         }
                     }
                     state.draft != null || state.open != null -> DetailPane(state, actions, split = false)
                     else -> {
                         PageHeader(state, actions, onBack)
-                        ListPane(state, actions, selected = null)
+                        if (state.showGraph) GraphPane(state, actions) else ListPane(state, actions, selected = null)
                     }
                 }
             }
@@ -295,6 +317,11 @@ private fun PageHeader(state: KnowledgeUiState, actions: KnowledgeActions, onBac
         onBack = onBack,
         subtitle = if (state.notes.isEmpty() && !state.searching && !state.filtered) null else pluralStringResource(Res.plurals.knowledge_notes_count, count, count),
     ) {
+        IconButton(
+            if (state.showGraph) Lucide.List else Lucide.Network,
+            contentDescription = stringResource(if (state.showGraph) Res.string.knowledge_view_list else Res.string.knowledge_view_graph),
+            onClick = { actions.showGraph(!state.showGraph) },
+        )
         IconButton(Lucide.RefreshCw, contentDescription = stringResource(Res.string.knowledge_refresh), onClick = actions.reload)
         IconButton(Lucide.Plus, contentDescription = stringResource(Res.string.knowledge_new), onClick = { actions.startCreate("", null) })
     }

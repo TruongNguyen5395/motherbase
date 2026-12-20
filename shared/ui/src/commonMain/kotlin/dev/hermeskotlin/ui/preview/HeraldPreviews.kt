@@ -197,6 +197,9 @@ enum class PreviewScene(val label: String) {
     KnowledgeNote("Knowledge: a note with callouts, links and a table"),
     KnowledgeEditor("Knowledge: editing a note"),
     KnowledgeEmpty("Knowledge: no notes yet"),
+    KnowledgeGraph("Knowledge: the graph of all notes, with a note open beside it"),
+    KnowledgeGraphPhone("Knowledge: the graph of all notes on a phone"),
+    KnowledgeNoteGraph("Knowledge: a note with its local graph"),
     Inbox("The Inbox reports list"),
     InboxFolder("Unread reports in the Inbox"),
     InboxReport("A report read in full"),
@@ -539,6 +542,9 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
                 PreviewScene.KnowledgeNote -> SidebarPage { KnowledgePageContent(KnowledgeSamples.list(selected = "spaced-repetition"), KnowledgeActions(), onBack = {}) }
                 PreviewScene.KnowledgeEditor -> SidebarPage { KnowledgePageContent(KnowledgeSamples.editor(), KnowledgeActions(), onBack = {}) }
                 PreviewScene.KnowledgeEmpty -> SidebarPage { KnowledgePageContent(KnowledgeUiState(), KnowledgeActions(), onBack = {}) }
+                PreviewScene.KnowledgeGraph -> SidebarPage { KnowledgePageContent(KnowledgeSamples.graphPage(selected = "spaced-repetition"), KnowledgeActions(), onBack = {}) }
+                PreviewScene.KnowledgeGraphPhone -> SidebarPage { KnowledgePageContent(KnowledgeSamples.graphPage(), KnowledgeActions(), onBack = {}) }
+                PreviewScene.KnowledgeNoteGraph -> SidebarPage { KnowledgePageContent(KnowledgeSamples.noteWithGraph(), KnowledgeActions(), onBack = {}) }
                 PreviewScene.Scheduled, PreviewScene.ScheduledJob -> OpenSidebar {
                     SidebarPage {
                         ScheduledView(
@@ -1002,6 +1008,18 @@ private fun KnowledgePhoneListPreview() = HeraldPreview(PreviewScene.KnowledgeLi
 @Preview(widthDp = 360, heightDp = 760)
 @Composable
 private fun KnowledgePhoneNotePreview() = HeraldPreview(PreviewScene.KnowledgeNote)
+
+@Preview(widthDp = 1100, heightDp = 760)
+@Composable
+private fun KnowledgeGraphDesktopPreview() = HeraldPreview(PreviewScene.KnowledgeGraph)
+
+@Preview(widthDp = 360, heightDp = 760)
+@Composable
+private fun KnowledgePhoneGraphPreview() = HeraldPreview(PreviewScene.KnowledgeGraphPhone)
+
+@Preview(widthDp = 1100, heightDp = 760)
+@Composable
+private fun KnowledgeNoteGraphPreview() = HeraldPreview(PreviewScene.KnowledgeNoteGraph)
 
 @Preview(widthDp = 360, heightDp = 760)
 @Composable

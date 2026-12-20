@@ -1,12 +1,18 @@
 package dev.hermeskotlin.ui.preview
 
+import dev.hermeskotlin.core.knowledge.GraphEdge
+import dev.hermeskotlin.core.knowledge.GraphNode
+import dev.hermeskotlin.core.knowledge.KnowledgeGraph
 import dev.hermeskotlin.core.knowledge.Note
 import dev.hermeskotlin.core.knowledge.NoteDetail
 import dev.hermeskotlin.core.knowledge.NoteLink
 import dev.hermeskotlin.core.knowledge.NoteSource
 import dev.hermeskotlin.core.knowledge.NoteSummary
 import dev.hermeskotlin.core.knowledge.Tag
+import dev.hermeskotlin.ui.knowledge.GraphLayout
+import dev.hermeskotlin.ui.knowledge.GraphState
 import dev.hermeskotlin.ui.knowledge.KnowledgeUiState
+import dev.hermeskotlin.ui.knowledge.LocalGraphState
 import dev.hermeskotlin.ui.knowledge.NoteDraft
 import dev.hermeskotlin.ui.knowledge.OpenNote
 
@@ -99,4 +105,46 @@ internal object KnowledgeSamples {
             original = spacedRepetition,
         ),
     )
+
+    /** A made-up web of notes: a few hubs with many links, some in between, and a couple left on their own. */
+    val graph: KnowledgeGraph by lazy {
+        val kinds = listOf("concept", "source-summary", "entity", "comparison", "analysis", "experience", "note")
+        val hubs = listOf("memory", "focus", "habits", "writing")
+        val all = hubs + (1..34).map { "idea-$it" } + listOf("loose-end", "stray-thought")
+        val edges = linkedSetOf<Pair<String, String>>()
+        all.filter { it !in hubs && !it.startsWith("loose") && !it.startsWith("stray") }.forEachIndexed { i, slug ->
+            edges += hubs[i % hubs.size] to slug
+            if (i % 3 == 0) edges += hubs[(i + 1) % hubs.size] to slug
+            if (i % 4 == 1) edges += slug to "idea-${(i * 7) % 34 + 1}"
+        }
+        edges += "memory" to "focus"
+        edges += "habits" to "writing"
+        val clean = edges.filter { it.first != it.second }
+        val degree = HashMap<String, Int>().apply { for ((a, b) in clean) { merge(a, 1, Int::plus); merge(b, 1, Int::plus) } }
+        KnowledgeGraph(
+            nodes = all.mapIndexed { i, slug ->
+                GraphNode(slug, slug.replace('-', ' ').replaceFirstChar { it.uppercase() }, kinds[i % kinds.size], emptyList(), degree[slug] ?: 0)
+            },
+            edges = clean.map { GraphEdge(it.first, it.second) },
+        )
+    }
+
+    fun graphPage(selected: String? = null) = list(selected = selected).copy(
+        showGraph = true,
+        graph = GraphState(placed = GraphLayout.place(graph)),
+    )
+
+    fun noteWithGraph(): KnowledgeUiState {
+        val around = KnowledgeGraph(
+            nodes = listOf("spaced-repetition", "flow-state", "evening-walks", "note-taking-podcast").map { slug ->
+                val n = notes.first { it.slug == slug }
+                GraphNode(slug, n.title, n.type, n.tags, 2)
+            },
+            edges = listOf(
+                GraphEdge("spaced-repetition", "flow-state"), GraphEdge("spaced-repetition", "evening-walks"),
+                GraphEdge("note-taking-podcast", "spaced-repetition"), GraphEdge("flow-state", "evening-walks"),
+            ),
+        )
+        return list(selected = "spaced-repetition").copy(localGraph = LocalGraphState("spaced-repetition", 1, loading = false, placed = GraphLayout.place(around)))
+    }
 }

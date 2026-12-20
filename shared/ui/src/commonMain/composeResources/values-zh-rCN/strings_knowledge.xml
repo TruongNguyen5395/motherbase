@@ -60,6 +60,19 @@
     <string name="knowledge_error_delete">无法删除笔记</string>
     <string name="knowledge_error_more">无法加载更多笔记</string>
     <string name="knowledge_error_reason">%1$s：%2$s</string>
+    <string name="knowledge_view_graph">显示图谱</string>
+    <string name="knowledge_view_list">显示列表</string>
+    <string name="knowledge_graph_section">图谱</string>
+    <string name="knowledge_graph_show">显示相关笔记的图谱</string>
+    <string name="knowledge_graph_hide">隐藏相关笔记的图谱</string>
+    <string name="knowledge_graph_depth_1">直接链接</string>
+    <string name="knowledge_graph_depth_2">2 层</string>
+    <string name="knowledge_graph_description">包含 %1$d 篇笔记和 %2$d 条链接的图谱。拖动可移动，双指缩放或滚动可缩放，点按笔记即可打开。</string>
+    <string name="knowledge_graph_reset">重置视图</string>
+    <string name="knowledge_graph_failed">无法加载图谱</string>
+    <string name="knowledge_graph_empty_title">还没有可绘制的内容</string>
+    <string name="knowledge_graph_empty_body">有了笔记后，它们会通过链接连接起来显示在这里。</string>
+    <string name="knowledge_graph_local_empty">这篇笔记还没有链接到其他笔记。</string>
     <plurals name="knowledge_notes_count">
         <item quantity="other">%1$d 条笔记</item>
     </plurals>
