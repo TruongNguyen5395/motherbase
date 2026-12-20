@@ -98,6 +98,26 @@ import dev.hermeskotlin.designsystem.title
 import dev.hermeskotlin.designsystem.typography
 import dev.hermeskotlin.designsystem.well
 import androidx.compose.foundation.Image
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.heading as semanticsHeading
+import androidx.compose.ui.semantics.semantics
+import com.composables.icons.lucide.CircleAlert
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.CircleHelp
+import com.composables.icons.lucide.Flag
+import com.composables.icons.lucide.FlaskConical
+import com.composables.icons.lucide.Info
+import com.composables.icons.lucide.Layers
+import com.composables.icons.lucide.Lightbulb
+import com.composables.icons.lucide.Quote
+import com.composables.icons.lucide.StickyNote
+import com.composables.icons.lucide.Swords
+import com.composables.icons.lucide.TriangleAlert
+import dev.hermeskotlin.designsystem.accentSoft
+import dev.hermeskotlin.designsystem.dangerSoft
+import dev.hermeskotlin.designsystem.successSoft
+import dev.hermeskotlin.designsystem.warningSoft
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
@@ -176,9 +196,85 @@ internal fun DefaultMarkdownTypography.withTextStyle(style: TextStyle?): Default
  */
 @Composable
 fun MarkdownText(text: String, modifier: Modifier = Modifier, streaming: Boolean = false, textStyle: TextStyle? = null) {
+    // Obsidian callouts (`> [!tip] Title`) are drawn as boxes of their own; text without one is drawn as a whole.
+    val parts = remember(text) { if ("[!" in text) Callouts.split(text) else null }
+    if (parts == null || parts.none { it is Callouts.Part.Callout }) {
+        MarkdownBody(text, modifier, streaming, textStyle)
+        return
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        parts.forEachIndexed { index, part ->
+            key(index) {
+                when (part) {
+                    is Callouts.Part.Text -> if (part.markdown.isNotBlank()) MarkdownBody(part.markdown, Modifier, streaming, textStyle)
+                    is Callouts.Part.Callout -> CalloutBox(part, streaming, textStyle)
+                }
+            }
+        }
+    }
+}
+
+/** An Obsidian callout: a tinted box with its kind's icon and its title, then its text as Markdown. */
+@Composable
+private fun CalloutBox(callout: Callouts.Part.Callout, streaming: Boolean, textStyle: TextStyle?) {
+    val look = calloutLook(callout.kind)
+    val title = callout.title.ifBlank { callout.kind.key.replaceFirstChar { it.uppercase() } }
+    val shape = RoundedCornerShape(Theme[radii][radiusMedium])
+    val bar = look.main
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(shape)
+            .background(look.soft)
+            .drawBehind { drawRect(bar, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }
+            .padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            Modifier.semantics { semanticsHeading() },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            UnstyledIcon(look.icon, contentDescription = null, tint = look.main, modifier = Modifier.size(16.dp))
+            Text(
+                title,
+                style = Theme[typography][body].copy(fontWeight = FontWeight.SemiBold),
+                color = Theme[colors][textColor],
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        if (callout.body.isNotBlank()) MarkdownText(callout.body, streaming = streaming, textStyle = textStyle)
+    }
+}
+
+private class CalloutLook(val icon: ImageVector, val main: Color, val soft: Color)
+
+@Composable
+private fun calloutLook(kind: CalloutKind): CalloutLook {
+    val c = Theme[colors]
+    return when (kind) {
+        CalloutKind.Note -> CalloutLook(Lucide.StickyNote, c[textTertiary], c[surface2])
+        CalloutKind.Info -> CalloutLook(Lucide.Info, c[accentText], c[accentSoft])
+        CalloutKind.Important -> CalloutLook(Lucide.Flag, c[accentText], c[accentSoft])
+        CalloutKind.Summary -> CalloutLook(Lucide.Layers, c[accentText], c[accentSoft])
+        CalloutKind.Question -> CalloutLook(Lucide.CircleHelp, c[accentText], c[accentSoft])
+        CalloutKind.Tip -> CalloutLook(Lucide.Lightbulb, c[success], c[successSoft])
+        CalloutKind.Success -> CalloutLook(Lucide.CircleCheck, c[success], c[successSoft])
+        CalloutKind.Warning -> CalloutLook(Lucide.TriangleAlert, c[warning], c[warningSoft])
+        CalloutKind.Contradiction -> CalloutLook(Lucide.Swords, c[danger], c[dangerSoft])
+        CalloutKind.Danger -> CalloutLook(Lucide.CircleAlert, c[danger], c[dangerSoft])
+        CalloutKind.Example -> CalloutLook(Lucide.FlaskConical, c[textTertiary], c[surface2])
+        CalloutKind.Quote -> CalloutLook(Lucide.Quote, c[textTertiary], c[surface2])
+    }
+}
+
+@Composable
+private fun MarkdownBody(text: String, modifier: Modifier, streaming: Boolean, textStyle: TextStyle?) {
     val rtl = remember(text) { Bidi.prefersRightToLeft(text) }
-    val prepared = remember(text) {
-        val parsed = Bidi.isolateInlineCode(MathMarkup.prepare(text), rightToLeft = rtl)
+    val wiki = LocalWikiLinks.current
+    val prepared = remember(text, wiki) {
+        val parsed = Bidi.isolateInlineCode(MathMarkup.prepare(WikiLinks.prepare(text, linked = wiki != null, titles = wiki?.titles.orEmpty())), rightToLeft = rtl)
         // An Arabic sentence also needs the dates, amounts, identifiers and URLs inside it kept whole.
         if (rtl) Bidi.isolateLtrRuns(parsed) else parsed
     }
@@ -263,7 +359,7 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier, streaming: Boolean
     val parentUris = LocalUriHandler.current
     val fileLinks = LocalFileLinks.current
     val actionLinks = LocalActionLinks.current
-    val webOnly = remember(parentUris, fileLinks, actionLinks) { WebLinksOnly(parentUris, fileLinks, actionLinks) }
+    val webOnly = remember(parentUris, fileLinks, actionLinks, wiki) { WebLinksOnly(parentUris, fileLinks, actionLinks, wiki?.onOpen) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val extendedSpans = if (!desktop) markdownExtendedSpans() else markdownExtendedSpans {
@@ -533,12 +629,14 @@ private class WebLinksOnly(
     private val parent: UriHandler,
     private val files: ((String) -> Unit)?,
     private val actions: ((String) -> Unit)?,
+    private val notes: ((String) -> Unit)? = null,
 ) : UriHandler {
     override fun openUri(uri: String) {
         val scheme = uri.substringBefore(':', "").lowercase()
         when {
             scheme in setOf("http", "https", "mailto") -> runCatching { parent.openUri(uri) }
             scheme == "mb" -> actions?.invoke(uri)
+            scheme == "kn-note" -> WikiLinks.slug(uri)?.let { slug -> notes?.invoke(slug) }
             else -> files?.invoke(uri)
         }
     }

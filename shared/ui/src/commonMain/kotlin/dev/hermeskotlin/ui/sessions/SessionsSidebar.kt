@@ -30,6 +30,9 @@ import com.composables.icons.lucide.House
 import com.composables.icons.lucide.Calendar
 import com.composables.icons.lucide.ListTodo
 import dev.hermeskotlin.ui.calendar.CalendarPage
+import dev.hermeskotlin.ui.knowledge.KnowledgePage
+import dev.hermeskotlin.core.knowledge.KnowledgeAvailability
+import dev.hermeskotlin.core.knowledge.KnowledgeStore
 import dev.hermeskotlin.ui.tasks.TasksPage
 import com.composeunstyled.AnchorAlignment
 import dev.hermeskotlin.designsystem.components.DropdownMenu
@@ -163,6 +166,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.Archive
+import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.Blocks
 import com.composables.icons.lucide.Puzzle
 import com.composables.icons.lucide.SlidersHorizontal
@@ -419,7 +423,14 @@ fun SessionsSidebar(
     val settings = settingsStore.settings.collectAsStateWithLifecycle().value
     val showActiveOverview = settings?.showActiveOverview ?: true
     val multiExpandAgents = settings?.multiExpandAgents ?: false
-    val navPages = remember(settings?.sidebarNav, settings?.sidebarNavHidden) { shownNavPages(settings, isDesktop) }
+    // Knowledge shows only where the gateway has its plugin.
+    val knowledgeStore = koinInject<KnowledgeStore>()
+    val knowledgeAvailability by knowledgeStore.availability.collectAsStateWithLifecycle()
+    val knowledgeJump by knowledgeStore.pendingOpen.collectAsStateWithLifecycle()
+    val knowledgeAvailable = knowledgeAvailability[gateway.gatewayUrl] == KnowledgeAvailability.Present
+    val navPages = remember(settings?.sidebarNav, settings?.sidebarNavHidden, knowledgeAvailable) {
+        shownNavPages(settings, isDesktop).filter { it != SidebarPage.Knowledge || knowledgeAvailable }
+    }
 
     val launchProfile = roster?.takeIf { it.launchKnown }?.launch
     val coordinatorProfile = dispatchCoordinator?.profile?.takeIf { it.isNotBlank() } ?: launchProfile ?: Bot.DEFAULT
@@ -483,6 +494,9 @@ fun SessionsSidebar(
     var tasksOpen by remember { mutableStateOf(false) }
     var calendarOpen by remember { mutableStateOf(false) }
     var calendarOpenAgent by remember { mutableStateOf(false) }
+    var knowledgeOpen by remember { mutableStateOf(false) }
+    // A note another screen asked to open; the page takes it once it shows.
+    var knowledgeSlug by remember { mutableStateOf<String?>(null) }
     // A tapped Inbox notification, passed on by the app once it opened the drawer: the Inbox, at that run. The
     // page takes the key and opens the run itself.
     var inboxOpenKey by remember { mutableStateOf<String?>(null) }
@@ -591,7 +605,7 @@ fun SessionsSidebar(
     }
 
     // Pages open in the center workspace when the sidebar is docked (desktop or tablet); Tasks & Calendar always open there.
-    val pageInMain = mainPage != null && (mainPage.enabled || tasksOpen || calendarOpen)
+    val pageInMain = mainPage != null && (mainPage.enabled || tasksOpen || calendarOpen || knowledgeOpen)
     fun closePages() {
         val hadAutomation = scheduledOpen || routinesOf != null
         scheduledOpen = false
@@ -601,6 +615,7 @@ fun SessionsSidebar(
         tasksOpen = false
         calendarOpen = false
         calendarOpenAgent = false
+        knowledgeOpen = false
         routinesOf = null
         if (hadAutomation) {
             // What was fixed in Automation shows on the roster at once.
@@ -613,7 +628,7 @@ fun SessionsSidebar(
         pageProfileOverride = null
         pageAgentLabel = null
     }
-    val pageOpen = scheduledOpen || inboxOpen || tasksOpen || calendarOpen || routinesOf != null || capabilitiesOpen || configOpen || pluginsOpen || insightsOpen
+    val pageOpen = scheduledOpen || inboxOpen || tasksOpen || calendarOpen || knowledgeOpen || routinesOf != null || capabilitiesOpen || configOpen || pluginsOpen || insightsOpen
 
     LaunchedEffect(dispatchJump, activeGatewayUrl) {
         val jump = dispatchJump ?: return@LaunchedEffect
@@ -633,6 +648,20 @@ fun SessionsSidebar(
         calendarOpen = true
         calendarOpenAgent = jump.openAgent
         viewModel.consumeCalendarJump(jump)
+    }
+
+    LaunchedEffect(gateway, isConnected) {
+        if (isConnected) knowledgeStore.check(gateway.gatewayUrl)
+    }
+
+    LaunchedEffect(knowledgeJump, activeGatewayUrl) {
+        val jump = knowledgeJump ?: return@LaunchedEffect
+        if (jump.gateway.value != activeGatewayUrl) return@LaunchedEffect
+        if (searchOpen) closeSearch()
+        closePages()
+        knowledgeOpen = true
+        knowledgeSlug = jump.slug
+        knowledgeStore.consume(jump)
     }
 
     LaunchedEffect(activeGatewayUrl, dispatchCoordinator, isConnected) {
@@ -795,6 +824,7 @@ fun SessionsSidebar(
                 tasksOpen = false
                 calendarOpen = false
                 calendarOpenAgent = false
+                knowledgeOpen = false
                 routinesOf = null
                 capabilitiesOpen = false
                 configOpen = false
@@ -808,6 +838,7 @@ fun SessionsSidebar(
                     SidebarPage.Inbox -> inboxOpen = true
                     SidebarPage.Tasks -> tasksOpen = true
                     SidebarPage.Calendar -> calendarOpen = true
+                    SidebarPage.Knowledge -> knowledgeOpen = true
                     SidebarPage.Scheduled -> scheduledOpen = true
                     SidebarPage.Archived -> viewModel.setFilter(SessionListFilter.Archived)
                     SidebarPage.Capabilities -> capabilitiesOpen = true
@@ -855,6 +886,7 @@ fun SessionsSidebar(
         inboxOpen -> "inbox"
         tasksOpen -> "tasks"
         calendarOpen -> "calendar"
+        knowledgeOpen -> "knowledge"
         scheduledOpen -> "scheduled"
         routinesOf != null -> "routines:${routinesOf?.name}"
         capabilitiesOpen -> "capabilities:${activePageProfile ?: "launch"}"
@@ -927,6 +959,14 @@ fun SessionsSidebar(
                     onOpenRoom(room)
                 },
                 onToggleSidebar = onToggleSidebar,
+            )
+            knowledgeOpen -> KnowledgePage(
+                gateway = gateway,
+                visible = pageVisible,
+                onBack = { knowledgeOpen = false },
+                onSessionExpired = onSessionExpired,
+                openSlug = knowledgeSlug,
+                onOpenedSlug = { knowledgeSlug = null },
             )
             scheduledOpen -> ScheduledPage(
                 gateway = gateway,
@@ -1003,6 +1043,10 @@ fun SessionsSidebar(
                     SidebarPage.Calendar -> NavLink(icon, label, selected = pageInMain && calendarOpen) {
                         closePages()
                         calendarOpen = true
+                    }
+                    SidebarPage.Knowledge -> NavLink(icon, label, selected = pageInMain && knowledgeOpen) {
+                        closePages()
+                        knowledgeOpen = true
                     }
                     SidebarPage.Scheduled -> NavLink(icon, label, selected = pageInMain && scheduledOpen) { closePages(); scheduledOpen = true }
                     SidebarPage.Insights, SidebarPage.Capabilities, SidebarPage.Plugins, SidebarPage.Config,
@@ -1924,6 +1968,7 @@ internal val NAV_PAGES = listOf(
     SidebarPage.Inbox,
     SidebarPage.Tasks,
     SidebarPage.Calendar,
+    SidebarPage.Knowledge,
     SidebarPage.Scheduled,
 )
 
@@ -1943,6 +1988,7 @@ internal fun navIcon(page: SidebarPage): ImageVector = when (page) {
     SidebarPage.Inbox -> Lucide.Inbox
     SidebarPage.Tasks -> Lucide.ListTodo
     SidebarPage.Calendar -> Lucide.Calendar
+    SidebarPage.Knowledge -> Lucide.BookOpen
     SidebarPage.Scheduled -> Lucide.CalendarClock
     SidebarPage.Insights -> Lucide.ChartColumn
     SidebarPage.Capabilities -> Lucide.Blocks
@@ -1958,6 +2004,7 @@ internal fun navLabel(page: SidebarPage): StringResource = when (page) {
     SidebarPage.Inbox -> Res.string.sessions_nav_inbox
     SidebarPage.Tasks -> Res.string.tasks_title
     SidebarPage.Calendar -> Res.string.app_page_calendar
+    SidebarPage.Knowledge -> Res.string.knowledge_title
     SidebarPage.Scheduled -> Res.string.sessions_nav_scheduled
     SidebarPage.Insights -> Res.string.sessions_nav_insights
     SidebarPage.Capabilities -> Res.string.sessions_nav_capabilities

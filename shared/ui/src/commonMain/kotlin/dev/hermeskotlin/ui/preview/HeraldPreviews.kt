@@ -118,6 +118,9 @@ import dev.hermeskotlin.ui.settings.StartInstructionView
 import dev.hermeskotlin.ui.settings.SidebarPagesView
 import dev.hermeskotlin.ui.SidebarPage
 import dev.hermeskotlin.ui.calendar.CalendarPageContent
+import dev.hermeskotlin.ui.knowledge.KnowledgeActions
+import dev.hermeskotlin.ui.knowledge.KnowledgePageContent
+import dev.hermeskotlin.ui.knowledge.KnowledgeUiState
 import dev.hermeskotlin.ui.calendar.CalendarViewMode
 import dev.hermeskotlin.ui.update.LocalRenameOffer
 import dev.hermeskotlin.ui.update.RenameOffer
@@ -141,6 +144,7 @@ import dev.hermeskotlin.ui.voice.VoiceChatState
 /** The screens the README shows, drawn from [ChatSamples]. */
 enum class PreviewScene(val label: String) {
     Reply("A finished reply"),
+    Sources("Based on knowledge on, a reply with its sources"),
     Working("A turn at work"),
     Approval("An approval"),
     LongApproval("An approval for a long command"),
@@ -188,6 +192,11 @@ enum class PreviewScene(val label: String) {
     Calendar("Calendar workspace (4-day grid)"),
     CalendarSchedule("Calendar workspace (Schedule agenda)"),
     CalendarMonth("Calendar workspace (Month grid)"),
+    Knowledge("Knowledge: the notes list, with a note open beside it"),
+    KnowledgeList("Knowledge: the notes list on a phone"),
+    KnowledgeNote("Knowledge: a note with callouts, links and a table"),
+    KnowledgeEditor("Knowledge: editing a note"),
+    KnowledgeEmpty("Knowledge: no notes yet"),
     Inbox("The Inbox reports list"),
     InboxFolder("Unread reports in the Inbox"),
     InboxReport("A report read in full"),
@@ -241,6 +250,7 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
         ) {
             when (scene) {
                 PreviewScene.Reply -> SampleChat(ChatSamples.reply)
+                PreviewScene.Sources -> SampleChat(ChatSamples.reply, grounded = true)
                 PreviewScene.Tables -> SampleChat(ChatSamples.tables)
                 PreviewScene.Notices -> SampleChat(ChatSamples.notices)
                 PreviewScene.Working -> SampleChat(ChatSamples.working)
@@ -524,6 +534,11 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
                 PreviewScene.Calendar -> CalendarPageContent(state = PageSamples.calendar(CalendarViewMode.FOUR_DAYS))
                 PreviewScene.CalendarSchedule -> CalendarPageContent(state = PageSamples.calendar(CalendarViewMode.SCHEDULE))
                 PreviewScene.CalendarMonth -> CalendarPageContent(state = PageSamples.calendar(CalendarViewMode.MONTH))
+                PreviewScene.Knowledge -> SidebarPage { KnowledgePageContent(KnowledgeSamples.list(selected = "spaced-repetition"), KnowledgeActions(), onBack = {}) }
+                PreviewScene.KnowledgeList -> SidebarPage { KnowledgePageContent(KnowledgeSamples.list(tag = "learning"), KnowledgeActions(), onBack = {}) }
+                PreviewScene.KnowledgeNote -> SidebarPage { KnowledgePageContent(KnowledgeSamples.list(selected = "spaced-repetition"), KnowledgeActions(), onBack = {}) }
+                PreviewScene.KnowledgeEditor -> SidebarPage { KnowledgePageContent(KnowledgeSamples.editor(), KnowledgeActions(), onBack = {}) }
+                PreviewScene.KnowledgeEmpty -> SidebarPage { KnowledgePageContent(KnowledgeUiState(), KnowledgeActions(), onBack = {}) }
                 PreviewScene.Scheduled, PreviewScene.ScheduledJob -> OpenSidebar {
                     SidebarPage {
                         ScheduledView(
@@ -764,6 +779,8 @@ private fun SampleChat(
     /** An empty new chat's projects and profiles to pick from on its greeting. */
     places: GreetingPlaces? = null,
     cwd: String? = null,
+    /** "Based on knowledge" is on, and the reply has sources. */
+    grounded: Boolean = false,
 ) {
     ChatView(
         title = state.title ?: "New chat",
@@ -782,7 +799,7 @@ private fun SampleChat(
         sprite = null,
         placeholder = placeholder,
         notice = null,
-        actions = remember(composerText) { PreviewChatActions(composerText) },
+        actions = remember(composerText, grounded) { PreviewChatActions(composerText, grounded) },
         onOpenSidebar = {},
         onNewChat = {},
         onOpenMenu = {},
@@ -813,6 +830,10 @@ private val samplePlaces = GreetingPlaces(
 @Preview(widthDp = 412, heightDp = 892)
 @Composable
 private fun ReplyPreview() = HeraldPreview(PreviewScene.Reply)
+
+@Preview(widthDp = 360, heightDp = 892)
+@Composable
+private fun SourcesPreview() = HeraldPreview(PreviewScene.Sources)
 
 @Preview(widthDp = 412, heightDp = 892)
 @Composable
@@ -969,6 +990,22 @@ private fun CalendarDesktopPreview() = HeraldPreview(PreviewScene.Calendar)
 @Preview(widthDp = 360, heightDp = 760)
 @Composable
 private fun CalendarPhoneSchedulePreview() = HeraldPreview(PreviewScene.CalendarSchedule)
+
+@Preview(widthDp = 1100, heightDp = 760)
+@Composable
+private fun KnowledgeDesktopPreview() = HeraldPreview(PreviewScene.Knowledge)
+
+@Preview(widthDp = 360, heightDp = 760)
+@Composable
+private fun KnowledgePhoneListPreview() = HeraldPreview(PreviewScene.KnowledgeList)
+
+@Preview(widthDp = 360, heightDp = 760)
+@Composable
+private fun KnowledgePhoneNotePreview() = HeraldPreview(PreviewScene.KnowledgeNote)
+
+@Preview(widthDp = 360, heightDp = 760)
+@Composable
+private fun KnowledgePhoneEditorPreview() = HeraldPreview(PreviewScene.KnowledgeEditor)
 
 /** The welcome screen after a test of [address] came back with [result]. */
 @Composable

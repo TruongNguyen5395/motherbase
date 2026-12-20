@@ -12,6 +12,7 @@ class NavPagesTest {
         SidebarPage.Inbox,
         SidebarPage.Tasks,
         SidebarPage.Calendar,
+        SidebarPage.Knowledge,
         SidebarPage.Scheduled,
     )
 
@@ -40,7 +41,7 @@ class NavPagesTest {
             .withSidebarPage(SidebarPage.Inbox.name, shown = false)
             .withSidebarPage(SidebarPage.Calendar.name, shown = false)
         assertEquals(
-            listOf(SidebarPage.Tasks, SidebarPage.Scheduled),
+            listOf(SidebarPage.Tasks, SidebarPage.Knowledge, SidebarPage.Scheduled),
             shownNavPages(settings, desktop = false),
         )
         // Back on, the section has them as they were left.

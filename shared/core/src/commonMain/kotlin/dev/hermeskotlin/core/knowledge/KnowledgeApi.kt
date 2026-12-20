@@ -1,0 +1,205 @@
+package dev.hermeskotlin.core.knowledge
+
+import dev.hermeskotlin.core.gateway.GatewayUrl
+import dev.hermeskotlin.core.network.ApiResult
+import dev.hermeskotlin.core.network.HermesJson
+import dev.hermeskotlin.core.network.apiCall
+import dev.hermeskotlin.core.network.map
+import io.ktor.client.HttpClient
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
+import io.ktor.client.request.parameter
+import io.ktor.client.request.patch
+import io.ktor.client.request.post
+import io.ktor.client.request.put
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsBytes
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.http.encodeURLPathPart
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+@Serializable
+private data class NotesEnvelope(val notes: List<NoteSummary> = emptyList(), val total: Int = 0)
+
+@Serializable
+private data class NoteEnvelope(
+    val note: Note = Note(),
+    val backlinks: List<NoteSummary> = emptyList(),
+    val related: List<NoteSummary> = emptyList(),
+)
+
+@Serializable
+private data class ResultsEnvelope(val results: List<SearchHit> = emptyList())
+
+@Serializable
+private data class TagsEnvelope(val tags: List<Tag> = emptyList())
+
+@Serializable
+private data class TagEnvelope(val tag: Tag = Tag())
+
+@Serializable
+private data class CitationsEnvelope(val citations: List<Citation> = emptyList())
+
+/** A picture a note shows: its bytes and the type the gateway said they have. */
+class KnowledgeAsset(val bytes: ByteArray, val contentType: String?)
+
+/**
+ * The Knowledge plugin's REST API on the gateway (`/api/plugins/motherbase-knowledge/...`): the user's personal
+ * notes. A gateway without the plugin answers 404 to every route, which [health] reports as
+ * [ApiResult.Failed] with status 404 (see [isMissing]).
+ */
+class KnowledgeApi(private val client: HttpClient) {
+
+    suspend fun health(url: GatewayUrl): ApiResult<KnowledgeHealth> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/health"))
+    }.map { lenientJson.decodeFromString<KnowledgeHealth>(it.bodyAsText()) }
+
+    /** The notes, newest first unless [sort] says otherwise. With [query] they come in the order of the search score. */
+    suspend fun listNotes(
+        url: GatewayUrl,
+        query: String? = null,
+        tag: String? = null,
+        type: String? = null,
+        sort: NoteSort = NoteSort.Updated,
+        limit: Int = PAGE_SIZE,
+        offset: Int = 0,
+    ): ApiResult<NotesPage> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/notes")) {
+            query?.takeIf { it.isNotBlank() }?.let { parameter("q", it) }
+            tag?.let { parameter("tag", it) }
+            type?.let { parameter("type", it) }
+            parameter("sort", sort.key)
+            parameter("limit", limit)
+            parameter("offset", offset)
+        }
+    }.map {
+        val env = lenientJson.decodeFromString<NotesEnvelope>(it.bodyAsText())
+        NotesPage(env.notes, env.total)
+    }
+
+    suspend fun getNote(url: GatewayUrl, slug: String): ApiResult<NoteDetail> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/notes/${slug.encodeURLPathPart()}"))
+    }.map {
+        val env = lenientJson.decodeFromString<NoteEnvelope>(it.bodyAsText())
+        NoteDetail(env.note, env.backlinks, env.related)
+    }
+
+    suspend fun createNote(url: GatewayUrl, note: NewNote): ApiResult<Note> = apiCall {
+        client.post(url.resolve("api/plugins/$PLUGIN/notes")) {
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    put("title", note.title)
+                    put("body", note.body)
+                    put("type", note.type)
+                    put("tags", note.tags.toJson())
+                    note.status?.let { put("status", it) }
+                    note.slug?.let { put("slug", it) }
+                    note.sourceId?.let { put("source_id", it) }
+                },
+            )
+        }
+    }.map { lenientJson.decodeFromString<NoteEnvelope>(it.bodyAsText()).note }
+
+    /** Sends only the fields [edit] sets. */
+    suspend fun updateNote(url: GatewayUrl, slug: String, edit: NoteEdit): ApiResult<Note> = apiCall {
+        client.patch(url.resolve("api/plugins/$PLUGIN/notes/${slug.encodeURLPathPart()}")) {
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    edit.title?.let { put("title", it) }
+                    edit.body?.let { put("body", it) }
+                    edit.type?.let { put("type", it) }
+                    edit.tags?.let { put("tags", it.toJson()) }
+                    edit.status?.let { put("status", it) }
+                },
+            )
+        }
+    }.map { lenientJson.decodeFromString<NoteEnvelope>(it.bodyAsText()).note }
+
+    suspend fun deleteNote(url: GatewayUrl, slug: String): ApiResult<Unit> = apiCall {
+        client.delete(url.resolve("api/plugins/$PLUGIN/notes/${slug.encodeURLPathPart()}"))
+    }.map { }
+
+    /** Passages that match [query], best passage per note. */
+    suspend fun search(
+        url: GatewayUrl,
+        query: String,
+        tag: String? = null,
+        type: String? = null,
+        limit: Int = 8,
+    ): ApiResult<List<SearchHit>> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/search")) {
+            parameter("q", query)
+            tag?.let { parameter("tag", it) }
+            type?.let { parameter("type", it) }
+            parameter("limit", limit)
+        }
+    }.map { lenientJson.decodeFromString<ResultsEnvelope>(it.bodyAsText()).results }
+
+    suspend fun listTags(url: GatewayUrl): ApiResult<List<Tag>> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/tags"))
+    }.map { lenientJson.decodeFromString<TagsEnvelope>(it.bodyAsText()).tags }
+
+    suspend fun putTag(url: GatewayUrl, name: String, description: String): ApiResult<Tag> = apiCall {
+        client.put(url.resolve("api/plugins/$PLUGIN/tags/${name.encodeURLPathPart()}")) {
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("description", description) })
+        }
+    }.map { lenientJson.decodeFromString<TagEnvelope>(it.bodyAsText()).tag }
+
+    /** The link graph; with [center] and [depth] (1 to 3) only the neighbourhood of one note. */
+    suspend fun graph(
+        url: GatewayUrl,
+        tag: String? = null,
+        center: String? = null,
+        depth: Int? = null,
+    ): ApiResult<KnowledgeGraph> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/graph")) {
+            tag?.let { parameter("tag", it) }
+            center?.let { parameter("center", it) }
+            depth?.let { parameter("depth", it) }
+        }
+    }.map { lenientJson.decodeFromString<KnowledgeGraph>(it.bodyAsText()) }
+
+    /** A picture a note shows (`![alt](kn-asset:<id>)`), through the signed-in client: the id is never a URL. */
+    suspend fun asset(url: GatewayUrl, assetId: String): ApiResult<KnowledgeAsset> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/assets/${assetId.encodeURLPathPart()}"))
+    }.map { KnowledgeAsset(it.bodyAsBytes(), it.contentType()?.toString()) }
+
+    suspend fun getSession(url: GatewayUrl, sessionId: String): ApiResult<SessionGrounding> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/sessions/${sessionId.encodeURLPathPart()}"))
+    }.map { lenientJson.decodeFromString<SessionGrounding>(it.bodyAsText()) }
+
+    suspend fun setSession(url: GatewayUrl, sessionId: String, enabled: Boolean): ApiResult<SessionGrounding> = apiCall {
+        client.put(url.resolve("api/plugins/$PLUGIN/sessions/${sessionId.encodeURLPathPart()}")) {
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("enabled", enabled) })
+        }
+    }.map { lenientJson.decodeFromString<SessionGrounding>(it.bodyAsText()) }
+
+    /** The notes a session's replies were grounded in, newest first. */
+    suspend fun citations(url: GatewayUrl, sessionId: String, limit: Int = 50): ApiResult<List<Citation>> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/sessions/${sessionId.encodeURLPathPart()}/citations")) {
+            parameter("limit", limit)
+        }
+    }.map { lenientJson.decodeFromString<CitationsEnvelope>(it.bodyAsText()).citations }
+
+    companion object {
+        const val PLUGIN = "motherbase-knowledge"
+        const val PAGE_SIZE = 50
+        private val lenientJson = Json(HermesJson) { isLenient = true }
+
+        private fun List<String>.toJson() = JsonArray(map(::JsonPrimitive))
+    }
+}
+
+/** For the result of [KnowledgeApi.health]: the gateway has no Knowledge plugin (every route answers 404). */
+val ApiResult<*>.isMissing: Boolean get() = this is ApiResult.Failed && status == 404

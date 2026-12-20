@@ -230,6 +230,10 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.ArrowDown
+import com.composables.icons.lucide.BookOpen
+import com.composables.icons.lucide.BookOpenCheck
+import com.composables.icons.lucide.BookOpenText
+import dev.hermeskotlin.core.knowledge.CitedNote
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.Brain
@@ -2561,6 +2565,10 @@ private fun Messages(
     } else {
         null
     }
+    // Which notes each reply was grounded in. Read again when a turn ends or the citations change, not per streamed word.
+    val citations by actions.citations.collectAsStateWithLifecycle()
+    val streamingNow = (messages.lastOrNull() as? ChatMessage.Assistant)?.streaming
+    val sources = remember(citations, messages.size, streamingNow) { replySources(messages, citations) }
     val faces = LocalBotFaces.current
     val partners = remember(messages, faces) { messages.map { exchangePartner(it, faces) } }
     // The rewind rules read only the messages.
@@ -2800,6 +2808,8 @@ private fun Messages(
                                     reading = message.key == reading,
                                     onReadAloud = if (canReadAloud) ({ text -> actions.readAloud(message.key, text) }) else null,
                                     onStopReading = actions::stopReading,
+                                    sources = sources[message.key].orEmpty(),
+                                    onOpenSource = actions::openSource,
                                     showInteraction = message.key == activeInteractionReplyKey,
                                     interactionSendEnabled = connected,
                                     onInteractionSend = actions::sendPrompt,
@@ -3493,6 +3503,9 @@ internal fun AssistantReply(
     /** Reads the reply's text, as shown, aloud; null when it can't be now. */
     onReadAloud: ((String) -> Unit)? = null,
     onStopReading: () -> Unit = {},
+    /** The notes the reply was grounded in ("Based on knowledge"); none shows nothing. */
+    sources: List<CitedNote> = emptyList(),
+    onOpenSource: (String) -> Unit = {},
     showInteraction: Boolean = false,
     interactionSendEnabled: Boolean = true,
     onInteractionSend: ((String) -> Unit)? = null,
@@ -3547,6 +3560,8 @@ internal fun AssistantReply(
     val branchLabel = stringResource(Res.string.chat_branch_here)
     val stopReadingLabel = stringResource(Res.string.chat_stop_reading)
     val readAloudLabel = stringResource(Res.string.chat_read_aloud)
+    var sourcesOpen by remember(message.key) { mutableStateOf(false) }
+    val sourcesLabel = stringResource(if (sourcesOpen) Res.string.chat_sources_hide else Res.string.chat_sources)
     if (canMenu) {
         RowContextMenu(contextMenuOpen, onDismiss = { contextMenuOpen = false }) {
             listOfNotNull(
@@ -3691,6 +3706,7 @@ internal fun AssistantReply(
                     CopyButton(text, Modifier.size(32.dp))
                     onRegenerate?.let { ReplyAction(Lucide.RefreshCw, regenerateLabel, it, Modifier) }
                     onBranch?.let { ReplyAction(Lucide.GitBranch, branchLabel, it, Modifier) }
+                    if (sources.isNotEmpty()) ReplyAction(Lucide.BookOpenText, sourcesLabel, { sourcesOpen = !sourcesOpen }, Modifier)
                 }
                 usage?.let {
                     val spoken = stringResource(Res.string.chat_reply_tokens_spoken, compactCount(it.input), compactCount(it.output))
@@ -3725,6 +3741,7 @@ internal fun AssistantReply(
                     // On the end, under the thumb of the hand holding the phone; Copy, the one used most, sits last.
                     // Copy's padding trimmed off the end lines its icon up with the reply's edge; all of them lose 4dp on top to sit close under it.
                     val action = Modifier.trimEndTop(end = 0.dp, top = 4.dp)
+                    if (sources.isNotEmpty()) ReplyAction(Lucide.BookOpenText, sourcesLabel, { sourcesOpen = !sourcesOpen }, action)
                     onBranch?.let { ReplyAction(Lucide.GitBranch, branchLabel, it, action) }
                     onRegenerate?.let { ReplyAction(Lucide.RefreshCw, regenerateLabel, it, action) }
                     when {
@@ -3733,6 +3750,34 @@ internal fun AssistantReply(
                     }
                     CopyButton(text, Modifier.trimEndTop(end = 16.dp, top = 4.dp).size(MinTouchTarget))
                 }
+            }
+        }
+        if (sourcesOpen && sources.isNotEmpty() && actionable) ReplySources(sources, onOpenSource)
+    }
+}
+
+/** The notes a reply was grounded in, under it; a tap opens one in the Knowledge page. */
+@Composable
+private fun ReplySources(notes: List<CitedNote>, onOpen: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp)) {
+        Text(
+            stringResource(Res.string.chat_sources_heading),
+            style = Theme[typography][caption],
+            color = Theme[colors][textTertiary],
+            modifier = Modifier.semantics { heading() },
+        )
+        notes.forEach { note ->
+            val title = note.title.ifBlank { note.slug }
+            val open = stringResource(Res.string.chat_sources_open_note, title)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = MinTouchTarget).handCursor()
+                    .clickable(role = Role.Button, onClick = { onOpen(note.slug) })
+                    .semantics { contentDescription = open },
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                UnstyledIcon(Lucide.BookOpen, contentDescription = null, tint = Theme[colors][accentText], modifier = Modifier.size(16.dp))
+                Text(title, style = Theme[typography][bodySmall], color = Theme[colors][accentText], maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -4644,6 +4689,7 @@ private fun Composer(
     // Attachments or comments alone are sendable: the gateway gets Desktop's image prompt or the file references.
     val hasText = actions.composer.text.isNotBlank() || attachments.isNotEmpty() || comments.isNotEmpty()
     val runningSend by actions.runningSend.collectAsStateWithLifecycle()
+    val grounding by actions.grounding.collectAsStateWithLifecycle()
     val shape = RoundedCornerShape(Theme[radii][radiusXLarge])
     val page = Theme[colors][background]
     val frosted = remember(page) {
@@ -4748,6 +4794,8 @@ private fun Composer(
                         Box(Modifier.weight(1f).padding(start = 2.dp), contentAlignment = Alignment.CenterStart) {
                             ModelPill(state, picker, onClick = onOpenModels, compact = segments)
                         }
+                        // Only where the gateway has the Knowledge plugin.
+                        if (grounding.available) Snug { KnowledgeButton(grounding, onClick = actions::toggleGrounding, enabled = connected) }
                         if (showMic(dictation)) Snug { DictationButton(dictation, onClick = onDictate, enabled = connected) }
                         // Voice chat waits for the task to end, so while one runs its place goes to the ways to send.
                         if (hasSpeechPlayback && !state.running) Snug { VoiceChatButton(onClick = onVoiceChat, enabled = connected && !dictation.active) }
@@ -5040,6 +5088,36 @@ private fun DiscButton(icon: ImageVector, contentDescription: String, onClick: (
     val tint = if (enabled) Theme[colors][textSecondary] else Theme[colors][textTertiary].copy(alpha = 0.5f)
     DiscTarget(onClick = onClick, enabled = enabled, tint = tint, label = contentDescription) {
         UnstyledIcon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(iconSize))
+    }
+}
+
+/**
+ * The composer's "Based on knowledge" switch: while it is on the disc is filled and ringed in the accent, and the
+ * icon is ticked, so the state shows without colour alone; the label says which way a tap turns it.
+ */
+@Composable
+internal fun KnowledgeButton(state: GroundingState, onClick: () -> Unit, enabled: Boolean) {
+    val on = state.enabled
+    val usable = enabled && state.ready && !state.saving
+    val tint = when {
+        on -> Theme[colors][accentText]
+        usable -> Theme[colors][textSecondary]
+        else -> Theme[colors][textTertiary].copy(alpha = 0.5f)
+    }
+    val label = stringResource(if (on) Res.string.chat_knowledge_on else Res.string.chat_knowledge_off)
+    DiscTarget(
+        onClick = onClick,
+        enabled = usable,
+        tint = tint,
+        label = label,
+        disc = if (on) Modifier.background(Theme[colors][accent].copy(alpha = 0.18f), CircleShape).border(1.5.dp, tint, CircleShape) else Modifier,
+    ) {
+        UnstyledIcon(
+            if (on) Lucide.BookOpenCheck else Lucide.BookOpen,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(19.dp),
+        )
     }
 }
 

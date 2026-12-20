@@ -17,6 +17,9 @@ import dev.hermeskotlin.core.threads.ChatThread
 import dev.hermeskotlin.core.threads.ThreadsRepository
 import dev.hermeskotlin.core.bots.BotsApi
 import dev.hermeskotlin.core.calendar.CalendarApi
+import dev.hermeskotlin.core.knowledge.Citation
+import dev.hermeskotlin.core.knowledge.KnowledgeApi
+import dev.hermeskotlin.core.knowledge.KnowledgeStore
 import dev.hermeskotlin.core.calendar.ScheduleProposal
 import dev.hermeskotlin.core.calendar.UpdateProposalRequest
 import dev.hermeskotlin.core.chat.ChatState
@@ -231,6 +234,8 @@ class ChatViewModel(
     nextPromptApi: NextPromptApi? = null,
     private val tasksApi: TasksApi? = null,
     calendarApi: CalendarApi? = null,
+    knowledgeApi: KnowledgeApi? = null,
+    private val knowledgeStore: KnowledgeStore? = null,
 ) : ViewModel(), ChatActions {
 
     /** Dictation, voice chat and Read aloud for the open chat. */
@@ -262,6 +267,23 @@ class ChatViewModel(
 
     /** The message the gateway's Next Prompt plugin expects next in the open chat. */
     val nextPrompt = NextPromptController(nextPromptApi, viewModelScope)
+
+    /** "Based on knowledge" for the open chat, and the notes its replies were grounded in. */
+    private val knowledge = KnowledgeGroundingController(
+        knowledgeApi, knowledgeStore, viewModelScope,
+        onError = { showNotice(ComposerNotice.Said(getString(Res.string.chat_knowledge_failed, it))) },
+    )
+
+    override val grounding: StateFlow<GroundingState> get() = knowledge.state
+
+    override val citations: StateFlow<List<Citation>> get() = knowledge.citations
+
+    override fun toggleGrounding() = knowledge.toggle()
+
+    override fun openSource(slug: String) {
+        val gateway = target?.gateway?.gatewayUrl ?: return
+        knowledgeStore?.requestOpen(gateway, slug)
+    }
 
     private val proposalCoordinator = ScheduleProposalCoordinator(
         calendarApi = calendarApi,
@@ -400,6 +422,12 @@ class ChatViewModel(
         // A chat opened under the checkpoints sheet shows its own checkpoints, not the last chat's.
         viewModelScope.launch { session.collect { checkpoints.follow(it) } }
         viewModelScope.launch { session.collect { control.follow(it) } }
+        viewModelScope.launch {
+            widgetSession
+                .map { bound -> bound?.let { (chat, owner) -> owner.gateway.gatewayUrl to chat } }
+                .distinctUntilChanged()
+                .collect { bound -> knowledge.follow(bound?.first, bound?.second) }
+        }
         viewModelScope.launch {
             val enabled = settings.settings.map { it?.suggestedReplies ?: true }
             widgetSession

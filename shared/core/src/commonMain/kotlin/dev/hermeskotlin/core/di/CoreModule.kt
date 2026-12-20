@@ -29,6 +29,8 @@ import dev.hermeskotlin.core.tasks.DispatchSessionsStore
 import dev.hermeskotlin.core.calendar.CalendarAgentStore
 import dev.hermeskotlin.core.calendar.CalendarApi
 import dev.hermeskotlin.core.calendar.CalendarCacheStore
+import dev.hermeskotlin.core.knowledge.KnowledgeApi
+import dev.hermeskotlin.core.knowledge.KnowledgeStore
 import dev.hermeskotlin.core.display.DisplayApi
 import dev.hermeskotlin.core.display.DisplayRelay
 import dev.hermeskotlin.core.display.DisplayStore
@@ -116,6 +118,8 @@ val coreModule = module {
     single { CalendarApi(get()) }
     single { CalendarCacheStore(get()) }
     single { CalendarAgentStore(get()) }
+    single { KnowledgeApi(get()) }
+    single { KnowledgeStore(get()) }
     single { InsightsApi(get()) }
     single { ConfigApi(get()) }
     single { LastChatStore(get()) }

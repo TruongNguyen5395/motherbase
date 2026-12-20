@@ -2,6 +2,11 @@ package dev.hermeskotlin.ui.preview
 
 import androidx.compose.foundation.text.input.TextFieldState
 import dev.hermeskotlin.core.chat.ApprovalChoice
+import dev.hermeskotlin.core.knowledge.Citation
+import dev.hermeskotlin.core.knowledge.CitedNote
+import dev.hermeskotlin.ui.chat.GroundingState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import dev.hermeskotlin.core.chat.Attachment
 import dev.hermeskotlin.core.chat.TranscriptEvent
 import dev.hermeskotlin.core.chat.ChatMessage
@@ -111,6 +116,15 @@ internal object ChatSamples {
 
     /** A finished turn: reasoning, tools, a diff and a Markdown answer. */
     val reply: ChatState = connected.copy(messages = listOf(ask, answer))
+
+    /** The notes [reply] was grounded in (made up), as the plugin records them for the prompt. */
+    val replyCitations: List<Citation> = listOf(
+        Citation(
+            at = "2026-11-02T09:00:00Z",
+            prompt = ask.text,
+            notes = listOf(CitedNote("backup-rotation", "Backup rotation for a small NAS"), CitedNote("rsync-snapshots", "Hard-linked snapshots with rsync")),
+        ),
+    )
 
     private val tableAnswer = ChatMessage.Assistant(
         key = "a2",
@@ -457,8 +471,10 @@ internal object ChatSamples {
 }
 
 /** Does nothing: previews only draw. */
-internal class PreviewChatActions(text: String = "") : ChatActions {
+internal class PreviewChatActions(text: String = "", grounded: Boolean = false) : ChatActions {
     override val composer = TextFieldState(text)
+    override val grounding: StateFlow<GroundingState> = MutableStateFlow(GroundingState(available = grounded, enabled = grounded))
+    override val citations: StateFlow<List<Citation>> = MutableStateFlow(if (grounded) ChatSamples.replyCitations else emptyList())
     override fun send(mode: RunningSend?) = Unit
     override fun interrupt() = Unit
     override fun removeAttachment(id: String) = Unit

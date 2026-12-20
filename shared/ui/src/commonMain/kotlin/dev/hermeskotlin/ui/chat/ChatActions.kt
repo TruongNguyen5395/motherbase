@@ -7,6 +7,7 @@ import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.ChatState
 import dev.hermeskotlin.core.chat.ControlAction
 import dev.hermeskotlin.core.chat.InputRequest
+import dev.hermeskotlin.core.knowledge.Citation
 import dev.hermeskotlin.core.media.LinkPreview
 import dev.hermeskotlin.core.settings.RunningSend
 import dev.hermeskotlin.core.slash.SlashSuggestion
@@ -16,6 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.JsonObject
 
+private val DefaultGrounding: StateFlow<GroundingState> = MutableStateFlow(GroundingState()).asStateFlow()
+private val DefaultCitations: StateFlow<List<Citation>> = MutableStateFlow(emptyList<Citation>()).asStateFlow()
 private val DefaultRunningSend: StateFlow<RunningSend> = MutableStateFlow(RunningSend.Steer).asStateFlow()
 private val DefaultProposalStatuses: StateFlow<Map<String, String>> = MutableStateFlow(emptyMap<String, String>()).asStateFlow()
 private val DefaultUpdatedProposals: StateFlow<Map<String, ScheduleProposal>> = MutableStateFlow(emptyMap<String, ScheduleProposal>()).asStateFlow()
@@ -43,6 +46,17 @@ interface ChatActions {
      * entry). Mid-turn it steers, or queues when Send would stop the reply.
      */
     fun sendPrompt(text: String) {}
+
+    /** The "Based on knowledge" switch of the open chat; [GroundingState.available] false hides it. */
+    val grounding: StateFlow<GroundingState> get() = DefaultGrounding
+
+    fun toggleGrounding() {}
+
+    /** The notes the open chat's replies were grounded in; see [replySources]. */
+    val citations: StateFlow<List<Citation>> get() = DefaultCitations
+
+    /** Opens the note [slug] in the Knowledge page. */
+    fun openSource(slug: String) {}
 
     fun interrupt()
 
