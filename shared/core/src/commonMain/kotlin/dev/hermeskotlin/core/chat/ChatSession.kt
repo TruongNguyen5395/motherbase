@@ -96,6 +96,26 @@ class ChatSession(
     private var rowExists = initialStoredId != null
     private val attachMutex = Mutex()
 
+    /**
+     * Something to settle on the gateway for this chat's stored session before a prompt goes out, once the session
+     * exists: a new chat has no stored id until it is created, which happens as its first prompt is sent, so a
+     * per-session setting picked before that can only be written here. Called with the stored id; a failure or a
+     * hang never keeps the prompt from going.
+     */
+    @kotlin.concurrent.Volatile
+    var beforePrompt: (suspend (storedSessionId: String) -> Unit)? = null
+
+    private suspend fun runBeforePrompt() {
+        val hook = beforePrompt ?: return
+        val id = _state.value.storedSessionId ?: return
+        try {
+            hook(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
     /** Held by a [submit] from its uploads until its prompt is settled; see there. */
     private val sendMutex = Mutex()
 
@@ -286,6 +306,7 @@ class ChatSession(
             val runtimeId = ensureAttached(client)
             uploadClient = client
             uploadRuntimeId = runtimeId
+            runBeforePrompt()
             val uploadedPaths = mutableMapOf<String, String>()
             attachments.forEach { a ->
                 val uploaded = upload(client, runtimeId, a, queuedImages, key)

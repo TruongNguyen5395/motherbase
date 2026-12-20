@@ -64,4 +64,11 @@
         <item quantity="one">%1$d Notiz</item>
         <item quantity="other">%1$d Notizen</item>
     </plurals>
+    <string name="chat_knowledge_on">Auf Wissen basiert ist an. Ausschalten</string>
+    <string name="chat_knowledge_off">Auf Wissen basiert ist aus. Einschalten</string>
+    <string name="chat_knowledge_failed">„Auf Wissen basiert“ ließ sich nicht ändern: %1$s</string>
+    <string name="chat_sources">Quellen</string>
+    <string name="chat_sources_hide">Quellen ausblenden</string>
+    <string name="chat_sources_heading">Notizen, auf denen diese Antwort beruht</string>
+    <string name="chat_sources_open_note">Notiz öffnen: %1$s</string>
 </resources>

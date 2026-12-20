@@ -64,4 +64,11 @@
         <item quantity="one">%1$d note</item>
         <item quantity="other">%1$d notes</item>
     </plurals>
+    <string name="chat_knowledge_on">Basé sur les connaissances est activé. Désactiver</string>
+    <string name="chat_knowledge_off">Basé sur les connaissances est désactivé. Activer</string>
+    <string name="chat_knowledge_failed">Impossible de modifier « Basé sur les connaissances » : %1$s</string>
+    <string name="chat_sources">Sources</string>
+    <string name="chat_sources_hide">Masquer les sources</string>
+    <string name="chat_sources_heading">Notes sur lesquelles cette réponse s’appuie</string>
+    <string name="chat_sources_open_note">Ouvrir la note : %1$s</string>
 </resources>

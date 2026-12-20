@@ -63,4 +63,11 @@
     <plurals name="knowledge_notes_count">
         <item quantity="other">%1$d 条笔记</item>
     </plurals>
+    <string name="chat_knowledge_on">“基于知识库”已开启，点按关闭</string>
+    <string name="chat_knowledge_off">“基于知识库”已关闭，点按开启</string>
+    <string name="chat_knowledge_failed">无法更改“基于知识库”：%1$s</string>
+    <string name="chat_sources">来源</string>
+    <string name="chat_sources_hide">隐藏来源</string>
+    <string name="chat_sources_heading">此回复所依据的笔记</string>
+    <string name="chat_sources_open_note">打开笔记：%1$s</string>
 </resources>

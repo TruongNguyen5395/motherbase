@@ -64,4 +64,11 @@
         <item quantity="one">%1$d note</item>
         <item quantity="other">%1$d notes</item>
     </plurals>
+    <string name="chat_knowledge_on">Based on knowledge is on. Turn off</string>
+    <string name="chat_knowledge_off">Based on knowledge is off. Turn on</string>
+    <string name="chat_knowledge_failed">Couldn\'t change Based on knowledge: %1$s</string>
+    <string name="chat_sources">Sources</string>
+    <string name="chat_sources_hide">Hide sources</string>
+    <string name="chat_sources_heading">Notes this reply is based on</string>
+    <string name="chat_sources_open_note">Open note: %1$s</string>
 </resources>

@@ -144,6 +144,7 @@ import dev.hermeskotlin.ui.voice.VoiceChatState
 /** The screens the README shows, drawn from [ChatSamples]. */
 enum class PreviewScene(val label: String) {
     Reply("A finished reply"),
+    Sources("Based on knowledge on, a reply with its sources"),
     Working("A turn at work"),
     Approval("An approval"),
     LongApproval("An approval for a long command"),
@@ -249,6 +250,7 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
         ) {
             when (scene) {
                 PreviewScene.Reply -> SampleChat(ChatSamples.reply)
+                PreviewScene.Sources -> SampleChat(ChatSamples.reply, grounded = true)
                 PreviewScene.Tables -> SampleChat(ChatSamples.tables)
                 PreviewScene.Notices -> SampleChat(ChatSamples.notices)
                 PreviewScene.Working -> SampleChat(ChatSamples.working)
@@ -777,6 +779,8 @@ private fun SampleChat(
     /** An empty new chat's projects and profiles to pick from on its greeting. */
     places: GreetingPlaces? = null,
     cwd: String? = null,
+    /** "Based on knowledge" is on, and the reply has sources. */
+    grounded: Boolean = false,
 ) {
     ChatView(
         title = state.title ?: "New chat",
@@ -795,7 +799,7 @@ private fun SampleChat(
         sprite = null,
         placeholder = placeholder,
         notice = null,
-        actions = remember(composerText) { PreviewChatActions(composerText) },
+        actions = remember(composerText, grounded) { PreviewChatActions(composerText, grounded) },
         onOpenSidebar = {},
         onNewChat = {},
         onOpenMenu = {},
@@ -826,6 +830,10 @@ private val samplePlaces = GreetingPlaces(
 @Preview(widthDp = 412, heightDp = 892)
 @Composable
 private fun ReplyPreview() = HeraldPreview(PreviewScene.Reply)
+
+@Preview(widthDp = 360, heightDp = 892)
+@Composable
+private fun SourcesPreview() = HeraldPreview(PreviewScene.Sources)
 
 @Preview(widthDp = 412, heightDp = 892)
 @Composable

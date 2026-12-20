@@ -64,4 +64,11 @@
         <item quantity="one">%1$d jegyzet</item>
         <item quantity="other">%1$d jegyzet</item>
     </plurals>
+    <string name="chat_knowledge_on">A tudásalapú válasz be van kapcsolva. Kikapcsolás</string>
+    <string name="chat_knowledge_off">A tudásalapú válasz ki van kapcsolva. Bekapcsolás</string>
+    <string name="chat_knowledge_failed">Nem sikerült módosítani a tudásalapú választ: %1$s</string>
+    <string name="chat_sources">Források</string>
+    <string name="chat_sources_hide">Források elrejtése</string>
+    <string name="chat_sources_heading">Jegyzetek, amelyekre a válasz épül</string>
+    <string name="chat_sources_open_note">Jegyzet megnyitása: %1$s</string>
 </resources>
