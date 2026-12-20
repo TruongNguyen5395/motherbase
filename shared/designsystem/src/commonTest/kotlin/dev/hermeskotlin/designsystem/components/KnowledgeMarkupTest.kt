@@ -100,6 +100,13 @@ class KnowledgeMarkupTest {
     }
 
     @Test
+    fun aBracketedLinkIsNotAWikilink() {
+        val text = "As shown [[1]](https://example.com/a) and [[2]]: https://example.com/b."
+        assertEquals(text, WikiLinks.prepare(text, linked = true))
+        assertEquals(text, WikiLinks.prepare(text, linked = false))
+    }
+
+    @Test
     fun wikilinksInCodeAreLeftAlone() {
         val text = "`[[a]]` and\n```\n[[b]]\n```\n[[c]]"
         assertEquals("`[[a]]` and\n```\n[[b]]\n```\n[[c]]".replace("[[c]]", "[c](kn-note:c)"), WikiLinks.prepare(text, linked = true))

@@ -274,7 +274,8 @@ private fun MarkdownBody(text: String, modifier: Modifier, streaming: Boolean, t
     val rtl = remember(text) { Bidi.prefersRightToLeft(text) }
     val wiki = LocalWikiLinks.current
     val prepared = remember(text, wiki) {
-        val parsed = Bidi.isolateInlineCode(MathMarkup.prepare(WikiLinks.prepare(text, linked = wiki != null, titles = wiki?.titles.orEmpty())), rightToLeft = rtl)
+        // Only a screen with notes to open reads [[wikilinks]]; a chat reply keeps its brackets (`[[1]](url)`, `[[ -f x ]]`).
+        val parsed = Bidi.isolateInlineCode(MathMarkup.prepare(if (wiki != null) WikiLinks.prepare(text, linked = true, titles = wiki.titles) else text), rightToLeft = rtl)
         // An Arabic sentence also needs the dates, amounts, identifiers and URLs inside it kept whole.
         if (rtl) Bidi.isolateLtrRuns(parsed) else parsed
     }

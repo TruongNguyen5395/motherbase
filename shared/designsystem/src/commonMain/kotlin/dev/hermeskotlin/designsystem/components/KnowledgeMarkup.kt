@@ -5,7 +5,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 
 /**
  * What a screen does with a tapped `[[wikilink]]`. A screen that has notes to open provides one through
- * [LocalWikiLinks]; without it (a chat reply) wikilinks read as plain text.
+ * [LocalWikiLinks]; without it (a chat reply) the text is left as written.
  *
  * [titles] maps a slug to the note's title, so `[[some-slug]]` can read as the title when it has no `|text`.
  */
@@ -15,7 +15,7 @@ class WikiLinkHandler(
     val onOpen: (slug: String) -> Unit,
 )
 
-/** The handler for `[[wikilinks]]` in the Markdown under it; null (the default) draws them as plain text. */
+/** The handler for `[[wikilinks]]` in the Markdown under it; null (the default) leaves `[[...]]` as written. */
 val LocalWikiLinks = staticCompositionLocalOf<WikiLinkHandler?> { null }
 
 /**
@@ -37,6 +37,9 @@ object WikiLinks {
         for (match in WIKI.findAll(markdown)) {
             val start = match.range.first
             if (mask[start] || (start > 0 && markdown[start - 1] == '!')) continue
+            // `[[1]](url)` and `[[1]]: url` are a bracketed link or reference, not a wikilink.
+            val after = markdown.getOrNull(match.range.last + 1)
+            if (after == '(' || after == ':') continue
             val slug = match.groupValues[1].trim().substringBefore('#').trim()
             if (slug.isEmpty()) continue
             val alias = match.groupValues[2].trim().takeIf { it.isNotEmpty() }
