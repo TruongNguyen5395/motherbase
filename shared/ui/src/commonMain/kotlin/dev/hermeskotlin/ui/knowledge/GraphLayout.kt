@@ -212,8 +212,16 @@ object GraphLayout {
                 val len = sqrt(dx[i] * dx[i] + dy[i] * dy[i])
                 if (len > 1e-12) {
                     val step = min(len, temperature) / len
-                    x[i] = (x[i] + dx[i] * step).coerceIn(-side, side)
-                    y[i] = (y[i] + dy[i] * step).coerceIn(-side, side)
+                    var nx = x[i] + dx[i] * step
+                    var ny = y[i] + dy[i] * step
+                    val nr = sqrt(nx * nx + ny * ny)
+                    if (nr > side) {
+                        val clamp = side / nr
+                        nx *= clamp
+                        ny *= clamp
+                    }
+                    x[i] = nx
+                    y[i] = ny
                 }
             }
             temperature -= cooling
