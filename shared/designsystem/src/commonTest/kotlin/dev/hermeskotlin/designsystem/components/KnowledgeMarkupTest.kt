@@ -2,6 +2,7 @@ package dev.hermeskotlin.designsystem.components
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -137,5 +138,90 @@ class KnowledgeMarkupTest {
         val prepared = MathMarkup.prepare(WikiLinks.prepare("Energy ${'$'}E = mc^2${'$'} per [[physics]]", linked = true))
         assertTrue("herald-math:i:" in prepared, prepared)
         assertTrue("(kn-note:physics)" in prepared, prepared)
+    }
+
+    @Test
+    fun strictTargetsAcceptValidNoteLinksAndRejectShellOrFootnoteBrackets() {
+        assertEquals(
+            "[brand-identity-end-to-end-process](kn-note:brand-identity-end-to-end-process)",
+            WikiLinks.prepare("[[brand-identity-end-to-end-process]]", linked = true, strictTargets = true),
+        )
+        assertEquals(
+            "[Custom Label](kn-note:slug)",
+            WikiLinks.prepare("[[slug|Custom Label]]", linked = true, strictTargets = true),
+        )
+        assertEquals(
+            "[Custom Label](kn-note:slug)",
+            WikiLinks.prepare("[[slug | Custom Label]]", linked = true, strictTargets = true),
+        )
+        assertEquals(
+            "[slug](kn-note:slug)",
+            WikiLinks.prepare("[[slug#heading]]", linked = true, strictTargets = true),
+        )
+        assertEquals(
+            "[Brand Identity](kn-note:brand-identity-end-to-end-process)",
+            WikiLinks.prepare(
+                "[[brand-identity-end-to-end-process]]",
+                linked = true,
+                titles = mapOf("brand-identity-end-to-end-process" to "Brand Identity"),
+                strictTargets = true,
+            ),
+        )
+
+        val rejected = listOf(
+            "[[ -f file.txt ]]",
+            "[[ ${'$'}x == 1 ]]",
+            "[[${'$'}x == 1]]",
+            "[[-f file.txt]]",
+            "[[a == b]]",
+            "[[a != b]]",
+            "[[a && b]]",
+            "[[a || b]]",
+            "[[a =~ b]]",
+            "[[1]]",
+            "[[12]]",
+            "[[1]](https://example.com)",
+            "[[slug ]]",
+            "[[ slug]]",
+        )
+        for (input in rejected) {
+            assertEquals(input, WikiLinks.prepare(input, linked = true, strictTargets = true), input)
+        }
+    }
+
+    @Test
+    fun wikiLinkHandlerConstructorsPreserveBackwardCompatibility() {
+        var opened: String? = null
+        val positional = WikiLinkHandler(mapOf("a" to "Title")) { opened = it }
+        assertEquals(mapOf("a" to "Title"), positional.titles)
+        assertFalse(positional.strictTargets)
+        assertFalse(positional.showBookIcon)
+        positional.onOpen("a")
+        assertEquals("a", opened)
+
+        val lambdaOnly = WikiLinkHandler { opened = it }
+        assertEquals(emptyMap(), lambdaOnly.titles)
+        assertFalse(lambdaOnly.strictTargets)
+        assertFalse(lambdaOnly.showBookIcon)
+        lambdaOnly.onOpen("b")
+        assertEquals("b", opened)
+
+        val chatHandler = WikiLinkHandler(
+            titles = mapOf("c" to "Note C"),
+            strictTargets = true,
+            showBookIcon = true,
+        ) { opened = it }
+        assertEquals(mapOf("c" to "Note C"), chatHandler.titles)
+        assertTrue(chatHandler.strictTargets)
+        assertTrue(chatHandler.showBookIcon)
+        chatHandler.onOpen("c")
+        assertEquals("c", opened)
+
+        val strictDefaultTitles = WikiLinkHandler(strictTargets = true, showBookIcon = true) { opened = it }
+        assertEquals(emptyMap(), strictDefaultTitles.titles)
+        assertTrue(strictDefaultTitles.strictTargets)
+        assertTrue(strictDefaultTitles.showBookIcon)
+        strictDefaultTitles.onOpen("d")
+        assertEquals("d", opened)
     }
 }

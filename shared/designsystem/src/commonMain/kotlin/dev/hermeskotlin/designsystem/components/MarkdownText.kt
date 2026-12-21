@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.Eye
@@ -275,7 +276,12 @@ private fun MarkdownBody(text: String, modifier: Modifier, streaming: Boolean, t
     val wiki = LocalWikiLinks.current
     val prepared = remember(text, wiki) {
         // Only a screen with notes to open reads [[wikilinks]]; a chat reply keeps its brackets (`[[1]](url)`, `[[ -f x ]]`).
-        val parsed = Bidi.isolateInlineCode(MathMarkup.prepare(if (wiki != null) WikiLinks.prepare(text, linked = true, titles = wiki.titles) else text), rightToLeft = rtl)
+        val linkedText = if (wiki != null) {
+            WikiLinks.prepare(text, linked = true, titles = wiki.titles, strictTargets = wiki.strictTargets)
+        } else {
+            text
+        }
+        val parsed = Bidi.isolateInlineCode(MathMarkup.prepare(linkedText), rightToLeft = rtl)
         // An Arabic sentence also needs the dates, amounts, identifiers and URLs inside it kept whole.
         if (rtl) Bidi.isolateLtrRuns(parsed) else parsed
     }
@@ -339,11 +345,13 @@ private fun MarkdownBody(text: String, modifier: Modifier, streaming: Boolean, t
         fallback = markdownTypography.code.toSpanStyle(),
     )
     val inlineLinkMeta = LocalInlineLinkMeta.current
+    val showWikiBookIcon = wiki?.showBookIcon == true
     val linkStyles = markdownTypography.textLink
-    val annotate: AnnotatedString.Builder.(String, ASTNode) -> Boolean = remember(math, inlineLinkMeta, linkStyles) {
+    val annotate: AnnotatedString.Builder.(String, ASTNode) -> Boolean = remember(math, inlineLinkMeta, showWikiBookIcon, linkStyles) {
         { content, child ->
             appendFormula(content, child, math) ||
-                appendInlineActionLink(content, child, inlineLinkMeta, linkStyles)
+                appendInlineActionLink(content, child, inlineLinkMeta, linkStyles) ||
+                appendWikiNoteLink(content, child, showWikiBookIcon, linkStyles)
         }
     }
     val annotator = markdownAnnotator(annotate = annotate)
@@ -440,6 +448,7 @@ private val FORMULA_LINK = Regex("""!\[math]\((herald-math:[di]:[A-Za-z0-9_-]*)\
 
 private const val INLINE_ICON_CHAT = "mb-inline-icon:chat"
 private const val INLINE_ICON_DOC = "mb-inline-icon:doc"
+private const val INLINE_ICON_KNOWLEDGE = "mb-inline-icon:knowledge"
 private const val INLINE_DOT_RUNNING = "mb-inline-dot:running"
 private const val INLINE_DOT_NEEDS_INPUT = "mb-inline-dot:needs_input"
 private const val INLINE_DOT_DONE = "mb-inline-dot:done"
@@ -479,6 +488,24 @@ private fun AnnotatedString.Builder.appendInlineActionLink(
     return true
 }
 
+private fun AnnotatedString.Builder.appendWikiNoteLink(
+    content: String,
+    child: ASTNode,
+    showBookIcon: Boolean,
+    linkStyles: TextLinkStyles,
+): Boolean {
+    if (!showBookIcon || child.type != MarkdownElementTypes.INLINE_LINK) return false
+    val dest = child.linkDestination(content) ?: return false
+    if (WikiLinks.slug(dest) == null) return false
+    val label = child.linkLabel(content)?.takeIf { it.isNotBlank() } ?: return false
+    withLink(LinkAnnotation.Url(dest, styles = linkStyles)) {
+        appendInlineContent(INLINE_ICON_KNOWLEDGE, "\u200B")
+        append(' ')
+        append(label)
+    }
+    return true
+}
+
 private fun inlineActionTokens(
     iconColor: Color,
     runningColor: Color,
@@ -501,6 +528,7 @@ private fun inlineActionTokens(
     return mapOf(
         INLINE_ICON_CHAT to iconEntry(Lucide.MessageCircle),
         INLINE_ICON_DOC to iconEntry(Lucide.FileText),
+        INLINE_ICON_KNOWLEDGE to iconEntry(Lucide.BookOpen),
         INLINE_DOT_RUNNING to dotEntry(runningColor),
         INLINE_DOT_NEEDS_INPUT to dotEntry(warningColor),
         INLINE_DOT_DONE to dotEntry(successColor),
@@ -575,6 +603,13 @@ data class CodeArtifact(val language: String, val content: String)
 
 /** Opens a [CodeArtifact] in the app's preview panel; null shows code blocks with Copy only. */
 val LocalCodePreview = staticCompositionLocalOf<((CodeArtifact) -> Unit)?> { null }
+
+/**
+ * Optional inline renderer for previewable fenced blocks (such as `mermaid` in Knowledge notes).
+ * Receives the [CodeArtifact] and a [rawCodeBlock] fallback composable that draws the standard code block.
+ */
+val LocalInlineCodeBlockRenderer =
+    staticCompositionLocalOf<(@Composable (artifact: CodeArtifact, rawCodeBlock: @Composable () -> Unit) -> Unit)?> { null }
 
 /** Canonical preview language (`html`, `svg`, `mermaid`) for a fenced block's info string, or null. */
 internal fun previewableArtifactLanguage(language: String?): String? = when (language?.trim()?.lowercase()) {
@@ -725,60 +760,69 @@ fun highlightColor(): Color = Theme[colors][accent].copy(alpha = 0.24f)
 
 @Composable
 private fun CodeBlock(code: String, language: String?, style: TextStyle) {
-    val highlights = LocalTextHighlights.current
-    val color = highlightColor()
-    val wrap = LocalCodeWrap.current
     val shown = code.trimEnd('\n')
-    val syntax = rememberSyntaxSpans(shown, language)
-    val palette = if (Theme[colors][background].luminance() < 0.5f) SyntaxColors.Dark else SyntaxColors.Light
-    val text = remember(shown, syntax, palette, highlights, color) {
-        highlightedCode(shown, syntax, palette).withHighlights(highlights, color)
-    }
-    val shape = RoundedCornerShape(Theme[radii][radiusMedium])
-    // Code is laid out left to right even in an Arabic reply: the label and Copy keep their sides, and a long
-    // line scrolls from the left.
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .clip(shape)
-            .background(Theme[colors][well])
-            .border(1.dp, Theme[colors][stroke], shape),
-    ) {
-        // A header strip: what the code is, and a Copy pill. Out of a selection, so copying a reply across the
-        // block takes its code without "kotlin" and "Copy".
-        DisableSelection { Row(
-            Modifier.fillMaxWidth().background(Theme[colors][surface2]).padding(start = 12.dp, end = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            UnstyledIcon(Lucide.SquareTerminal, contentDescription = null, tint = Theme[colors][textTertiary], modifier = Modifier.size(13.dp))
-            Text(
-                language?.takeIf { it.isNotBlank() } ?: "code",
-                style = Theme[typography][caption],
-                color = Theme[colors][textTertiary],
-                modifier = Modifier.weight(1f),
-            )
-            val previewLang = remember(language) { previewableArtifactLanguage(language) }
-            val onPreview = LocalCodePreview.current
-            if (previewLang != null && onPreview != null && shown.isNotBlank()) {
-                HeaderPill(Lucide.Eye, LocalDesignWords.current.preview) {
-                    onPreview(CodeArtifact(previewLang, shown))
-                }
-            }
-            CopyPill(code)
-        } }
-        val scroll = rememberScrollState()
-        Box {
-            val sideways = if (wrap) Modifier else Modifier.horizontalScroll(scroll)
-            Box(Modifier.fillMaxWidth().then(sideways).padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp)) {
-                // Code is always laid out left to right, even under an Arabic paragraph around it.
-                BasicText(text, style = style.copy(textDirection = TextDirection.Ltr), softWrap = wrap)
-            }
-            // In the bottom padding, so a line running past the edge shows it does, to a mouse too.
-            if (!wrap) HorizontalScrollbar(scroll, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp))
+    val previewLang = remember(language) { previewableArtifactLanguage(language) }
+    val rawBlock: @Composable () -> Unit = {
+        val highlights = LocalTextHighlights.current
+        val color = highlightColor()
+        val wrap = LocalCodeWrap.current
+        val syntax = rememberSyntaxSpans(shown, language)
+        val palette = if (Theme[colors][background].luminance() < 0.5f) SyntaxColors.Dark else SyntaxColors.Light
+        val text = remember(shown, syntax, palette, highlights, color) {
+            highlightedCode(shown, syntax, palette).withHighlights(highlights, color)
         }
-    } }
+        val shape = RoundedCornerShape(Theme[radii][radiusMedium])
+        // Code is laid out left to right even in an Arabic reply: the label and Copy keep their sides, and a long
+        // line scrolls from the left.
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clip(shape)
+                .background(Theme[colors][well])
+                .border(1.dp, Theme[colors][stroke], shape),
+        ) {
+            // A header strip: what the code is, and a Copy pill. Out of a selection, so copying a reply across the
+            // block takes its code without "kotlin" and "Copy".
+            DisableSelection { Row(
+                Modifier.fillMaxWidth().background(Theme[colors][surface2]).padding(start = 12.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                UnstyledIcon(Lucide.SquareTerminal, contentDescription = null, tint = Theme[colors][textTertiary], modifier = Modifier.size(13.dp))
+                Text(
+                    language?.takeIf { it.isNotBlank() } ?: "code",
+                    style = Theme[typography][caption],
+                    color = Theme[colors][textTertiary],
+                    modifier = Modifier.weight(1f),
+                )
+                val onPreview = LocalCodePreview.current
+                if (previewLang != null && onPreview != null && shown.isNotBlank()) {
+                    HeaderPill(Lucide.Eye, LocalDesignWords.current.preview) {
+                        onPreview(CodeArtifact(previewLang, shown))
+                    }
+                }
+                CopyPill(code)
+            } }
+            val scroll = rememberScrollState()
+            Box {
+                val sideways = if (wrap) Modifier else Modifier.horizontalScroll(scroll)
+                Box(Modifier.fillMaxWidth().then(sideways).padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp)) {
+                    // Code is always laid out left to right, even under an Arabic paragraph around it.
+                    BasicText(text, style = style.copy(textDirection = TextDirection.Ltr), softWrap = wrap)
+                }
+                // In the bottom padding, so a line running past the edge shows it does, to a mouse too.
+                if (!wrap) HorizontalScrollbar(scroll, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp))
+            }
+        } }
+    }
+    val inlineRenderer = LocalInlineCodeBlockRenderer.current
+    val streaming = LocalStreaming.current
+    if (!streaming && previewLang != null && inlineRenderer != null && shown.isNotBlank()) {
+        inlineRenderer(CodeArtifact(previewLang, shown), rawBlock)
+        return
+    }
+    rawBlock()
 }
 
 /** Highlighted code, shared by every block on screen and kept as long as it's among the recent ones. */

@@ -88,12 +88,15 @@ import androidx.compose.runtime.Stable
 import dev.hermeskotlin.core.chat.linkFileUris
 import dev.hermeskotlin.core.media.GatewayFile
 import dev.hermeskotlin.core.media.LinkPreview
+import dev.hermeskotlin.core.network.ApiResult
 import dev.hermeskotlin.designsystem.components.CodeArtifact
 import dev.hermeskotlin.designsystem.components.InlineLinkMeta
 import dev.hermeskotlin.designsystem.components.LocalActionLinks
 import dev.hermeskotlin.designsystem.components.LocalCodePreview
 import dev.hermeskotlin.designsystem.components.LocalFileLinks
 import dev.hermeskotlin.designsystem.components.LocalInlineLinkMeta
+import dev.hermeskotlin.designsystem.components.LocalWikiLinks
+import dev.hermeskotlin.designsystem.components.WikiLinkHandler
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -232,7 +235,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.ArrowDown
 import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.BookOpenCheck
-import com.composables.icons.lucide.BookOpenText
 import dev.hermeskotlin.core.knowledge.CitedNote
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.ArrowUp
@@ -509,10 +511,56 @@ fun ChatScreen(
     var taskRailOpen by remember(target) { mutableStateOf(false) }
     var inspectedProposalId by remember(target) { mutableStateOf<String?>(null) }
     var inspectedProposalLoading by remember(target) { mutableStateOf(false) }
+    var inspectedNoteSlug by remember(target) { mutableStateOf<String?>(null) }
     var mobileReviewProposalId by remember(target) { mutableStateOf<String?>(null) }
     var mobileReviewLoading by remember(target) { mutableStateOf(false) }
     var railExpanded by remember(target) { mutableStateOf(false) }
     var nextArtifactId by remember { mutableLongStateOf(0L) }
+    val citations by viewModel.citations.collectAsStateWithLifecycle()
+    val grounding by viewModel.grounding.collectAsStateWithLifecycle()
+    val knownTitles = remember(state.messages, citations) { knownKnowledgeTitles(state.messages, citations) }
+    var resolvedTitles by remember(target.gateway.gatewayUrl) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val attemptedTitleSlugs = remember(target.gateway.gatewayUrl) { mutableSetOf<String>() }
+    val mergedTitles = remember(knownTitles, resolvedTitles) { knownTitles + resolvedTitles }
+    val knowledgeApi = viewModel.knowledgeApi
+    val streamingLast = (state.messages.lastOrNull() as? ChatMessage.Assistant)?.streaming
+    val settledTailKey = state.messages.lastOrNull { it is ChatMessage.Assistant && !it.streaming }?.key
+    val unresolvedTitleSlugs = remember(state.messages.size, settledTailKey, streamingLast, citations, knownTitles, resolvedTitles) {
+        val seen = LinkedHashSet<String>()
+        for (c in citations) {
+            for (n in c.notes) {
+                val slug = n.slug.trim()
+                if (slug.isNotEmpty() && slug !in knownTitles && slug !in resolvedTitles) seen += slug
+            }
+        }
+        for (m in state.messages) {
+            if (m !is ChatMessage.Assistant || m.streaming) continue
+            for (note in replyKnowledgeNotes(m, emptyList())) {
+                if (note.slug !in knownTitles && note.slug !in resolvedTitles) {
+                    seen += note.slug
+                }
+            }
+        }
+        seen.toList()
+    }
+    LaunchedEffect(knowledgeApi, target.gateway.gatewayUrl, connected, grounding.available, unresolvedTitleSlugs) {
+        if (knowledgeApi == null || !connected || !grounding.available) return@LaunchedEffect
+        val toFetch = unresolvedTitleSlugs
+            .filter { it !in attemptedTitleSlugs }
+            .take(MAX_LAZY_KNOWLEDGE_TITLE_FETCHES)
+        if (toFetch.isEmpty()) return@LaunchedEffect
+        for (slug in toFetch) {
+            if (attemptedTitleSlugs.size >= MAX_CACHED_KNOWLEDGE_TITLES) break
+            val result = knowledgeApi.getNote(target.gateway.gatewayUrl, slug)
+            attemptedTitleSlugs += slug
+            if (result is ApiResult.Success) {
+                val noteTitle = result.value.note.title.trim()
+                if (noteTitle.isNotEmpty()) {
+                    resolvedTitles = resolvedTitles + (slug to noteTitle)
+                }
+            }
+        }
+    }
     val inlineProposalApi = koinInject<InlineProposalApi>()
     val inboxLinks = koinInject<InboxLinks>()
     var inlineProposalStatuses by remember(target.gateway.gatewayUrl) { mutableStateOf<Map<String, InlineProposal>>(emptyMap()) }
@@ -550,8 +598,9 @@ fun ChatScreen(
             screenInRail = true
             taskRailOpen = false
             inspectedProposalId = null
+            inspectedNoteSlug = null
             if (rightRail.docked) railScope.launch { rightRail.open() }
-        } else if (screenInRail && previewing == null && !taskRailOpen && inspectedProposalId == null && rightRail.docked && rightRail.isOpen) {
+        } else if (screenInRail && previewing == null && !taskRailOpen && inspectedProposalId == null && inspectedNoteSlug == null && rightRail.docked && rightRail.isOpen) {
             screenInRail = false
             rightRail.close()
         }
@@ -560,18 +609,20 @@ fun ChatScreen(
         if (!rightRail.isOpen) {
             taskRailOpen = false
             inspectedProposalId = null
+            inspectedNoteSlug = null
         }
     }
     LaunchedEffect(previewing) {
         if (previewing != null) {
             taskRailOpen = false
             inspectedProposalId = null
+            inspectedNoteSlug = null
         }
     }
     LaunchedEffect(taskPanel == null) {
         if (taskPanel == null && taskRailOpen) {
             taskRailOpen = false
-            if (rightRail.isOpen && previewing == null && inspectedProposalId == null && !(screenInRail && screenOpenForChat)) {
+            if (rightRail.isOpen && previewing == null && inspectedProposalId == null && inspectedNoteSlug == null && !(screenInRail && screenOpenForChat)) {
                 rightRail.close()
             }
         }
@@ -609,6 +660,7 @@ fun ChatScreen(
     LaunchedEffect(target) {
         taskRailOpen = false
         inspectedProposalId = null
+        inspectedNoteSlug = null
         mobileReviewProposalId = null
         mobileReviewLoading = false
         if (!rightRail.docked && rightRail.isOpen) rightRail.close()
@@ -622,7 +674,8 @@ fun ChatScreen(
         mobileReviewProposalId != null ||
         (previewing != null && (!docked || railExpanded)) ||
         (screenOpenForChat && !rightRail.docked) ||
-        (taskRailOpen && !rightRail.docked && rightRail.isOpen)
+        (taskRailOpen && !rightRail.docked && rightRail.isOpen) ||
+        (inspectedNoteSlug != null && !rightRail.docked && rightRail.isOpen)
     ShortcutHandler(enabled = keysEnabled && isDesktop) { shortcut ->
         (shortcut == Shortcut.ToggleRail).also {
             if (it) railScope.launch { rightRail.toggle() }
@@ -747,8 +800,22 @@ fun ChatScreen(
             previewing = PreviewTarget.File(file)
             screenInRail = false
             inspectedProposalId = null
+            inspectedNoteSlug = null
             railExpanded = false
             if (rightRail.docked) railScope.launch { rightRail.open() }
+        }
+    }
+    val openKnowledgeNoteInRail: (String) -> Unit = { slug ->
+        if (knowledgeApi == null) {
+            viewModel.openSource(slug)
+        } else {
+            previewing = null
+            screenInRail = false
+            taskRailOpen = false
+            inspectedProposalId = null
+            railExpanded = false
+            inspectedNoteSlug = slug
+            railScope.launch { rightRail.open() }
         }
     }
     val openArtifactImage: (ViewerImage) -> Unit = { img ->
@@ -770,6 +837,7 @@ fun ChatScreen(
         previewing = null
         screenInRail = false
         taskRailOpen = false
+        inspectedNoteSlug = null
         inspectedProposalId = id
         if (rightRail.docked) railScope.launch { rightRail.open() }
         noticeScope.launch {
@@ -815,6 +883,7 @@ fun ChatScreen(
                         previewing = null
                         screenInRail = false
                         taskRailOpen = false
+                        inspectedNoteSlug = null
                         inspectedProposalId = id
                         railScope.launch { rightRail.open() }
                     }
@@ -983,10 +1052,13 @@ fun ChatScreen(
             previewing = PreviewTarget.Artifact(it, ++nextArtifactId)
             screenInRail = false
             inspectedProposalId = null
+            inspectedNoteSlug = null
             railExpanded = false
             if (rightRail.docked) railScope.launch { rightRail.open() }
         },
         inlineProposals = inlineProposalHost,
+        knowledgeTitles = mergedTitles,
+        onInspectNote = openKnowledgeNoteInRail,
         onNotice = { notice = it },
         wallpaper = rememberChatWallpaper(),
         place = target.gateway.label,
@@ -1016,13 +1088,14 @@ fun ChatScreen(
                     previewing = null
                     screenInRail = false
                     inspectedProposalId = null
+                    inspectedNoteSlug = null
                     if (screenOpenForChat) botScreen.requestClose()
                     taskRailOpen = true
                     railScope.launch { rightRail.open() }
                 }
             }
         },
-        railOpen = rightRail.isOpen && !taskRailOpen && inspectedProposalId == null && !(screenInRail && screenOpenForChat),
+        railOpen = rightRail.isOpen && !taskRailOpen && inspectedProposalId == null && inspectedNoteSlug == null && !(screenInRail && screenOpenForChat),
         onToggleRail = {
             if (rightRail.isOpen && screenInRail && screenOpenForChat) {
                 botScreen.requestClose()
@@ -1030,10 +1103,13 @@ fun ChatScreen(
                 taskRailOpen = false
             } else if (rightRail.isOpen && inspectedProposalId != null) {
                 inspectedProposalId = null
+            } else if (rightRail.isOpen && inspectedNoteSlug != null) {
+                inspectedNoteSlug = null
             } else {
                 screenInRail = false
                 taskRailOpen = false
                 inspectedProposalId = null
+                inspectedNoteSlug = null
                 railScope.launch { rightRail.toggle() }
             }
         },
@@ -1047,6 +1123,7 @@ fun ChatScreen(
                 } else {
                     taskRailOpen = false
                     inspectedProposalId = null
+                    inspectedNoteSlug = null
                     screenInRail = true
                     botScreen.openScreen(target.profile, target.gateway.gatewayUrl)
                     if (rightRail.docked) railScope.launch { rightRail.open() }
@@ -1064,11 +1141,30 @@ fun ChatScreen(
                 )
             }
             val railProposalId = inspectedProposalId
+            val railNoteSlug = inspectedNoteSlug
             if (taskRailOpen && taskPanel != null) {
                 taskPanel {
                     taskRailOpen = false
                     railScope.launch { rightRail.close() }
                 }
+            } else if (railNoteSlug != null && knowledgeApi != null) {
+                ChatKnowledgeNoteRail(
+                    slug = railNoteSlug,
+                    gateway = target.gateway,
+                    api = knowledgeApi,
+                    onOpenInKnowledge = { openSlug ->
+                        inspectedNoteSlug = null
+                        railScope.launch { rightRail.close() }
+                        viewModel.openSource(openSlug)
+                    },
+                    onClose = {
+                        inspectedNoteSlug = null
+                        railScope.launch { rightRail.close() }
+                    },
+                    onTitleResolved = { resolvedSlug, noteTitle ->
+                        resolvedTitles = resolvedTitles + (resolvedSlug to noteTitle)
+                    },
+                )
             } else if (railProposalId != null && rightRail.docked) {
                 InlineProposalQuickRail(
                     proposal = inlineProposalStatuses[railProposalId],
@@ -1309,6 +1405,10 @@ internal fun ChatView(
     onOpenArtifact: (CodeArtifact) -> Unit = {},
     /** Live inline proposal links, thread back-references, and mobile inline resolution state. */
     inlineProposals: InlineProposalHost? = null,
+    /** Known `slug -> title` map for inline `[[slug]]` knowledge links in replies. */
+    knowledgeTitles: Map<String, String> = emptyMap(),
+    /** Opens a Knowledge note [slug] in the quick-read rail (or Knowledge page). */
+    onInspectNote: (String) -> Unit = actions::openSource,
     onNotice: (String) -> Unit,
     /** The chat background from Settings, drawn behind the conversation (and frosted under the composer). */
     wallpaper: ImageBitmap? = null,
@@ -1596,6 +1696,14 @@ internal fun ChatView(
                             val statuses = inlineProposals?.statuses ?: return@remember null
                             { uri: String -> resolveInlineLinkMeta(uri, statuses) }
                         }
+                        val wikiLinks = remember(knowledgeTitles, onInspectNote) {
+                            WikiLinkHandler(
+                                titles = knowledgeTitles,
+                                strictTargets = true,
+                                showBookIcon = true,
+                                onOpen = onInspectNote,
+                            )
+                        }
                         CompositionLocalProvider(
                             LocalMediaLoader provides actions::loadMedia,
                             LocalMediaStreamer provides { source, onProgress, write -> actions.streamMedia(source, onProgress, write) },
@@ -1606,6 +1714,7 @@ internal fun ChatView(
                             LocalInlineProposals provides inlineProposals,
                             LocalActionLinks provides inlineProposals?.let { host -> { uri -> host.onActionLink(null, uri) } },
                             LocalInlineLinkMeta provides inlineLinkMetaResolver,
+                            LocalWikiLinks provides wikiLinks,
                             LocalCodePreview provides onOpenArtifact,
                             LocalNotice provides onNotice,
                             LocalSubagents provides SubagentContext(state.subagents, actions::stopSubagent),
@@ -1642,6 +1751,8 @@ internal fun ChatView(
                                     canReadAloud = hasSpeechPlayback && !voiceOn && !dictation.active,
                                     found = found,
                                     running = state.running,
+                                    knowledgeTitles = knowledgeTitles,
+                                    onInspectNote = onInspectNote,
                                     onInteractionFill = { text ->
                                         actions.fillComposer(text)
                                         runCatching { composerFocus.requestFocus() }
@@ -2552,6 +2663,8 @@ private fun Messages(
     /** The message Find in chat is on, by its key, marked with an outline. */
     found: String? = null,
     running: Boolean = false,
+    knowledgeTitles: Map<String, String> = emptyMap(),
+    onInspectNote: (String) -> Unit = actions::openSource,
     onInteractionFill: ((String) -> Unit)? = null,
 ) {
     var confirm by remember { mutableStateOf<Pair<MessageChange, String>?>(null) }
@@ -2568,7 +2681,10 @@ private fun Messages(
     // Which notes each reply was grounded in. Read again when a turn ends or the citations change, not per streamed word.
     val citations by actions.citations.collectAsStateWithLifecycle()
     val streamingNow = (messages.lastOrNull() as? ChatMessage.Assistant)?.streaming
-    val sources = remember(citations, messages.size, streamingNow) { replySources(messages, citations) }
+    val hookSources = remember(citations, messages.size, streamingNow) { replySources(messages, citations) }
+    val resolvedTitles = remember(messages, citations, knowledgeTitles) {
+        knownKnowledgeTitles(messages, citations) + knowledgeTitles
+    }
     val faces = LocalBotFaces.current
     val partners = remember(messages, faces) { messages.map { exchangePartner(it, faces) } }
     // The rewind rules read only the messages.
@@ -2808,8 +2924,9 @@ private fun Messages(
                                     reading = message.key == reading,
                                     onReadAloud = if (canReadAloud) ({ text -> actions.readAloud(message.key, text) }) else null,
                                     onStopReading = actions::stopReading,
-                                    sources = sources[message.key].orEmpty(),
-                                    onOpenSource = actions::openSource,
+                                    hookSources = hookSources[message.key].orEmpty(),
+                                    resolvedTitles = resolvedTitles,
+                                    onInspectNote = onInspectNote,
                                     showInteraction = message.key == activeInteractionReplyKey,
                                     interactionSendEnabled = connected,
                                     onInteractionSend = actions::sendPrompt,
@@ -3503,9 +3620,11 @@ internal fun AssistantReply(
     /** Reads the reply's text, as shown, aloud; null when it can't be now. */
     onReadAloud: ((String) -> Unit)? = null,
     onStopReading: () -> Unit = {},
-    /** The notes the reply was grounded in ("Based on knowledge"); none shows nothing. */
-    sources: List<CitedNote> = emptyList(),
-    onOpenSource: (String) -> Unit = {},
+    /** Hook citations attributed to this reply ("Based on knowledge"); merged with `knowledge_*` tools and inline `[[slug]]` links. */
+    hookSources: List<CitedNote> = emptyList(),
+    /** Cached `slug -> title` map for resolving human titles of `[[slug]]` links. */
+    resolvedTitles: Map<String, String> = emptyMap(),
+    onInspectNote: (String) -> Unit = {},
     showInteraction: Boolean = false,
     interactionSendEnabled: Boolean = true,
     onInteractionSend: ((String) -> Unit)? = null,
@@ -3560,8 +3679,9 @@ internal fun AssistantReply(
     val branchLabel = stringResource(Res.string.chat_branch_here)
     val stopReadingLabel = stringResource(Res.string.chat_stop_reading)
     val readAloudLabel = stringResource(Res.string.chat_read_aloud)
-    var sourcesOpen by remember(message.key) { mutableStateOf(false) }
-    val sourcesLabel = stringResource(if (sourcesOpen) Res.string.chat_sources_hide else Res.string.chat_sources)
+    val knowledgeNotes = remember(message.tools, message.text, hookSources) {
+        mergeKnowledgeNotes(hookSources, message.tools, message.text)
+    }
     if (canMenu) {
         RowContextMenu(contextMenuOpen, onDismiss = { contextMenuOpen = false }) {
             listOfNotNull(
@@ -3582,6 +3702,14 @@ internal fun AssistantReply(
         ReplyHeader(message.timestamp.takeUnless { message.streaming })
         // What's happening now is said once, above the composer; the reply keeps only what it's made of.
         if (showReasoning) Reasoning(message.reasoning, message.streaming)
+        if (knowledgeNotes.isNotEmpty()) {
+            KnowledgeUsed(
+                notes = knowledgeNotes,
+                resolvedTitles = resolvedTitles,
+                messageKey = message.key,
+                onOpen = onInspectNote,
+            )
+        }
         // While the turn runs its finished steps are listed as they land; once it ends they fold into the pill.
         if (showTools) if (message.streaming) LiveSteps(listedTools, message.key) else Tools(listedTools, message.key)
         if (generated.isNotEmpty()) ReplyMediaList(remember(generated) { generated.map { it.asMedia() } })
@@ -3706,7 +3834,6 @@ internal fun AssistantReply(
                     CopyButton(text, Modifier.size(32.dp))
                     onRegenerate?.let { ReplyAction(Lucide.RefreshCw, regenerateLabel, it, Modifier) }
                     onBranch?.let { ReplyAction(Lucide.GitBranch, branchLabel, it, Modifier) }
-                    if (sources.isNotEmpty()) ReplyAction(Lucide.BookOpenText, sourcesLabel, { sourcesOpen = !sourcesOpen }, Modifier)
                 }
                 usage?.let {
                     val spoken = stringResource(Res.string.chat_reply_tokens_spoken, compactCount(it.input), compactCount(it.output))
@@ -3741,7 +3868,6 @@ internal fun AssistantReply(
                     // On the end, under the thumb of the hand holding the phone; Copy, the one used most, sits last.
                     // Copy's padding trimmed off the end lines its icon up with the reply's edge; all of them lose 4dp on top to sit close under it.
                     val action = Modifier.trimEndTop(end = 0.dp, top = 4.dp)
-                    if (sources.isNotEmpty()) ReplyAction(Lucide.BookOpenText, sourcesLabel, { sourcesOpen = !sourcesOpen }, action)
                     onBranch?.let { ReplyAction(Lucide.GitBranch, branchLabel, it, action) }
                     onRegenerate?.let { ReplyAction(Lucide.RefreshCw, regenerateLabel, it, action) }
                     when {
@@ -3750,34 +3876,6 @@ internal fun AssistantReply(
                     }
                     CopyButton(text, Modifier.trimEndTop(end = 16.dp, top = 4.dp).size(MinTouchTarget))
                 }
-            }
-        }
-        if (sourcesOpen && sources.isNotEmpty() && actionable) ReplySources(sources, onOpenSource)
-    }
-}
-
-/** The notes a reply was grounded in, under it; a tap opens one in the Knowledge page. */
-@Composable
-private fun ReplySources(notes: List<CitedNote>, onOpen: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp)) {
-        Text(
-            stringResource(Res.string.chat_sources_heading),
-            style = Theme[typography][caption],
-            color = Theme[colors][textTertiary],
-            modifier = Modifier.semantics { heading() },
-        )
-        notes.forEach { note ->
-            val title = note.title.ifBlank { note.slug }
-            val open = stringResource(Res.string.chat_sources_open_note, title)
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = MinTouchTarget).handCursor()
-                    .clickable(role = Role.Button, onClick = { onOpen(note.slug) })
-                    .semantics { contentDescription = open },
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                UnstyledIcon(Lucide.BookOpen, contentDescription = null, tint = Theme[colors][accentText], modifier = Modifier.size(16.dp))
-                Text(title, style = Theme[typography][bodySmall], color = Theme[colors][accentText], maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -4277,6 +4375,59 @@ internal fun Reasoning(text: String, streaming: Boolean) {
         }
         // On the desktop it's text to select and copy like the reply's, with the same right-click menu.
         if (isDesktop) PlatformCommentableSelection(onAction = null, content = body) else body()
+    }
+}
+
+/** Knowledge notes used in this reply (hook citations, `knowledge_*` tool calls, and inline `[[slug]]` links). */
+@Composable
+internal fun KnowledgeUsed(
+    notes: List<CitedNote>,
+    resolvedTitles: Map<String, String> = emptyMap(),
+    messageKey: String = "",
+    onOpen: (String) -> Unit,
+) {
+    var expanded by rememberSaveable(messageKey) { mutableStateOf(false) }
+    Disclosure(
+        icon = { UnstyledIcon(Lucide.BookOpen, contentDescription = null, tint = Theme[colors][textTertiary], modifier = Modifier.size(14.dp)) },
+        label = stringResource(Res.string.chat_knowledge_group_count, notes.size),
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            notes.forEach { note ->
+                val displayTitle = note.title.takeIf { it.isNotBlank() && it != note.slug }
+                    ?: resolvedTitles[note.slug]?.takeIf { it.isNotBlank() }
+                    ?: note.slug
+                val openLabel = stringResource(Res.string.chat_sources_open_note, displayTitle)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (isDesktop) 30.dp else 36.dp)
+                        .clip(RoundedCornerShape(Theme[radii][radiusSmall]))
+                        .handCursor()
+                        .clickable(role = Role.Button, onClick = { onOpen(note.slug) })
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .semantics { contentDescription = openLabel },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    UnstyledIcon(
+                        Lucide.BookOpen,
+                        contentDescription = null,
+                        tint = Theme[colors][accentText],
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        displayTitle,
+                        style = Theme[typography][bodySmall],
+                        color = Theme[colors][accentText],
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -5434,3 +5585,6 @@ private fun PreviewTargetViewer(
         )
     }
 }
+
+private const val MAX_LAZY_KNOWLEDGE_TITLE_FETCHES = 24
+private const val MAX_CACHED_KNOWLEDGE_TITLES = 128

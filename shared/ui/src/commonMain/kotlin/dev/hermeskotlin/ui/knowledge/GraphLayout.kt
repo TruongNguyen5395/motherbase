@@ -3,9 +3,13 @@ package dev.hermeskotlin.ui.knowledge
 import dev.hermeskotlin.core.knowledge.GraphEdge
 import dev.hermeskotlin.core.knowledge.GraphNode
 import dev.hermeskotlin.core.knowledge.KnowledgeGraph
+import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sign
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
  * A graph with every node placed: positions are in [-1, 1] on both axes. Built once by [GraphLayout.place] and then
@@ -124,6 +128,13 @@ object GraphLayout {
         val edgeFrom = IntArray(order.size) { from[order[it]] }
         val edgeTo = IntArray(order.size) { to[order[it]] }
 
+        // Edge degree per node inside this placed graph, used to weight hub repulsion and separate orphans.
+        val deg = IntArray(n)
+        for (i in edgeFrom.indices) {
+            deg[edgeFrom[i]]++
+            deg[edgeTo[i]]++
+        }
+
         val x = DoubleArray(n)
         val y = DoubleArray(n)
         for (i in 0 until n) {
@@ -131,17 +142,26 @@ object GraphLayout {
             x[i] = rng.next() * 2 - 1
             y[i] = rng.next() * 2 - 1
         }
-        if (n > 1) simulate(x, y, edgeFrom, edgeTo, iterations)
-        normalize(x, y)
+        if (n > 1) simulate(x, y, edgeFrom, edgeTo, deg, iterations)
+        normalize(x, y, deg)
         return PlacedGraph(nodes, FloatArray(n) { x[it].toFloat() }, FloatArray(n) { y[it].toFloat() }, edgeFrom, edgeTo)
     }
 
-    private fun simulate(x: DoubleArray, y: DoubleArray, from: IntArray, to: IntArray, iterations: Int) {
+    private fun simulate(
+        x: DoubleArray,
+        y: DoubleArray,
+        from: IntArray,
+        to: IntArray,
+        deg: IntArray,
+        iterations: Int,
+    ) {
         val n = x.size
         val side = 2.0
         val k = 0.8 * sqrt(side * side / n)
         val k2 = k * k
-        val gravity = 2.5
+        val gravity = 0.22
+        val targetR = side * 0.78
+        val mass = DoubleArray(n) { i -> 1.0 + 0.45 * ln(1.0 + deg[i].toDouble()) }
         val dx = DoubleArray(n)
         val dy = DoubleArray(n)
         var temperature = side * 0.1
@@ -160,7 +180,7 @@ object GraphLayout {
                         ddy = 1e-3 * ((i * j) % 3 - 1 + 0.5)
                         d2 = ddx * ddx + ddy * ddy
                     }
-                    val f = k2 / d2 // force / distance
+                    val f = (k2 * mass[i] * mass[j]) / d2 // force / distance
                     dx[i] += ddx * f
                     dy[i] += ddy * f
                     dx[j] -= ddx * f
@@ -180,8 +200,15 @@ object GraphLayout {
                 dy[b] += ddy * f
             }
             for (i in 0 until n) {
-                dx[i] -= x[i] * gravity * k
-                dy[i] -= y[i] * gravity * k
+                if (deg[i] > 0) {
+                    dx[i] -= x[i] * gravity * k
+                    dy[i] -= y[i] * gravity * k
+                } else {
+                    val r = sqrt(x[i] * x[i] + y[i] * y[i]).coerceAtLeast(1e-6)
+                    val pull = (targetR - r) * 0.35 * k / r
+                    dx[i] += x[i] * pull
+                    dy[i] += y[i] * pull
+                }
                 val len = sqrt(dx[i] * dx[i] + dy[i] * dy[i])
                 if (len > 1e-12) {
                     val step = min(len, temperature) / len
@@ -193,23 +220,73 @@ object GraphLayout {
         }
     }
 
-    /** Centres the cloud on the origin and scales it, evenly on both axes, to fit [-1, 1]. */
-    private fun normalize(x: DoubleArray, y: DoubleArray) {
+    /**
+     * Centres on the connected core (or all nodes if none are linked) and scales into [-1, 1] using 95th-percentile
+     * soft clamping when outliers exist so extreme components do not crush the main graph.
+     */
+    private fun normalize(x: DoubleArray, y: DoubleArray, deg: IntArray) {
         val n = x.size
         if (n == 0) return
-        var minX = x[0]; var maxX = x[0]; var minY = y[0]; var maxY = y[0]
-        for (i in 1 until n) {
-            minX = min(minX, x[i]); maxX = max(maxX, x[i])
-            minY = min(minY, y[i]); maxY = max(maxY, y[i])
+        if (n == 1) {
+            x[0] = 0.0
+            y[0] = 0.0
+            return
         }
-        val cx = (minX + maxX) / 2
-        val cy = (minY + maxY) / 2
-        val half = max(maxX - minX, maxY - minY) / 2
-        val scale = if (half < 1e-9) 0.0 else 1.0 / half
+        var sumX = 0.0
+        var sumY = 0.0
+        var count = 0
         for (i in 0 until n) {
-            x[i] = ((x[i] - cx) * scale).coerceIn(-1.0, 1.0)
-            y[i] = ((y[i] - cy) * scale).coerceIn(-1.0, 1.0)
+            if (deg[i] > 0) {
+                sumX += x[i]
+                sumY += y[i]
+                count++
+            }
         }
+        if (count == 0) {
+            for (i in 0 until n) {
+                sumX += x[i]
+                sumY += y[i]
+            }
+            count = n
+        }
+        val cx = sumX / count
+        val cy = sumY / count
+        for (i in 0 until n) {
+            x[i] -= cx
+            y[i] -= cy
+        }
+
+        val extents = DoubleArray(n) { i -> max(abs(x[i]), abs(y[i])) }
+        extents.sort()
+        val maxAbs = extents[n - 1]
+        if (maxAbs < 1e-9) {
+            for (i in 0 until n) {
+                x[i] = 0.0
+                y[i] = 0.0
+            }
+            return
+        }
+        val p95 = extents[(n * 0.95).toInt().coerceIn(0, n - 1)]
+        if (p95 < 1e-9 || maxAbs <= p95 * 1.15) {
+            val scale = 1.0 / maxAbs
+            for (i in 0 until n) {
+                x[i] = (x[i] * scale).coerceIn(-1.0, 1.0)
+                y[i] = (y[i] * scale).coerceIn(-1.0, 1.0)
+            }
+        } else {
+            val scale = 0.86 / p95
+            for (i in 0 until n) {
+                x[i] = softClamp(x[i] * scale)
+                y[i] = softClamp(y[i] * scale)
+            }
+        }
+    }
+
+    private fun softClamp(v: Double): Double {
+        val a = abs(v)
+        if (a <= 0.86) return v
+        val clamped = 0.86 + 0.14 * tanh((a - 0.86) / 0.35)
+        return (sign(v) * clamped).coerceIn(-1.0, 1.0)
     }
 
     /** SplitMix64: small, seeded and the same on every platform. */

@@ -2,6 +2,7 @@ package dev.hermeskotlin.ui.chat
 
 import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.ChatSession
+import dev.hermeskotlin.core.chat.ToolActivity
 import dev.hermeskotlin.core.gateway.GatewayUrl
 import dev.hermeskotlin.core.knowledge.Citation
 import dev.hermeskotlin.core.knowledge.CitedNote
@@ -27,6 +28,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.Instant
 
 /**
@@ -238,3 +244,362 @@ private fun isLater(a: String, b: String): Boolean {
 }
 
 private const val PROMPT_KEY_CHARS = 500
+
+private val STRICT_SLUG = Regex("""^[a-z0-9][a-z0-9_-]{1,127}$""")
+private val WIKI_LINK = Regex("""\[\[([^\[\]|\r\n]+?)(?:\|([^\[\]\r\n]*?))?]]""")
+private val JSON_SLUG = Regex(""""slug"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+private val JSON_TITLE = Regex(""""title"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+private const val KNOWLEDGE_TOOL_PREFIX = "knowledge_"
+
+internal fun isValidKnowledgeSlug(slug: String): Boolean =
+    STRICT_SLUG.matches(slug) && !slug.all { it.isDigit() }
+
+/**
+ * Merges all knowledge notes used in a single assistant turn:
+ * 1. Hook citations ([citations])
+ * 2. `knowledge_*` tool activities (`tool.input`, `tool.output`, `tool.summary`)
+ * 3. Valid inline `[[slug]]` / `[[slug|alias]]` wikilinks in [ChatMessage.Assistant.text]
+ *
+ * Deduplicates by `slug` in first-seen order and upgrades titles whenever a richer human title is found.
+ */
+fun replyKnowledgeNotes(reply: ChatMessage.Assistant, citations: List<Citation>): List<CitedNote> =
+    mergeKnowledgeNotes(
+        hookNotes = citations.flatMap { it.notes },
+        tools = reply.tools,
+        text = reply.text,
+    )
+
+/**
+ * Per-reply merged knowledge notes across a conversation, matching hook [citations] to each reply's preceding
+ * prompt via [replySources] and combining them with each reply's `knowledge_*` tools and inline wikilinks.
+ */
+fun replyKnowledgeNotes(messages: List<ChatMessage>, citations: List<Citation>): Map<String, List<CitedNote>> {
+    val hookByReply = replySources(messages, citations)
+    val found = LinkedHashMap<String, List<CitedNote>>()
+    for (m in messages) {
+        if (m !is ChatMessage.Assistant) continue
+        val notes = mergeKnowledgeNotes(
+            hookNotes = hookByReply[m.key].orEmpty(),
+            tools = m.tools,
+            text = m.text,
+        )
+        if (notes.isNotEmpty()) found[m.key] = notes
+    }
+    return found
+}
+
+/**
+ * Collects known `slug -> title` mappings from all [citations] and `knowledge_*` tool calls across [messages]
+ * so inline `[[slug]]` links in chat can display human titles immediately when available.
+ */
+fun knownKnowledgeTitles(messages: List<ChatMessage>, citations: List<Citation>): Map<String, String> {
+    val titles = LinkedHashMap<String, String>()
+    fun record(slug: String, title: String) {
+        val s = slug.trim()
+        val t = title.trim()
+        if (s.isEmpty() || t.isEmpty() || t == s) return
+        if (s !in titles) titles[s] = t
+    }
+    for (citation in citations) {
+        for (note in citation.notes) {
+            record(note.slug, note.title)
+        }
+    }
+    for (message in messages) {
+        if (message !is ChatMessage.Assistant) continue
+        for (tool in message.tools) {
+            if (!tool.name.startsWith(KNOWLEDGE_TOOL_PREFIX)) continue
+            for (note in extractToolKnowledgeNotes(tool)) {
+                record(note.slug, note.title)
+            }
+        }
+    }
+    return titles
+}
+
+internal fun mergeKnowledgeNotes(
+    hookNotes: List<CitedNote>,
+    tools: List<ToolActivity>,
+    text: String,
+): List<CitedNote> {
+    val bySlug = LinkedHashMap<String, CitedNote>()
+    fun add(slug: String, title: String) {
+        val s = slug.trim()
+        if (s.isEmpty()) return
+        val t = title.trim().ifBlank { s }
+        val existing = bySlug[s]
+        if (existing == null) {
+            bySlug[s] = CitedNote(s, t)
+        } else if ((existing.title.isBlank() || existing.title == s) && t != s) {
+            bySlug[s] = CitedNote(s, t)
+        }
+    }
+    for (note in hookNotes) {
+        add(note.slug, note.title)
+    }
+    for (tool in tools) {
+        if (!tool.name.startsWith(KNOWLEDGE_TOOL_PREFIX)) continue
+        for (note in extractToolKnowledgeNotes(tool)) {
+            add(note.slug, note.title)
+        }
+    }
+    for (note in extractInlineWikiLinks(text)) {
+        add(note.slug, note.title)
+    }
+    return bySlug.values.toList()
+}
+
+private fun extractToolKnowledgeNotes(tool: ToolActivity): List<CitedNote> {
+    val out = ArrayList<CitedNote>()
+    tool.input?.let { out += extractJsonSlugTitles(it) }
+    tool.output?.let {
+        out += extractJsonSlugTitles(it)
+        out += extractInlineWikiLinks(it)
+    }
+    tool.summary?.let {
+        out += extractJsonSlugTitles(it)
+        out += extractInlineWikiLinks(it)
+    }
+    return out
+}
+
+private fun extractJsonSlugTitles(raw: String): List<CitedNote> {
+    if ("\"slug\"" !in raw) return emptyList()
+    val trimmed = raw.trim()
+    val parsed = runCatching { Json.parseToJsonElement(trimmed) }.getOrNull()
+    if (parsed != null) {
+        val out = ArrayList<CitedNote>()
+        collectJsonSlugTitles(parsed, out)
+        return out
+    }
+    return extractClippedJsonSlugTitles(trimmed)
+}
+
+private fun collectJsonSlugTitles(element: JsonElement, out: MutableList<CitedNote>) {
+    when (element) {
+        is JsonObject -> {
+            val slug = (element["slug"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            if (slug != null && isValidKnowledgeSlug(slug)) {
+                val title = (element["title"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: slug
+                out += CitedNote(slug, title)
+            }
+            for (value in element.values) {
+                collectJsonSlugTitles(value, out)
+            }
+        }
+        is JsonArray -> {
+            for (item in element) {
+                collectJsonSlugTitles(item, out)
+            }
+        }
+        else -> Unit
+    }
+}
+
+private fun extractClippedJsonSlugTitles(raw: String): List<CitedNote> {
+    val scopes = ArrayList<StringBuilder>()
+    val completed = ArrayList<String>()
+    var inString = false
+    var escaped = false
+    for (c in raw) {
+        if (inString) {
+            scopes.lastOrNull()?.append(c)
+            if (escaped) {
+                escaped = false
+            } else if (c == '\\') {
+                escaped = true
+            } else if (c == '"') {
+                inString = false
+            }
+        } else {
+            when (c) {
+                '"' -> {
+                    inString = true
+                    scopes.lastOrNull()?.append(c)
+                }
+                '{' -> scopes.add(StringBuilder())
+                '}' -> if (scopes.isNotEmpty()) {
+                    completed += scopes.removeAt(scopes.lastIndex).toString()
+                }
+                else -> scopes.lastOrNull()?.append(c)
+            }
+        }
+    }
+    for (open in scopes) {
+        completed += open.toString()
+    }
+    val out = ArrayList<CitedNote>()
+    for (ownFields in completed) {
+        val slugMatch = JSON_SLUG.findAll(ownFields).firstOrNull { m ->
+            m.range.first == 0 || ownFields[m.range.first - 1] != '\\'
+        } ?: continue
+        val slug = unescapeJsonString(slugMatch.groupValues[1]).trim()
+        if (!isValidKnowledgeSlug(slug)) continue
+        val titleMatch = JSON_TITLE.findAll(ownFields).firstOrNull { m ->
+            m.range.first == 0 || ownFields[m.range.first - 1] != '\\'
+        }
+        val title = titleMatch?.let { unescapeJsonString(it.groupValues[1]).trim() }
+            ?.takeIf { it.isNotEmpty() } ?: slug
+        out += CitedNote(slug, title)
+    }
+    return out
+}
+
+private fun unescapeJsonString(value: String): String {
+    if ('\\' !in value) return value
+    val out = StringBuilder(value.length)
+    var i = 0
+    while (i < value.length) {
+        val c = value[i]
+        if (c == '\\' && i + 1 < value.length) {
+            when (val next = value[i + 1]) {
+                '"', '\\', '/' -> out.append(next)
+                'n' -> out.append('\n')
+                'r' -> out.append('\r')
+                't' -> out.append('\t')
+                'u' -> if (i + 5 < value.length) {
+                    val code = value.substring(i + 2, i + 6).toIntOrNull(16)
+                    if (code != null) {
+                        out.append(code.toChar())
+                        i += 6
+                        continue
+                    } else {
+                        out.append(c).append(next)
+                    }
+                } else {
+                    out.append(c).append(next)
+                }
+                else -> out.append(next)
+            }
+            i += 2
+        } else {
+            out.append(c)
+            i++
+        }
+    }
+    return out.toString()
+}
+
+internal fun extractInlineWikiLinks(text: String): List<CitedNote> {
+    if ("[[" !in text) return emptyList()
+    val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+    val mask = protectedCodeMask(normalized)
+    val out = ArrayList<CitedNote>()
+    for (match in WIKI_LINK.findAll(normalized)) {
+        val start = match.range.first
+        if (mask[start] || (start > 0 && normalized[start - 1] == '!')) continue
+        val after = normalized.getOrNull(match.range.last + 1)
+        if (after == '(' || after == ':') continue
+        val rawInner = match.groupValues[1]
+        if (rawInner.firstOrNull()?.isWhitespace() == true) continue
+        if (match.groups[2] == null && rawInner.lastOrNull()?.isWhitespace() == true) continue
+        val slug = rawInner.trim().substringBefore('#').trim()
+        if (!isValidKnowledgeSlug(slug)) continue
+        val alias = match.groupValues[2].trim().takeIf { it.isNotEmpty() }
+        out += CitedNote(slug, alias ?: slug)
+    }
+    return out
+}
+
+/** Masks characters inside fenced code blocks (``` / ~~~), indented code blocks, and inline backtick spans. */
+private fun protectedCodeMask(text: String): BooleanArray {
+    val chars = text.toCharArray()
+    val mask = BooleanArray(chars.size)
+    var lineStart = 0
+    var fenceStart = -1
+    var fenceChar = ' '
+    var fenceRun = 0
+    var previousBlank = true
+    var flatContext = true
+    var inIndentedCode = false
+    while (lineStart < chars.size) {
+        var lineEnd = lineStart
+        while (lineEnd < chars.size && chars[lineEnd] != '\n') lineEnd++
+        val next = if (lineEnd < chars.size) lineEnd + 1 else lineEnd
+        var c = lineStart
+        var indent = 0
+        while (c < lineEnd && (chars[c] == ' ' || chars[c] == '\t')) {
+            indent += if (chars[c] == '\t') 4 - indent % 4 else 1
+            c++
+        }
+        val blank = c == lineEnd
+        if (fenceStart < 0 && !blank && indent >= 4 && (inIndentedCode || (previousBlank && flatContext))) {
+            inIndentedCode = true
+            for (k in lineStart until next) mask[k] = true
+            lineStart = next
+            previousBlank = false
+            continue
+        }
+        if (!blank) inIndentedCode = false
+        val candidate = chars.getOrNull(c)
+        if (candidate == '`' || candidate == '~') {
+            var run = 0
+            while (c + run < lineEnd && chars[c + run] == candidate) run++
+            if (run >= 3) {
+                val bare = (c + run until lineEnd).all { it == ' ' || chars[it] == '\t' }
+                if (fenceStart >= 0 && candidate == fenceChar && run >= fenceRun && bare) {
+                    for (k in fenceStart until next) mask[k] = true
+                    fenceStart = -1
+                } else if (fenceStart < 0) {
+                    fenceStart = lineStart
+                    fenceChar = candidate
+                    fenceRun = run
+                }
+            }
+        }
+        if (!blank && fenceStart < 0) {
+            flatContext = indent == 0 && !CODE_LIST_MARKER.containsMatchIn(text.substring(c, lineEnd))
+        }
+        previousBlank = blank
+        lineStart = next
+    }
+    if (fenceStart >= 0) for (k in fenceStart until chars.size) mask[k] = true
+    var i = 0
+    while (i < chars.size) {
+        if (chars[i] != '`' || mask[i]) {
+            i++
+            continue
+        }
+        val run = backtickRunLength(chars, i)
+        var j = i + run
+        var close = -1
+        while (j < chars.size) {
+            if (chars[j] == '\n' && isBlankLineAt(chars, j + 1)) break
+            if (chars[j] == '`' && !mask[j]) {
+                val other = backtickRunLength(chars, j)
+                if (other == run) {
+                    close = j
+                    break
+                }
+                j += other
+            } else {
+                j++
+            }
+        }
+        if (close >= 0) {
+            for (k in i until close + run) mask[k] = true
+            i = close + run
+        } else {
+            i += run
+        }
+    }
+    return mask
+}
+
+private val CODE_LIST_MARKER = Regex("""^(?:[-*+]|\d{1,9}[.)])(?:\s|$)""")
+
+private fun backtickRunLength(chars: CharArray, index: Int): Int {
+    var n = 0
+    while (index + n < chars.size && chars[index + n] == '`') n++
+    return n
+}
+
+private fun isBlankLineAt(chars: CharArray, index: Int): Boolean {
+    var i = index
+    while (i < chars.size && chars[i] != '\n') {
+        if (!chars[i].isWhitespace()) return false
+        i++
+    }
+    return true
+}

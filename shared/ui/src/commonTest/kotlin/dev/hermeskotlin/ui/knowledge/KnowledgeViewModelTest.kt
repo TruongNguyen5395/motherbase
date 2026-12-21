@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.AfterTest
@@ -60,6 +61,8 @@ class KnowledgeViewModelTest {
             "morning-run" to Triple("Morning run", "experience", listOf("health", "focus")),
             "flow" to Triple("Flow", "concept", emptyList<String>()),
         )
+        val noteSources = mutableMapOf("deep-work" to "src-42", "flow" to "src-42")
+        val customTypes = mutableListOf<Pair<String, String>>()
         val log = mutableListOf<String>()
         val bodies = mutableListOf<String>()
         var pluginInstalled = true
@@ -103,13 +106,44 @@ class KnowledgeViewModelTest {
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.reply(server: Server, req: HttpRequestData, path: String) = when {
         path == "health" -> respond("""{"ok":true}""", HttpStatusCode.OK, json)
         path == "tags" -> respond("""{"tags":[{"name":"focus","count":2},{"name":"health","count":1},{"name":"focus-time","count":0}]}""", HttpStatusCode.OK, json)
+        path == "types" && req.method == HttpMethod.Get -> respond(
+            """{"types":[${server.customTypes.joinToString(",") { """{"key":"${it.first}","label":"${it.second}","built_in":false,"count":0}""" }}]}""",
+            HttpStatusCode.OK, json,
+        )
+        path.startsWith("types/") && req.method == HttpMethod.Put -> {
+            val key = path.removePrefix("types/")
+            val sent = Json.parseToJsonElement(server.bodies.last()).jsonObject
+            val label = sent["label"]?.jsonPrimitive?.content ?: key
+            server.customTypes.removeAll { it.first == key }
+            server.customTypes += key to label
+            respond("""{"type":{"key":"$key","label":"$label","built_in":false,"count":0}}""", HttpStatusCode.OK, json)
+        }
+        path == "assets" && req.method == HttpMethod.Post -> {
+            val filename = req.url.parameters["filename"] ?: "file.bin"
+            respond(
+                """{"asset_id":42,"mime":"image/png","filename":"$filename","size_bytes":4,"is_image":true,"markdown":"![$filename](kn-asset:42)"}""",
+                HttpStatusCode.OK, json,
+            )
+        }
+        path == "enrich" && req.method == HttpMethod.Post -> {
+            val sent = Json.parseToJsonElement(server.bodies.last()).jsonObject
+            val synthesize = sent["synthesize"]?.jsonPrimitive?.booleanOrNull == true
+            val synthJson = if (synthesize) ""","enrichment_markdown":"## Connections\nSee [[deep-work|Deep work]].","synthesized_by":"test-model"""" else ""
+            respond(
+                """{"suggestions":[{"slug":"deep-work","title":"Deep work","type":"concept","tags":["focus"],"snippet":"Focus deeply","score":0.92},{"slug":"flow","title":"Flow","type":"concept","tags":[],"snippet":"Total absorption","score":0.85},{"slug":"morning-run","title":"Morning run","type":"experience","tags":["health"],"snippet":"Morning clarity","score":0.75},{"slug":"extra","title":"Extra note","type":"note","tags":[],"snippet":"Fourth item","score":0.50}],"suggested_tags":["focus","productivity"]$synthJson}""",
+                HttpStatusCode.OK, json,
+            )
+        }
         path == "notes" && req.method == HttpMethod.Get -> {
             val q = req.url.parameters["q"]
             val tag = req.url.parameters["tag"]
             val type = req.url.parameters["type"]
+            val sourceId = req.url.parameters["source_id"]
             val shown = server.notes.filter { (slug, n) ->
                 (q == null || n.first.contains(q, ignoreCase = true)) &&
-                    (tag == null || tag in n.third) && (type == null || type == n.second)
+                    (tag == null || tag in n.third) &&
+                    (type == null || type == n.second) &&
+                    (sourceId == null || server.noteSources[slug] == sourceId)
             }.keys
             respond("""{"notes":[${shown.joinToString(",") { server.summary(it) }}],"total":${shown.size}}""", HttpStatusCode.OK, json)
         }
@@ -642,5 +676,119 @@ class KnowledgeViewModelTest {
         h.server.fail = false
         h.vm.reload()
         assertNotNull(h.until { it.graph.placed != null }.graph.placed)
+    }
+
+    @Test
+    fun filterBySourcePassesSourceIdToListNotesAndMarksFiltered() = runTest {
+        val h = harness()
+        h.ready()
+        h.server.log.clear()
+        h.vm.filterBySource("src-42", "Cal Newport Podcast")
+        val s = h.until { !it.loading && it.sourceId == "src-42" }
+        assertTrue(s.filtered)
+        assertEquals("Cal Newport Podcast", s.sourceTitle)
+        assertEquals(listOf("deep-work", "flow"), s.notes.map { it.slug })
+        assertTrue(h.server.log.any { "notes?" in it && "source_id=src-42" in it }, h.server.log.toString())
+
+        h.vm.clearSourceFilter()
+        val cleared = h.until { !it.loading && it.sourceId == null }
+        assertFalse(cleared.filtered)
+        assertNull(cleared.sourceTitle)
+        assertEquals(3, cleared.notes.size)
+    }
+
+    @Test
+    fun createTypeNormalizesKeyCallsPutTypeAndUpdatesStateAndDraft() = runTest {
+        assertEquals("case-study", normalizeTypeKey("  Case Study! "))
+        assertEquals("phan-tich", normalizeTypeKey("Phân Tích"))
+        assertEquals("custom-type", normalizeTypeKey("---"))
+
+        val h = harness()
+        h.ready()
+        h.vm.startCreate(title = "My Note")
+        var createdKey: String? = null
+        h.vm.createType("Decision Log") { createdKey = it }
+        val s = h.until { it.types.any { t -> t.key == "decision-log" } }
+        assertEquals("decision-log", createdKey)
+        assertEquals("Decision Log", s.types.first { it.key == "decision-log" }.label)
+        assertEquals("decision-log", s.draft?.type)
+        assertTrue(h.server.log.any { it.startsWith("PUT a/types/decision-log") }, h.server.log.toString())
+    }
+
+    @Test
+    fun noteInitialLetterFoldsVietnameseDiacriticsAndNonLetters() {
+        assertEquals('D', noteInitialLetter("Định vị"))
+        assertEquals('O', noteInitialLetter("Ổ Nướng"))
+        assertEquals('A', noteInitialLetter("Ăn sáng"))
+        assertEquals('E', noteInitialLetter("Êm đềm"))
+        assertEquals('U', noteInitialLetter("Ước mơ"))
+        assertEquals('Y', noteInitialLetter("Ý tưởng"))
+        assertEquals('#', noteInitialLetter("123"))
+        assertEquals('#', noteInitialLetter("   "))
+        assertEquals("dinh vi", foldForAlphaSort("Định vị"))
+    }
+
+    @Test
+    fun titleSortRequestsFullAzPageLimit() = runTest {
+        val h = harness()
+        h.ready()
+        h.server.log.clear()
+        h.vm.setSort(NoteSort.Title)
+        h.until { !it.loading && it.sort == NoteSort.Title }
+        assertTrue(h.server.log.any { "notes?" in it && "sort=title" in it && "limit=500" in it }, h.server.log.toString())
+    }
+
+    @Test
+    fun enrichSuggestionsAndSynthesisAppendNonDestructively() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate(title = "Working draft")
+        val initialBody = "Original paragraph kept intact."
+        h.vm.setDraftBody(initialBody)
+        h.vm.addDraftTag("focus")
+
+        // Tier 1: fast retrieval suggestions
+        h.vm.requestEnrich(synthesize = false)
+        val tier1 = h.until { !it.enrich.loading && it.enrich.result != null }
+        assertTrue(tier1.enrich.open)
+        assertEquals(4, tier1.enrich.result!!.suggestions.size)
+        // Top 3 pre-selected
+        assertEquals(setOf("deep-work", "flow", "morning-run"), tier1.enrich.selectedSlugs)
+        assertEquals(setOf("focus", "productivity"), tier1.enrich.selectedTags)
+
+        val linksBlock = h.vm.appendEnrichLinks("Related ideas & connections")
+        assertNotNull(linksBlock)
+        val afterLinks = h.vm.state.value
+        assertFalse(afterLinks.enrich.open)
+        assertTrue(afterLinks.draft!!.body.startsWith(initialBody), afterLinks.draft!!.body)
+        assertTrue("[[deep-work|Deep work]]" in afterLinks.draft!!.body)
+        assertTrue("[[flow|Flow]]" in afterLinks.draft!!.body)
+        assertTrue("[[morning-run|Morning run]]" in afterLinks.draft!!.body)
+        assertFalse("[[extra|Extra note]]" in afterLinks.draft!!.body)
+        assertEquals(listOf("focus", "productivity"), afterLinks.draft!!.tags)
+
+        // Tier 2: AI synthesis
+        val bodyBeforeTier2 = afterLinks.draft!!.body
+        h.vm.requestEnrich(synthesize = true)
+        val tier2 = h.until { !it.enrich.synthesizing && it.enrich.result?.enrichmentMarkdown != null }
+        assertEquals("## Connections\nSee [[deep-work|Deep work]].", tier2.enrich.result!!.enrichmentMarkdown)
+
+        val synthBlock = h.vm.appendEnrichSynthesis()
+        assertNotNull(synthBlock)
+        val afterSynth = h.vm.state.value
+        assertFalse(afterSynth.enrich.open)
+        assertTrue(afterSynth.draft!!.body.startsWith(bodyBeforeTier2), afterSynth.draft!!.body)
+        assertTrue(afterSynth.draft!!.body.contains("## Connections\nSee [[deep-work|Deep work]]."))
+    }
+
+    @Test
+    fun uploadAssetTracksStateAndReturnsMarkdown() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate(title = "With image")
+        var markdown = ""
+        h.vm.uploadAsset(byteArrayOf(1, 2, 3, 4), "image/png", "diagram.png") { markdown = it.markdown }
+        h.until { !it.uploadingAsset && markdown.isNotEmpty() }
+        assertEquals("![diagram.png](kn-asset:42)", markdown)
     }
 }

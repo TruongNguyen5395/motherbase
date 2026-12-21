@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -53,6 +55,7 @@ import androidx.compose.ui.unit.min
 import androidx.compose.ui.zIndex
 import com.composeunstyled.theme.Theme
 import dev.hermeskotlin.designsystem.colors
+import dev.hermeskotlin.designsystem.components.LocalSidebarState
 import dev.hermeskotlin.designsystem.components.ResizeHorizontalPointer
 import dev.hermeskotlin.designsystem.sidebar as sidebarColor
 import dev.hermeskotlin.designsystem.stroke
@@ -142,6 +145,24 @@ internal fun RightRailLayout(
         val maxRail = maxOf(MIN_RAIL_WIDTH, maxWidth - MIN_CHAT_BESIDE_RAIL)
         val width = if (docked) (dragged ?: railWidth).coerceIn(MIN_RAIL_WIDTH, maxRail) else min(maxWidth * 0.86f, 360.dp)
         val p = state.fraction
+        val leftSidebar = LocalSidebarState.current
+        SideEffect { leftSidebar?.oppositeOpenFraction = if (docked) 0f else p }
+        DisposableEffect(leftSidebar) {
+            onDispose { leftSidebar?.oppositeOpenFraction = 0f }
+        }
+        val swipeBlocked = remember(leftSidebar, state) {
+            { downX: Float, paneWidthPx: Float ->
+                val left = leftSidebar
+                when {
+                    left == null || left.fraction <= 0f -> false
+                    !left.docked -> true
+                    // Docked split view (unfolded foldable / tablet): swiping leftward from the right half of the
+                    // chat pane opens the right drawer, while swiping leftward on the left half collapses the left rail.
+                    state.fraction <= 0f -> downX < paneWidthPx * 0.5f
+                    else -> false
+                }
+            }
+        }
         val widthPx = with(density) { width.toPx().coerceAtLeast(1f) }
         val scope = rememberCoroutineScope()
         val latestOnRailWidthChange by rememberUpdatedState(onRailWidthChange)
@@ -165,6 +186,7 @@ internal fun RightRailLayout(
             Modifier.rightDrawerSwipe(
                 state = state,
                 drawerWidthPx = widthPx,
+                blocked = swipeBlocked,
                 onFling = { open ->
                     if (!open) onDismiss?.invoke()
                     scope.launch { state.settle(open) }
@@ -280,9 +302,10 @@ internal fun RightRailLayout(
 private fun Modifier.rightDrawerSwipe(
     state: RightRailState,
     drawerWidthPx: Float,
+    blocked: (downX: Float, paneWidthPx: Float) -> Boolean,
     onFling: (Boolean) -> Unit,
     onDragStart: () -> Unit,
-): Modifier = pointerInput(drawerWidthPx) {
+): Modifier = pointerInput(state, drawerWidthPx, blocked) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val slop = viewConfiguration.touchSlop
@@ -305,6 +328,7 @@ private fun Modifier.rightDrawerSwipe(
                 }
                 break
             }
+            if (!dragging && blocked(down.position.x, size.width.toFloat())) break
             if (change.isConsumed) {
                 if (dragging) onFling(state.fraction > 0.5f)
                 break
@@ -314,7 +338,12 @@ private fun Modifier.rightDrawerSwipe(
                 val netDx = change.position.x - down.position.x
                 val netDy = change.position.y - down.position.y
                 if (abs(netDy) > slop && abs(netDy) > abs(netDx)) break
-                val wantsDrag = abs(netDx) > slop && abs(netDx) > abs(netDy) && (state.fraction > 0f || netDx < -slop)
+                val wantsDirection = when {
+                    state.fraction <= 0f -> netDx < -slop
+                    state.fraction >= 1f -> netDx > slop
+                    else -> true
+                }
+                val wantsDrag = abs(netDx) > slop && abs(netDx) > abs(netDy) && wantsDirection
                 if (wantsDrag) {
                     dragging = true
                     onDragStart()

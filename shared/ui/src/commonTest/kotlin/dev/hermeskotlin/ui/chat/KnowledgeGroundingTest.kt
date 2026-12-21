@@ -4,6 +4,7 @@ import dev.hermeskotlin.core.auth.AuthApi
 import dev.hermeskotlin.core.auth.PersistentCookiesStorage
 import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.ChatSession
+import dev.hermeskotlin.core.chat.ToolActivity
 import dev.hermeskotlin.core.connection.ConnectionState
 import dev.hermeskotlin.core.connection.GatewayConnection
 import dev.hermeskotlin.core.gateway.GatewayUrl
@@ -355,5 +356,218 @@ class KnowledgeGroundingTest {
         assertTrue(replySources(listOf(ask("u1", "hi"), reply("a1")), listOf(Citation("2026-11-02T09:00:00Z", "hi", emptyList()))).isEmpty())
         // A reply with no prompt before it has nothing to match.
         assertTrue(replySources(listOf(reply("a1")), listOf(cited("2026-11-02T09:00:00Z", "hi", "a"))).isEmpty())
+    }
+
+    // --- unified knowledge extraction (citations + knowledge_* tools + inline wikilinks) ---
+
+    @Test
+    fun replyKnowledgeNotesMergesCitationsToolsAndInlineWikilinks() {
+        val msg = ChatMessage.Assistant(
+            key = "a1",
+            text = "See [[spaced-repetition]] and [[dual-coding|Dual Coding Theory]] for details.",
+            tools = listOf(
+                ToolActivity(
+                    id = "t1",
+                    name = "knowledge_read",
+                    input = """{"slug":"spaced-repetition"}""",
+                    output = """{"note":{"slug":"spaced-repetition","title":"Spaced Repetition"}}""",
+                ),
+                ToolActivity(
+                    id = "t2",
+                    name = "knowledge_search",
+                    output = """{"results":[{"slug":"active-recall","title":"Active Recall"}]}""",
+                ),
+                ToolActivity(
+                    id = "t3",
+                    name = "knowledge_upsert_note",
+                    input = """{"slug":"study-plan","title":"Study Plan"}""",
+                    output = """Updated [[study-plan|Study Plan]] and linked [[feynman-technique]].""",
+                ),
+                ToolActivity(
+                    id = "t4",
+                    name = "read_file",
+                    input = """{"slug":"ignored-non-knowledge"}""",
+                    output = """{"slug":"also-ignored","title":"Nope"}""",
+                ),
+            ),
+        )
+        val citations = listOf(
+            Citation(
+                at = "2026-11-02T09:00:00Z",
+                prompt = "How should I study?",
+                notes = listOf(CitedNote("hook-note", "Hook Grounded Note")),
+            ),
+        )
+
+        val notes = replyKnowledgeNotes(msg, citations)
+        assertEquals(
+            listOf(
+                CitedNote("hook-note", "Hook Grounded Note"),
+                CitedNote("spaced-repetition", "Spaced Repetition"),
+                CitedNote("active-recall", "Active Recall"),
+                CitedNote("study-plan", "Study Plan"),
+                CitedNote("feynman-technique", "feynman-technique"),
+                CitedNote("dual-coding", "Dual Coding Theory"),
+            ),
+            notes,
+        )
+    }
+
+    @Test
+    fun replyKnowledgeNotesDeduplicatesAndPrefersHumanTitleOverRawSlug() {
+        val msg = ChatMessage.Assistant(
+            key = "a1",
+            text = "First [[memory-palace]] then [[memory-palace|Memory Palace]] and [[chunking|Chunking]] and [[chunking]].",
+            tools = listOf(
+                ToolActivity(
+                    id = "t1",
+                    name = "knowledge_list",
+                    output = """{"notes":[{"slug":"retrieval-practice"},{"slug":"retrieval-practice","title":"Retrieval Practice"}]}""",
+                ),
+            ),
+        )
+        val citations = listOf(
+            Citation(
+                at = "2026-11-02T09:00:00Z",
+                prompt = "p",
+                notes = listOf(CitedNote("memory-palace", "memory-palace")),
+            ),
+        )
+
+        val notes = replyKnowledgeNotes(msg, citations)
+        assertEquals(
+            listOf(
+                CitedNote("memory-palace", "Memory Palace"),
+                CitedNote("retrieval-practice", "Retrieval Practice"),
+                CitedNote("chunking", "Chunking"),
+            ),
+            notes,
+        )
+    }
+
+    @Test
+    fun replyKnowledgeNotesIgnoresCodeFencesInlineCodeBashAndBracketedLinks() {
+        val msg = ChatMessage.Assistant(
+            key = "a1",
+            text = buildString {
+                appendLine("Check `[[inline-code-note]]` and [[1]](https://example.com) and [[valid-note]].")
+                appendLine("Bash: [[ -f foo ]] and [[-f foo]] and [[a == b]] and [[12]] and ![[pic.png]].")
+                appendLine("```bash")
+                appendLine("if [[ -n \"\$x\" ]]; then echo [[fenced-note]]; fi")
+                appendLine("```")
+                appendLine("Also [[UpperCase]] and [[a]] and [[bad slug]] should be ignored, while [[good_slug-2#sec|Good 2]] works.")
+            },
+        )
+
+        val notes = replyKnowledgeNotes(msg, emptyList())
+        assertEquals(
+            listOf(
+                CitedNote("valid-note", "valid-note"),
+                CitedNote("good_slug-2", "Good 2"),
+            ),
+            notes,
+        )
+    }
+
+    @Test
+    fun replyKnowledgeNotesHandlesClippedJsonAndNestedSourceTitle() {
+        val msg = ChatMessage.Assistant(
+            key = "a1",
+            text = "Done.",
+            tools = listOf(
+                ToolActivity(
+                    id = "t1",
+                    name = "knowledge_read",
+                    output = """{"note":{"slug":"deep-work","source":{"title":"Blog Post"},"title":"Deep Work","body":"long truncated text""",
+                ),
+                ToolActivity(
+                    id = "t2",
+                    name = "knowledge_search",
+                    output = """{"results":[{"slug":"first-hit","title":"First Hit"},{"slug":"second-hit","title":"Second Hit","snippet":"cut""",
+                ),
+            ),
+        )
+
+        val notes = replyKnowledgeNotes(msg, emptyList())
+        assertEquals(
+            listOf(
+                CitedNote("deep-work", "Deep Work"),
+                CitedNote("first-hit", "First Hit"),
+                CitedNote("second-hit", "Second Hit"),
+            ),
+            notes,
+        )
+    }
+
+    @Test
+    fun conversationReplyKnowledgeNotesAttributesHookCitationsPerTurn() {
+        val messages = listOf(
+            ask("u1", "First prompt"),
+            ChatMessage.Assistant("a1", text = "Using [[inline-one]]."),
+            ask("u2", "Second prompt"),
+            ChatMessage.Assistant("a2", text = "Using [[inline-two]]."),
+        )
+        val citations = listOf(
+            Citation("2026-11-02T09:00:00Z", "First prompt", listOf(CitedNote("cited-one", "Cited One"))),
+        )
+
+        val perReply = replyKnowledgeNotes(messages, citations)
+        assertEquals(
+            listOf(CitedNote("cited-one", "Cited One"), CitedNote("inline-one", "inline-one")),
+            perReply["a1"],
+        )
+        assertEquals(
+            listOf(CitedNote("inline-two", "inline-two")),
+            perReply["a2"],
+        )
+    }
+
+    @Test
+    fun knownKnowledgeTitlesAggregatesAcrossMessagesAndCitations() {
+        val messages = listOf(
+            ask("u1", "First"),
+            ChatMessage.Assistant(
+                key = "a1",
+                text = "See [[alpha]] and [[beta]].",
+                tools = listOf(
+                    ToolActivity(
+                        id = "t1",
+                        name = "knowledge_read",
+                        output = """{"note":{"slug":"beta","title":"Beta Note"}}""",
+                    ),
+                ),
+            ),
+            ask("u2", "Second"),
+            ChatMessage.Assistant(
+                key = "a2",
+                text = "Also [[gamma]].",
+                tools = listOf(
+                    ToolActivity(
+                        id = "t2",
+                        name = "knowledge_search",
+                        output = """{"results":[{"slug":"gamma","title":"Gamma Guide"},{"slug":"raw-only"}]}""",
+                    ),
+                    ToolActivity(
+                        id = "t3",
+                        name = "terminal",
+                        output = """{"slug":"delta","title":"Should Ignore"}""",
+                    ),
+                ),
+            ),
+        )
+        val citations = listOf(
+            Citation("2026-11-02T09:00:00Z", "First", listOf(CitedNote("alpha", "Alpha Note"))),
+            Citation("2026-11-02T09:05:00Z", "Second", listOf(CitedNote("untitl", "untitl"))),
+        )
+
+        val titles = knownKnowledgeTitles(messages, citations)
+        assertEquals(
+            mapOf(
+                "alpha" to "Alpha Note",
+                "beta" to "Beta Note",
+                "gamma" to "Gamma Guide",
+            ),
+            titles,
+        )
     }
 }

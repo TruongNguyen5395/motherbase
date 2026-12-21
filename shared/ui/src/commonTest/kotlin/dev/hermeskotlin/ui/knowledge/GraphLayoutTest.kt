@@ -3,6 +3,9 @@ package dev.hermeskotlin.ui.knowledge
 import dev.hermeskotlin.core.knowledge.GraphEdge
 import dev.hermeskotlin.core.knowledge.GraphNode
 import dev.hermeskotlin.core.knowledge.KnowledgeGraph
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -135,5 +138,101 @@ class GraphLayoutTest {
     fun hueRotationKeepsAColourVisible() {
         val c = rotateHue(androidx.compose.ui.graphics.Color(0xFF808080), 140f)
         assertTrue(c.red != c.green || c.green != c.blue, "a grey stays a grey")
+    }
+
+    @Test
+    fun hubDegreeWeightGivesHubsCleanNeighborClearance() {
+        val nodes = buildList {
+            add(node("hub"))
+            for (i in 0 until 16) add(node("leaf-$i"))
+            for (i in 0 until 4) add(node("clique-$i"))
+            for (i in 0 until 36) add(node("web-$i"))
+        }
+        val edges = buildList {
+            for (i in 0 until 16) add(GraphEdge("hub", "leaf-$i"))
+            for (i in 0 until 4) {
+                for (j in i + 1 until 4) add(GraphEdge("clique-$i", "clique-$j"))
+            }
+            for (i in 0 until 36) {
+                add(GraphEdge("web-$i", "web-${(i + 1) % 36}"))
+                if (i % 3 == 0) add(GraphEdge("web-$i", "web-${(i + 7) % 36}"))
+            }
+            add(GraphEdge("hub", "web-0"))
+            add(GraphEdge("clique-0", "web-18"))
+        }
+        val placed = GraphLayout.place(KnowledgeGraph(nodes, edges))
+        placed.assertSane()
+
+        val hubIdx = placed.indexOf("hub")
+        val hubAvgDist = (0 until 16).map { i ->
+            val li = placed.indexOf("leaf-$i")
+            val dx = placed.xs[hubIdx] - placed.xs[li]
+            val dy = placed.ys[hubIdx] - placed.ys[li]
+            sqrt(dx * dx + dy * dy)
+        }.average()
+
+        var cliqueSum = 0.0
+        var cliqueCount = 0
+        for (i in 0 until 4) {
+            for (j in i + 1 until 4) {
+                val a = placed.indexOf("clique-$i")
+                val b = placed.indexOf("clique-$j")
+                val dx = placed.xs[a] - placed.xs[b]
+                val dy = placed.ys[a] - placed.ys[b]
+                cliqueSum += sqrt((dx * dx + dy * dy).toDouble())
+                cliqueCount++
+            }
+        }
+        val cliqueAvgDist = cliqueSum / cliqueCount
+
+        assertTrue(hubAvgDist > 0.15, "hub leaves should have clean spacing, got $hubAvgDist")
+        assertTrue(hubAvgDist > cliqueAvgDist, "hub neighbor clearance ($hubAvgDist) should exceed dense clique edge length ($cliqueAvgDist)")
+    }
+
+    @Test
+    fun orphansFormOuterPeripheryWithoutCrushingConnectedCore() {
+        val nodes = (0 until 24).map { node("core-$it") } + (0 until 24).map { node("orphan-$it") }
+        val edges = buildList {
+            for (i in 0 until 24) {
+                add(GraphEdge("core-$i", "core-${(i + 1) % 24}"))
+                add(GraphEdge("core-$i", "core-${(i + 4) % 24}"))
+            }
+        }
+        val placed = GraphLayout.place(KnowledgeGraph(nodes, edges))
+        placed.assertSane()
+
+        val avgCoreR = (0 until 24).map { i ->
+            val idx = placed.indexOf("core-$i")
+            sqrt((placed.xs[idx] * placed.xs[idx] + placed.ys[idx] * placed.ys[idx]).toDouble())
+        }.average()
+        val avgOrphanR = (0 until 24).map { i ->
+            val idx = placed.indexOf("orphan-$i")
+            sqrt((placed.xs[idx] * placed.xs[idx] + placed.ys[idx] * placed.ys[idx]).toDouble())
+        }.average()
+
+        assertTrue(avgCoreR > 0.15, "connected core should stay spread out, got $avgCoreR")
+        assertTrue(avgOrphanR > avgCoreR, "orphans ($avgOrphanR) should sit outside connected core ($avgCoreR)")
+    }
+
+    @Test
+    fun outlierResistantNormalizationPreventsSquashingMainCluster() {
+        val nodes = (0 until 50).map { node("core-$it") } + listOf(node("out-a"), node("out-b"))
+        val edges = buildList {
+            for (i in 0 until 50) {
+                add(GraphEdge("core-$i", "core-${(i + 1) % 50}"))
+                add(GraphEdge("core-$i", "core-${(i + 3) % 50}"))
+                add(GraphEdge("core-$i", "core-${(i + 7) % 50}"))
+            }
+            add(GraphEdge("out-a", "out-b"))
+        }
+        val placed = GraphLayout.place(KnowledgeGraph(nodes, edges))
+        placed.assertSane()
+
+        val coreExtents = (0 until 50).map { i ->
+            val idx = placed.indexOf("core-$i")
+            max(abs(placed.xs[idx]), abs(placed.ys[idx]))
+        }.sorted()
+
+        assertTrue(coreExtents[45] >= 0.50f, "90th-percentile core extent should not be crushed by outliers, got ${coreExtents[45]}")
     }
 }

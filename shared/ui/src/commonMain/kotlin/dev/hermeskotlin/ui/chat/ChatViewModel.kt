@@ -234,7 +234,7 @@ class ChatViewModel(
     nextPromptApi: NextPromptApi? = null,
     private val tasksApi: TasksApi? = null,
     calendarApi: CalendarApi? = null,
-    knowledgeApi: KnowledgeApi? = null,
+    internal val knowledgeApi: KnowledgeApi? = null,
     private val knowledgeStore: KnowledgeStore? = null,
 ) : ViewModel(), ChatActions {
 

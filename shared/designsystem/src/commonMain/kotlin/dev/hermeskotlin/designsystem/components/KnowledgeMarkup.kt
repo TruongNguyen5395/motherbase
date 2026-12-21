@@ -12,8 +12,15 @@ import androidx.compose.runtime.staticCompositionLocalOf
 @Immutable
 class WikiLinkHandler(
     val titles: Map<String, String> = emptyMap(),
+    val strictTargets: Boolean = false,
+    val showBookIcon: Boolean = false,
     val onOpen: (slug: String) -> Unit,
-)
+) {
+    constructor(
+        titles: Map<String, String>,
+        onOpen: (slug: String) -> Unit,
+    ) : this(titles = titles, strictTargets = false, showBookIcon = false, onOpen = onOpen)
+}
 
 /** The handler for `[[wikilinks]]` in the Markdown under it; null (the default) leaves `[[...]]` as written. */
 val LocalWikiLinks = staticCompositionLocalOf<WikiLinkHandler?> { null }
@@ -29,7 +36,12 @@ object WikiLinks {
     private val WIKI = Regex("""\[\[([^\[\]|\r\n]+?)(?:\|([^\[\]\r\n]*?))?]]""")
 
     /** [markdown] with its wikilinks turned into links ([titles] and [linked]) or plain text. */
-    fun prepare(markdown: String, linked: Boolean, titles: Map<String, String> = emptyMap()): String {
+    fun prepare(
+        markdown: String,
+        linked: Boolean,
+        titles: Map<String, String> = emptyMap(),
+        strictTargets: Boolean = false,
+    ): String {
         if ("[[" !in markdown) return markdown
         val mask = MathMarkup.protectedMask(markdown.toCharArray())
         val out = StringBuilder(markdown.length)
@@ -40,8 +52,14 @@ object WikiLinks {
             // `[[1]](url)` and `[[1]]: url` are a bracketed link or reference, not a wikilink.
             val after = markdown.getOrNull(match.range.last + 1)
             if (after == '(' || after == ':') continue
-            val slug = match.groupValues[1].trim().substringBefore('#').trim()
+            val rawInner = match.groupValues[1]
+            if (strictTargets) {
+                if (rawInner.firstOrNull()?.isWhitespace() == true) continue
+                if (match.groups[2] == null && rawInner.lastOrNull()?.isWhitespace() == true) continue
+            }
+            val slug = rawInner.trim().substringBefore('#').trim()
             if (slug.isEmpty()) continue
+            if (strictTargets && !isStrictWikiSlug(slug)) continue
             val alias = match.groupValues[2].trim().takeIf { it.isNotEmpty() }
             val shown = alias ?: titles[slug] ?: slug
             out.append(markdown, last, start)
@@ -52,6 +70,14 @@ object WikiLinks {
         out.append(markdown, last, markdown.length)
         return out.toString()
     }
+
+    private fun isStrictWikiSlug(slug: String): Boolean {
+        if (slug.all { it.isDigit() }) return false
+        if (slug.startsWith('-') || slug.startsWith('$')) return false
+        return SHELL_OPERATORS.none { it in slug }
+    }
+
+    private val SHELL_OPERATORS = listOf("==", "!=", "&&", "||", "=~")
 
     /** The slug a link made by [prepare] carries, or null for any other link. */
     fun slug(link: String): String? =

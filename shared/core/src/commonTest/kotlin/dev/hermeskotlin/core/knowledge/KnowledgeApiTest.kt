@@ -9,6 +9,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -276,6 +277,197 @@ class KnowledgeApiTest {
     fun anExpiredSignInIsReportedAsSuch() = runTest {
         val api = api { respond("{}", HttpStatusCode.Unauthorized, json) }
         assertEquals(ApiResult.SessionExpired, api.listNotes(gateway))
+    }
+
+    @Test
+    fun listNotesAndSearchForwardSourceIdFilter() = runTest {
+        val seen = mutableListOf<HttpRequestData>()
+        val api = api { req ->
+            seen += req
+            when (req.url.encodedPath) {
+                "$base/notes" -> respond("""{"notes":[],"total":0}""", HttpStatusCode.OK, json)
+                else -> respond("""{"results":[]}""", HttpStatusCode.OK, json)
+            }
+        }
+        api.listNotes(gateway, sourceId = "42").ok<NotesPage>()
+        api.search(gateway, query = "focus", sourceId = "42").ok<List<SearchHit>>()
+        api.search(gateway, query = "focus", sourceId = "  ").ok<List<SearchHit>>()
+        assertEquals("42", seen[0].url.parameters["source_id"])
+        assertEquals("42", seen[1].url.parameters["source_id"])
+        assertNull(seen[2].url.parameters["source_id"])
+    }
+
+    @Test
+    fun noteTypeHelpersAndMultiSourceNoteDecodeCleanly() = runTest {
+        assertEquals(NoteType.Concept, NoteType.builtInOrNull("concept"))
+        assertNull(NoteType.builtInOrNull("playbook"))
+        assertNull(NoteType.builtInOrNull(null))
+        assertEquals("Reading log", NoteType.formatCustomLabel(" reading-log "))
+        assertEquals("Field notes", NoteType.formatCustomLabel("field_notes"))
+
+        val api = api {
+            respond(
+                """{"note":{"slug":"multi","title":"Multi","sources":[{"id":"s1","title":"One","source_type":"article"},{"id":"s2","title":"Two","source_type":"video"}]}}""",
+                HttpStatusCode.OK,
+                json,
+            )
+        }
+        val detail = api.getNote(gateway, "multi").ok<NoteDetail>()
+        assertEquals(listOf("s1", "s2"), detail.note.sources.map { it.id })
+    }
+
+    @Test
+    fun typesListAndPut() = runTest {
+        var putBody: String? = null
+        val api = api { req ->
+            when (req.method) {
+                HttpMethod.Get -> {
+                    assertEquals("$base/types", req.url.encodedPath)
+                    respond(
+                        """{"types":[{"key":"concept","label":"Concept","description":"Core ideas","built_in":true,"count":5},{"key":"playbook","label":"Playbook","description":"Runbooks","built_in":false,"count":2}]}""",
+                        HttpStatusCode.OK,
+                        json,
+                    )
+                }
+                else -> {
+                    putBody = req.body.toByteArray().decodeToString()
+                    assertEquals("$base/types/reading%20log", req.url.encodedPath)
+                    respond(
+                        """{"type":{"key":"reading-log","label":"Reading log","description":"Books and essays","built_in":false,"count":0}}""",
+                        HttpStatusCode.OK,
+                        json,
+                    )
+                }
+            }
+        }
+        val types = api.listTypes(gateway).ok<List<KnowledgeTypeInfo>>()
+        assertEquals(listOf("concept", "playbook"), types.map { it.key })
+        assertTrue(types[0].builtIn)
+        assertFalse(types[1].builtIn)
+        assertEquals(5, types[0].count)
+
+        val created = api.putType(gateway, "reading log", "Reading log", "Books and essays").ok<KnowledgeTypeInfo>()
+        assertEquals("reading-log", created.key)
+        assertEquals("Reading log", created.label)
+        assertFalse(created.builtIn)
+        val sent = Json.parseToJsonElement(putBody!!).jsonObject
+        assertEquals("Reading log", sent["label"]!!.jsonPrimitive.content)
+        assertEquals("Books and essays", sent["description"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun uploadAssetAndAssetMeta() = runTest {
+        val requests = mutableListOf<HttpRequestData>()
+        val bodies = mutableListOf<ByteArray>()
+        val api = api { req ->
+            requests += req
+            bodies += req.body.toByteArray()
+            when {
+                req.url.encodedPath == "$base/assets" && req.method == HttpMethod.Post -> respond(
+                    """{"asset_id":7,"mime":"image/png","filename":"diagram.png","size_bytes":4,"is_image":true,"markdown":"![Architecture diagram](kn-asset:7)"}""",
+                    HttpStatusCode.Created,
+                    json,
+                )
+                else -> respond(
+                    """{"asset_id":7,"mime":"image/png","filename":"diagram.png","size_bytes":4,"is_image":true}""",
+                    HttpStatusCode.OK,
+                    json,
+                )
+            }
+        }
+
+        val payload = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        val uploaded = api.uploadAsset(
+            gateway,
+            bytes = payload,
+            filename = "diagram.png",
+            mimeType = "image/png",
+            alt = "Architecture diagram",
+        ).ok<UploadedKnowledgeAsset>()
+
+        val uploadReq = requests[0]
+        assertEquals(HttpMethod.Post, uploadReq.method)
+        assertEquals("$base/assets", uploadReq.url.encodedPath)
+        assertEquals("diagram.png", uploadReq.url.parameters["filename"])
+        assertEquals("Architecture diagram", uploadReq.url.parameters["alt"])
+        assertEquals("diagram.png", uploadReq.headers["X-Asset-Filename"])
+        assertEquals(ContentType.Image.PNG, uploadReq.body.contentType)
+        assertEquals(payload.toList(), bodies[0].toList())
+        assertEquals(7, uploaded.assetId)
+        assertEquals("image/png", uploaded.mime)
+        assertEquals(4L, uploaded.sizeBytes)
+        assertTrue(uploaded.isImage)
+        assertEquals("![Architecture diagram](kn-asset:7)", uploaded.markdown)
+
+        // Default mime fallback + non-ASCII filename URL-encoded safely in header + blank alt omitted
+        api.uploadAsset(gateway, bytes = byteArrayOf(1, 2), filename = "ảnh sơ đồ.png", mimeType = null, alt = "  ")
+            .ok<UploadedKnowledgeAsset>()
+        val fallbackReq = requests[1]
+        assertEquals("ảnh sơ đồ.png", fallbackReq.url.parameters["filename"])
+        assertNull(fallbackReq.url.parameters["alt"])
+        assertEquals("%E1%BA%A3nh%20s%C6%A1%20%C4%91%E1%BB%93.png", fallbackReq.headers["X-Asset-Filename"])
+        assertEquals(ContentType.Application.OctetStream, fallbackReq.body.contentType)
+
+        val meta = api.assetMeta(gateway, "7").ok<KnowledgeAssetMeta>()
+        val metaReq = requests[2]
+        assertEquals(HttpMethod.Get, metaReq.method)
+        assertEquals("$base/assets/7/meta", metaReq.url.encodedPath)
+        assertEquals(7, meta.assetId)
+        assertEquals("diagram.png", meta.filename)
+        assertEquals(4L, meta.sizeBytes)
+        assertTrue(meta.isImage)
+    }
+
+    @Test
+    fun enrichSupportsFastRetrievalAndOptionalSynthesis() = runTest {
+        val bodies = mutableListOf<String>()
+        val api = api { req ->
+            assertEquals(HttpMethod.Post, req.method)
+            assertEquals("$base/enrich", req.url.encodedPath)
+            val raw = req.body.toByteArray().decodeToString()
+            bodies += raw
+            val parsed = Json.parseToJsonElement(raw).jsonObject
+            if (parsed["synthesize"]!!.jsonPrimitive.content.toBoolean()) {
+                respond(
+                    """{"suggestions":[{"slug":"flow","title":"Flow","type":"concept","tags":["focus"],"snippet":"Deep focus","score":0.88}],"suggested_tags":["focus"],"enrichment_markdown":"## Related\n- [[flow]]","synthesized_by":"hermes-synth"}""",
+                    HttpStatusCode.OK,
+                    json,
+                )
+            } else {
+                respond(
+                    """{"suggestions":[{"slug":"flow","title":"Flow","type":"concept","tags":["focus"],"snippet":"Deep focus","score":0.88}],"suggested_tags":["focus","habits"]}""",
+                    HttpStatusCode.OK,
+                    json,
+                )
+            }
+        }
+
+        val fast = api.enrich(gateway, title = "Deep work", body = "Working in long blocks", synthesize = false).ok<KnowledgeEnrichResult>()
+        val fastSent = Json.parseToJsonElement(bodies[0]).jsonObject
+        assertEquals("Deep work", fastSent["title"]!!.jsonPrimitive.content)
+        assertEquals("Working in long blocks", fastSent["body"]!!.jsonPrimitive.content)
+        assertFalse(fastSent["synthesize"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(6, fastSent["limit"]!!.jsonPrimitive.content.toInt())
+        assertFalse("slug" in fastSent)
+        assertEquals(listOf("flow"), fast.suggestions.map { it.slug })
+        assertEquals(listOf("focus", "habits"), fast.suggestedTags)
+        assertNull(fast.enrichmentMarkdown)
+        assertNull(fast.synthesizedBy)
+
+        val full = api.enrich(
+            gateway,
+            title = "Deep work",
+            body = "Working in long blocks",
+            slug = "deep-work",
+            synthesize = true,
+            limit = 4,
+        ).ok<KnowledgeEnrichResult>()
+        val fullSent = Json.parseToJsonElement(bodies[1]).jsonObject
+        assertEquals("deep-work", fullSent["slug"]!!.jsonPrimitive.content)
+        assertTrue(fullSent["synthesize"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(4, fullSent["limit"]!!.jsonPrimitive.content.toInt())
+        assertEquals("## Related\n- [[flow]]", full.enrichmentMarkdown)
+        assertEquals("hermes-synth", full.synthesizedBy)
     }
 }
 

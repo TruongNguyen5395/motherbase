@@ -11,6 +11,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -36,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,7 +63,9 @@ import dev.hermeskotlin.designsystem.LocalDesktopLayout
 import dev.hermeskotlin.designsystem.colors
 import dev.hermeskotlin.designsystem.sidebar as sidebarColor
 import dev.hermeskotlin.designsystem.stroke
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -87,6 +93,9 @@ class SidebarState internal constructor() {
 
     /** How far open it is right now, 0 to 1; follows the finger while dragging. */
     val fraction: Float get() = progress
+
+    /** Fraction [0f..1f] of an opposite-side overlay drawer currently open, used to suppress competing left-sidebar swipes. */
+    var oppositeOpenFraction by mutableFloatStateOf(0f)
 
     suspend fun open() = settle(true)
 
@@ -116,6 +125,9 @@ class SidebarState internal constructor() {
 
 @Composable
 fun rememberSidebarState(): SidebarState = remember { SidebarState() }
+
+/** The [SidebarState] of the enclosing [SidebarLayout], if any, used by nested panels to coordinate swipe gestures. */
+val LocalSidebarState = staticCompositionLocalOf<SidebarState?> { null }
 
 /**
  * A left sidebar next to the main [content]. Where there is room it is docked beside the content and collapses to
@@ -166,29 +178,20 @@ fun SidebarLayout(
         val outer = if (docked) width + startInset else width
         val widthPx = with(density) { width.toPx() }
         val scope = rememberCoroutineScope()
-        val dragState = rememberDraggableState { delta -> state.dragBy(delta / widthPx) }
+        val swipeModifier = if (!LocalDesktopLayout.current) {
+            // A touch swipe on phones and foldables/tablets; a mouse drag over the chat selects text instead.
+            Modifier.leftSidebarSwipe(
+                state = state,
+                drawerWidthPx = widthPx.coerceAtLeast(1f),
+                scope = scope,
+            )
+        } else {
+            Modifier
+        }
         // One layout for both, the sidebar and the content each in one place in it: crossing the docking point
         // (unfolding, a window resized) then keeps both where they were, and with them all they remember, as a tool
         // group the reader opened or the list's scroll. The sidebar comes first, so the keyboard reaches it first.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .draggable(
-                    state = dragState,
-                    orientation = Orientation.Horizontal,
-                    // A phone's swipe; a mouse drag over the chat selects text instead of sliding the list in.
-                    enabled = !docked && !LocalDesktopLayout.current,
-                    onDragStarted = { state.stopAnimation() },
-                    onDragStopped = { velocity ->
-                        val open = when {
-                            velocity > FLING_VELOCITY -> true
-                            velocity < -FLING_VELOCITY -> false
-                            else -> state.fraction > 0.5f
-                        }
-                        state.settle(open)
-                    },
-                ),
-        ) {
+        Box(Modifier.fillMaxSize().then(swipeModifier)) {
             val edge = Theme[colors][stroke]
             val (frame, inner) = if (docked) {
                 // Revealed from its end as it slides open, at its full width throughout.
@@ -242,7 +245,11 @@ fun SidebarLayout(
                 // Under the drawer, the content slides along with it, like a push.
                 Modifier.offset { IntOffset((widthPx * p).roundToInt(), 0) }
             }
-            Box(Modifier.fillMaxSize().then(place)) { content() }
+            Box(Modifier.fillMaxSize().then(place)) {
+                CompositionLocalProvider(LocalSidebarState provides state) {
+                    content()
+                }
+            }
 
             if (docked) {
                 if (p > 0f) {
@@ -282,6 +289,72 @@ fun SidebarLayout(
                         .background(Color.Black.copy(alpha = 0.4f * p))
                         .pointerInput(Unit) { detectTapGestures { scope.launch { state.close() } } },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Directional horizontal swipe for [SidebarLayout] on touch screens (both drawer and docked Android layouts).
+ * Yields to inner horizontal scrollables/drawers that consume the pointer event or when an opposite-side
+ * drawer is open.
+ */
+private fun Modifier.leftSidebarSwipe(
+    state: SidebarState,
+    drawerWidthPx: Float,
+    scope: CoroutineScope,
+): Modifier = pointerInput(state, drawerWidthPx) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val slop = viewConfiguration.touchSlop
+        var dragging = false
+        var velocityPxPerSec = 0f
+        var lastMoveMs = down.uptimeMillis
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+            if (!change.pressed) {
+                if (dragging) {
+                    val stale = change.uptimeMillis - lastMoveMs > 100L
+                    val vx = if (stale) 0f else velocityPxPerSec
+                    val open = when {
+                        vx > FLING_VELOCITY -> true
+                        vx < -FLING_VELOCITY -> false
+                        else -> state.fraction > 0.5f
+                    }
+                    scope.launch { state.settle(open) }
+                }
+                break
+            }
+            if (!dragging && state.oppositeOpenFraction > 0f) break
+            if (change.isConsumed) {
+                if (dragging) scope.launch { state.settle(state.fraction > 0.5f) }
+                break
+            }
+            val dx = change.position.x - change.previousPosition.x
+            if (!dragging) {
+                val netDx = change.position.x - down.position.x
+                val netDy = change.position.y - down.position.y
+                if (abs(netDy) > slop && abs(netDy) > abs(netDx)) break
+                val wantsDirection = when {
+                    state.fraction <= 0f -> netDx > slop
+                    state.fraction >= 1f -> netDx < -slop
+                    else -> true
+                }
+                val wantsDrag = abs(netDx) > slop && abs(netDx) > abs(netDy) && wantsDirection
+                if (wantsDrag) {
+                    dragging = true
+                    scope.launch { state.stopAnimation() }
+                    state.dragBy(netDx / drawerWidthPx)
+                    change.consume()
+                    lastMoveMs = change.uptimeMillis
+                }
+            } else if (dx != 0f) {
+                val dtMs = (change.uptimeMillis - lastMoveMs).coerceAtLeast(1L)
+                velocityPxPerSec = (dx / dtMs) * 1000f
+                lastMoveMs = change.uptimeMillis
+                state.dragBy(dx / drawerWidthPx)
+                change.consume()
             }
         }
     }

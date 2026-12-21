@@ -15,8 +15,26 @@ enum class NoteType(val key: String) {
 
     companion object {
         fun of(key: String?): NoteType = entries.firstOrNull { it.key == key } ?: Note
+
+        fun builtInOrNull(key: String?): NoteType? = entries.firstOrNull { it.key == key }
+
+        fun formatCustomLabel(key: String): String = key
+            .trim()
+            .replace('-', ' ')
+            .replace('_', ' ')
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
 }
+
+/** A note type registered on the gateway (built-in or custom). */
+@Serializable
+data class KnowledgeTypeInfo(
+    val key: String = "",
+    val label: String = "",
+    val description: String = "",
+    @SerialName("built_in") val builtIn: Boolean = false,
+    val count: Int = 0,
+)
 
 /** One note in a list: everything but its body. */
 @Serializable
@@ -66,6 +84,7 @@ data class Note(
     val body: String = "",
     val source: NoteSource? = null,
     val links: List<NoteLink> = emptyList(),
+    val sources: List<NoteSource> = emptyList(),
 ) {
     val noteType: NoteType get() = NoteType.of(type)
 
@@ -168,4 +187,34 @@ data class NoteEdit(
     val type: String? = null,
     val tags: List<String>? = null,
     val status: String? = null,
+)
+
+/** Result of uploading a binary asset to the Knowledge store (`POST /assets`). */
+@Serializable
+data class UploadedKnowledgeAsset(
+    @SerialName("asset_id") val assetId: Int = 0,
+    val mime: String = "",
+    val filename: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    @SerialName("is_image") val isImage: Boolean = true,
+    val markdown: String = "",
+)
+
+/** Metadata for a stored Knowledge asset (`GET /assets/{id}/meta`). */
+@Serializable
+data class KnowledgeAssetMeta(
+    @SerialName("asset_id") val assetId: Int = 0,
+    val mime: String = "",
+    val filename: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    @SerialName("is_image") val isImage: Boolean = true,
+)
+
+/** Two-tier enrichment response (`POST /enrich`): fast retrieval suggestions plus optional LLM synthesis. */
+@Serializable
+data class KnowledgeEnrichResult(
+    val suggestions: List<SearchHit> = emptyList(),
+    @SerialName("suggested_tags") val suggestedTags: List<String> = emptyList(),
+    @SerialName("enrichment_markdown") val enrichmentMarkdown: String? = null,
+    @SerialName("synthesized_by") val synthesizedBy: String? = null,
 )

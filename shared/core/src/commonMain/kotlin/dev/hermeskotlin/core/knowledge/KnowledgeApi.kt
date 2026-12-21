@@ -8,6 +8,7 @@ import dev.hermeskotlin.core.network.map
 import io.ktor.client.HttpClient
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
@@ -45,6 +46,12 @@ private data class TagsEnvelope(val tags: List<Tag> = emptyList())
 private data class TagEnvelope(val tag: Tag = Tag())
 
 @Serializable
+private data class TypesEnvelope(val types: List<KnowledgeTypeInfo> = emptyList())
+
+@Serializable
+private data class TypeEnvelope(val type: KnowledgeTypeInfo = KnowledgeTypeInfo())
+
+@Serializable
 private data class CitationsEnvelope(val citations: List<Citation> = emptyList())
 
 /** A picture a note shows: its bytes and the type the gateway said they have. */
@@ -70,11 +77,13 @@ class KnowledgeApi(private val client: HttpClient) {
         sort: NoteSort = NoteSort.Updated,
         limit: Int = PAGE_SIZE,
         offset: Int = 0,
+        sourceId: String? = null,
     ): ApiResult<NotesPage> = apiCall {
         client.get(url.resolve("api/plugins/$PLUGIN/notes")) {
             query?.takeIf { it.isNotBlank() }?.let { parameter("q", it) }
             tag?.let { parameter("tag", it) }
             type?.let { parameter("type", it) }
+            sourceId?.takeIf { it.isNotBlank() }?.let { parameter("source_id", it) }
             parameter("sort", sort.key)
             parameter("limit", limit)
             parameter("offset", offset)
@@ -135,11 +144,13 @@ class KnowledgeApi(private val client: HttpClient) {
         tag: String? = null,
         type: String? = null,
         limit: Int = 8,
+        sourceId: String? = null,
     ): ApiResult<List<SearchHit>> = apiCall {
         client.get(url.resolve("api/plugins/$PLUGIN/search")) {
             parameter("q", query)
             tag?.let { parameter("tag", it) }
             type?.let { parameter("type", it) }
+            sourceId?.takeIf { it.isNotBlank() }?.let { parameter("source_id", it) }
             parameter("limit", limit)
         }
     }.map { lenientJson.decodeFromString<ResultsEnvelope>(it.bodyAsText()).results }
@@ -154,6 +165,27 @@ class KnowledgeApi(private val client: HttpClient) {
             setBody(buildJsonObject { put("description", description) })
         }
     }.map { lenientJson.decodeFromString<TagEnvelope>(it.bodyAsText()).tag }
+
+    suspend fun listTypes(url: GatewayUrl): ApiResult<List<KnowledgeTypeInfo>> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/types"))
+    }.map { lenientJson.decodeFromString<TypesEnvelope>(it.bodyAsText()).types }
+
+    suspend fun putType(
+        url: GatewayUrl,
+        key: String,
+        label: String,
+        description: String = "",
+    ): ApiResult<KnowledgeTypeInfo> = apiCall {
+        client.put(url.resolve("api/plugins/$PLUGIN/types/${key.encodeURLPathPart()}")) {
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    put("label", label)
+                    put("description", description)
+                },
+            )
+        }
+    }.map { lenientJson.decodeFromString<TypeEnvelope>(it.bodyAsText()).type }
 
     /** The link graph; with [center] and [depth] (1 to 3) only the neighbourhood of one note. */
     suspend fun graph(
@@ -173,6 +205,56 @@ class KnowledgeApi(private val client: HttpClient) {
     suspend fun asset(url: GatewayUrl, assetId: String): ApiResult<KnowledgeAsset> = apiCall {
         client.get(url.resolve("api/plugins/$PLUGIN/assets/${assetId.encodeURLPathPart()}"))
     }.map { KnowledgeAsset(it.bodyAsBytes(), it.contentType()?.toString()) }
+
+    /** Uploads binary bytes to the Knowledge store (`POST /assets`) and returns metadata + Markdown embed snippet. */
+    suspend fun uploadAsset(
+        url: GatewayUrl,
+        bytes: ByteArray,
+        filename: String,
+        mimeType: String? = null,
+        alt: String = "",
+    ): ApiResult<UploadedKnowledgeAsset> = apiCall {
+        client.post(url.resolve("api/plugins/$PLUGIN/assets")) {
+            filename.takeIf { it.isNotBlank() }?.let {
+                parameter("filename", it)
+                header("X-Asset-Filename", it.encodeURLPathPart())
+            }
+            alt.takeIf { it.isNotBlank() }?.let { parameter("alt", it) }
+            val resolvedType = mimeType
+                ?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { ContentType.parse(it) }.getOrNull() }
+                ?: ContentType.Application.OctetStream
+            contentType(resolvedType)
+            setBody(bytes)
+        }
+    }.map { lenientJson.decodeFromString<UploadedKnowledgeAsset>(it.bodyAsText()) }
+
+    suspend fun assetMeta(url: GatewayUrl, assetId: String): ApiResult<KnowledgeAssetMeta> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/assets/${assetId.encodeURLPathPart()}/meta"))
+    }.map { lenientJson.decodeFromString<KnowledgeAssetMeta>(it.bodyAsText()) }
+
+    /** Suggests related notes/tags and optionally synthesizes enrichment Markdown for the draft note. */
+    suspend fun enrich(
+        url: GatewayUrl,
+        title: String,
+        body: String,
+        slug: String? = null,
+        synthesize: Boolean = false,
+        limit: Int = 6,
+    ): ApiResult<KnowledgeEnrichResult> = apiCall {
+        client.post(url.resolve("api/plugins/$PLUGIN/enrich")) {
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    put("title", title)
+                    put("body", body)
+                    put("synthesize", synthesize)
+                    put("limit", limit)
+                    slug?.let { put("slug", it) }
+                },
+            )
+        }
+    }.map { lenientJson.decodeFromString<KnowledgeEnrichResult>(it.bodyAsText()) }
 
     suspend fun getSession(url: GatewayUrl, sessionId: String): ApiResult<SessionGrounding> = apiCall {
         client.get(url.resolve("api/plugins/$PLUGIN/sessions/${sessionId.encodeURLPathPart()}"))
