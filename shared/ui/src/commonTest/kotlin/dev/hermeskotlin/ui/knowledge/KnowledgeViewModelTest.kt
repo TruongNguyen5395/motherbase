@@ -706,9 +706,10 @@ class KnowledgeViewModelTest {
         val h = harness()
         h.ready()
         h.vm.startCreate(title = "My Note")
-        var createdKey: String? = null
-        h.vm.createType("Decision Log") { createdKey = it }
-        val s = h.until { it.types.any { t -> t.key == "decision-log" } && createdKey != null }
+        val created = CompletableDeferred<String>()
+        h.vm.createType("Decision Log") { created.complete(it) }
+        val s = h.until { it.types.any { t -> t.key == "decision-log" } }
+        val createdKey = withContext(Dispatchers.Default) { withTimeout(5_000) { created.await() } }
         assertEquals("decision-log", createdKey)
         assertEquals("Decision Log", s.types.first { it.key == "decision-log" }.label)
         assertEquals("decision-log", s.draft?.type)
@@ -786,9 +787,10 @@ class KnowledgeViewModelTest {
         val h = harness()
         h.ready()
         h.vm.startCreate(title = "With image")
-        var markdown = ""
-        h.vm.uploadAsset(byteArrayOf(1, 2, 3, 4), "image/png", "diagram.png") { markdown = it.markdown }
-        h.until { !it.uploadingAsset && markdown.isNotEmpty() }
+        val uploadedMarkdown = CompletableDeferred<String>()
+        h.vm.uploadAsset(byteArrayOf(1, 2, 3, 4), "image/png", "diagram.png") { uploadedMarkdown.complete(it.markdown) }
+        h.until { !it.uploadingAsset }
+        val markdown = withContext(Dispatchers.Default) { withTimeout(5_000) { uploadedMarkdown.await() } }
         assertEquals("![diagram.png](kn-asset:42)", markdown)
     }
 }
