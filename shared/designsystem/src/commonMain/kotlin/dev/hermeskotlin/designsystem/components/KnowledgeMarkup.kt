@@ -53,14 +53,17 @@ object WikiLinks {
             val after = markdown.getOrNull(match.range.last + 1)
             if (after == '(' || after == ':') continue
             val rawInner = match.groupValues[1]
+            val rawAlias = match.groupValues[2]
             if (strictTargets) {
                 if (rawInner.firstOrNull()?.isWhitespace() == true) continue
                 if (match.groups[2] == null && rawInner.lastOrNull()?.isWhitespace() == true) continue
+                // `[[a || b]]` splits on the first `|` so the alias starts with `|`.
+                if (rawAlias.startsWith('|')) continue
             }
             val slug = rawInner.trim().substringBefore('#').trim()
             if (slug.isEmpty()) continue
             if (strictTargets && !isStrictWikiSlug(slug)) continue
-            val alias = match.groupValues[2].trim().takeIf { it.isNotEmpty() }
+            val alias = rawAlias.trim().takeIf { it.isNotEmpty() }
             val shown = alias ?: titles[slug] ?: slug
             out.append(markdown, last, start)
             out.append(if (linked) "[${escapeText(shown)}]($SCHEME${encode(slug)})" else shown)

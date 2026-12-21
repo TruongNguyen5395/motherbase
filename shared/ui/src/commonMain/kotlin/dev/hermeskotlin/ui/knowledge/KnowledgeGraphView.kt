@@ -145,13 +145,14 @@ internal fun rememberTypeColorResolver(): (String) -> Color {
             NoteType.Note.key to neutral,
         )
         val customCache = HashMap<String, Color>()
-        { rawType ->
+        val resolver: (String) -> Color = { rawType ->
             val key = rawType.ifBlank { NoteType.Note.key }
             builtIn[key] ?: customCache.getOrPut(key) {
                 val degrees = ((key.lowercase().hashCode() and 0x7fffffff) % 11) * 31f + 28f
                 rotateHue(accent, degrees)
             }
         }
+        resolver
     }
 }
 

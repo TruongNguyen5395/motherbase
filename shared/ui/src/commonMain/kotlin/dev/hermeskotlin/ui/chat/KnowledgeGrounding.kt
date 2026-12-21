@@ -492,11 +492,13 @@ internal fun extractInlineWikiLinks(text: String): List<CitedNote> {
         val after = normalized.getOrNull(match.range.last + 1)
         if (after == '(' || after == ':') continue
         val rawInner = match.groupValues[1]
+        val rawAlias = match.groupValues[2]
         if (rawInner.firstOrNull()?.isWhitespace() == true) continue
         if (match.groups[2] == null && rawInner.lastOrNull()?.isWhitespace() == true) continue
+        if (rawAlias.startsWith('|')) continue
         val slug = rawInner.trim().substringBefore('#').trim()
         if (!isValidKnowledgeSlug(slug)) continue
-        val alias = match.groupValues[2].trim().takeIf { it.isNotEmpty() }
+        val alias = rawAlias.trim().takeIf { it.isNotEmpty() }
         out += CitedNote(slug, alias ?: slug)
     }
     return out
@@ -537,7 +539,7 @@ private fun protectedCodeMask(text: String): BooleanArray {
             var run = 0
             while (c + run < lineEnd && chars[c + run] == candidate) run++
             if (run >= 3) {
-                val bare = (c + run until lineEnd).all { it == ' ' || chars[it] == '\t' }
+                val bare = (c + run until lineEnd).all { chars[it] == ' ' || chars[it] == '\t' }
                 if (fenceStart >= 0 && candidate == fenceChar && run >= fenceRun && bare) {
                     for (k in fenceStart until next) mask[k] = true
                     fenceStart = -1
