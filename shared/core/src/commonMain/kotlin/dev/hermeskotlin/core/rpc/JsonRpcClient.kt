@@ -260,6 +260,9 @@ class JsonRpcClient(
             sessionAuthority = (readyPayload["session_authority"] as? JsonPrimitive)?.booleanOrNull == true
             ready.complete(readyPayload)
         }
+        if (sessionAuthority) {
+            authorityRequests.observeEvent(params["session_id"]?.jsonPrimitive?.contentOrNull, params)
+        }
         _events.emit(
             GatewayEvent(
                 type = type,

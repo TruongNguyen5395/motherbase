@@ -2674,7 +2674,9 @@ private fun Messages(
     val updatedScheduleProposals by actions.updatedScheduleProposals.collectAsStateWithLifecycle()
     val deletedScheduleProposalIds by actions.deletedScheduleProposalIds.collectAsStateWithLifecycle()
     val activeInteractionReplyKey = if (!running && editing == null) {
-        messages.lastOrNull { it is ChatMessage.User || it is ChatMessage.Assistant }?.let { (it as? ChatMessage.Assistant)?.key }
+        messages.lastOrNull {
+            it is ChatMessage.Assistant || (it is ChatMessage.User && it.check != SendCheck.NotReceived)
+        }?.let { (it as? ChatMessage.Assistant)?.key }
     } else {
         null
     }

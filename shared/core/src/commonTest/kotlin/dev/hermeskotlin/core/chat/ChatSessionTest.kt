@@ -604,6 +604,147 @@ class ChatSessionTest {
     }
 
     @Test
+    fun authoritySteerCarriesGenerationAndRetriesOnceOnStaleGeneration() = runTest {
+        val ready = """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"""
+        val gw = gateway(backgroundScope, emptyMap(), reconnects = false, ready = ready)
+        var resumes = 0
+        var steers = 0
+        gw.answer = { call ->
+            when (call.method) {
+                "session.resume" -> if (++resumes == 1) {
+                    """{"session_id":"rt1","running":true,"execution_generation":2}"""
+                } else {
+                    """{"session_id":"rt1","running":true,"execution_generation":3}"""
+                }
+                "session.steer" -> if (++steers == 1) {
+                    "error:4009:stale_generation"
+                } else {
+                    """{"status":"queued","text":"use tabs","execution_generation":3}"""
+                }
+                else -> "{}"
+            }
+        }
+        val chat = ChatSession(url, "stored-1", "Greeting", gw.connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "rt1" && it.historyLoaded && it.running }
+
+        assertEquals(SendOutcome.Sent, chat.steer("use tabs"))
+
+        val sentSteers = gw.socket.sent.value.filter { it.isCall("session.steer") }
+        assertEquals(listOf("2", "3"), sentSteers.map { it.param("execution_generation") })
+    }
+
+    @Test
+    fun authoritySteerFallsBackToQueueOnUnsupportedControl() = runTest {
+        val ready = """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"""
+        val (connection, transport) = setup(
+            backgroundScope,
+            mapOf(
+                "session.resume" to """{"session_id":"rt1","running":true,"execution_generation":4}""",
+                "session.steer" to "error:4009:unsupported_control",
+                "prompt.submit" to """{"status":"queued"}""",
+            ),
+            ready = ready,
+        )
+        val chat = ChatSession(url, "stored-1", "Greeting", connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "rt1" && it.historyLoaded && it.running }
+
+        assertEquals(SendOutcome.Sent, chat.steer("use tabs"))
+
+        val submit = transport.sent.value.single { it.isCall("prompt.submit") }
+        assertEquals("use tabs", submit.param("text"))
+        assertEquals("true", submit.param("queued"))
+        val bubble = assertIs<ChatMessage.User>(chat.state.value.messages.last())
+        assertTrue(bubble.queued)
+    }
+
+    @Test
+    fun authorityStopHoldsQueueAndKeepsQueuedBubbles() = runTest {
+        val ready = """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"""
+        val (connection, transport) = setup(
+            backgroundScope,
+            mapOf(
+                "session.resume" to """{"session_id":"rt1","running":true,"execution_generation":7}""",
+                "prompt.submit" to """{"status":"queued"}""",
+                "session.interrupt" to """{"status":"interrupted"}""",
+            ),
+            ready = ready,
+        )
+        val chat = ChatSession(url, "stored-1", "Greeting", connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "rt1" && it.historyLoaded && it.running }
+        assertTrue(chat.send("then the tests", queue = true))
+
+        assertEquals(emptyList(), chat.interrupt())
+
+        val stop = transport.sent.value.single { it.isCall("session.interrupt") }
+        assertEquals("7", stop.param("execution_generation"))
+        assertEquals("true", stop.param("hold_queue"))
+        val queued = assertIs<ChatMessage.User>(chat.state.value.messages.last())
+        assertEquals("then the tests", queued.text)
+        assertTrue(queued.queued)
+    }
+
+    @Test
+    fun authorityStopAndSendOmitsHoldQueueAndKeepsQueuedBubbles() = runTest {
+        val ready = """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"""
+        val (connection, transport) = setup(
+            backgroundScope,
+            mapOf(
+                "session.resume" to """{"session_id":"rt1","running":true,"execution_generation":9}""",
+                "prompt.submit" to """{"status":"queued"}""",
+                "session.interrupt" to """{"status":"interrupted"}""",
+            ),
+            ready = ready,
+        )
+        val chat = ChatSession(url, "stored-1", "Greeting", connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "rt1" && it.historyLoaded && it.running }
+        assertTrue(chat.send("then the tests", queue = true))
+
+        val result = async { chat.stopAndSubmit("do the docs instead") }
+        val stop = transport.awaitSent { it.isCall("session.interrupt") }
+        assertEquals("9", stop.param("execution_generation"))
+        assertNull(stop.param("hold_queue"))
+        transport.push(event("message.complete", "rt1", """{"text":"Working","status":"interrupted"}"""))
+
+        val outcome = result.await()
+        assertEquals(SendOutcome.Sent, outcome.outcome)
+        assertEquals(emptyList(), outcome.dropped)
+        assertTrue(chat.state.value.messages.any { it is ChatMessage.User && it.text == "then the tests" && it.queued })
+    }
+
+    @Test
+    fun authorityIdleSubmitReturningQueuedDoesNotStickQueuedOrRunning() = runTest {
+        val ready = """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"""
+        val gw = gateway(backgroundScope, emptyMap(), reconnects = false, ready = ready)
+        gw.answer = { call ->
+            when (call.method) {
+                "session.resume" -> """{"session_id":"rt1","running":false,"execution_generation":1}"""
+                "prompt.submit" -> {
+                    // Simulate fast turn events arriving on the socket before the prompt.submit reply.
+                    call.socket.push(event("message.start", "rt1"))
+                    call.socket.push(event("message.delta", "rt1", """{"text":"Pong"}"""))
+                    call.socket.push(event("message.complete", "rt1", """{"text":"Pong","status":"completed"}"""))
+                    """{"status":"queued"}"""
+                }
+                else -> "{}"
+            }
+        }
+        val chat = ChatSession(url, "stored-1", "Greeting", gw.connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.runtimeSessionId == "rt1" && it.historyLoaded }
+
+        assertTrue(chat.send("quick ping"))
+        val settled = chat.state.first { s -> s.messages.any { it is ChatMessage.Assistant && it.text == "Pong" && !it.streaming } }
+        val user = assertIs<ChatMessage.User>(settled.messages.first { it is ChatMessage.User && it.text == "quick ping" })
+        assertFalse(user.pending)
+        assertFalse(user.queued)
+        assertFalse(settled.running)
+    }
+
+    @Test
     fun sendWhileOfflineReportsAndLeavesNoBubble() = runTest {
         // Never started, so never connected.
         gateway = FakeGateway(backgroundScope)

@@ -113,6 +113,38 @@ private const val MAX_ZOOM = 12f
 /** Zoom from which every node is eligible for a non-overlapping label. */
 private const val LABEL_ALL_ZOOM = 2.6f
 
+/** Zoom from which overview labels expand to full note titles instead of compact landmarks. */
+private const val FULL_LABEL_ZOOM = 2.2f
+
+/**
+ * Strips verbose subtitles (`Title — Subtitle`, `Title (Translation)`) for resting overview landmarks so graph
+ * labels stay short and do not bury links; full titles appear when focused, matched, or zoomed in.
+ */
+internal fun compactGraphLabel(title: String): String {
+    val trimmed = title.trim()
+    if (trimmed.isEmpty()) return trimmed
+    val dashCut = listOf(" — ", " – ", " - ").firstNotNullOfOrNull { sep ->
+        val idx = trimmed.indexOf(sep)
+        if (idx >= 4) trimmed.substring(0, idx).trimEnd() else null
+    } ?: trimmed
+    val parenIdx = dashCut.indexOf(" (")
+    return if (parenIdx >= 4 && dashCut.endsWith(")")) {
+        dashCut.substring(0, parenIdx).trimEnd()
+    } else {
+        dashCut
+    }
+}
+
+/** Maximum resting overview labels allowed at [zoom], keeping links readable at low magnification. */
+internal fun restingLabelBudget(zoom: Float, nodeCount: Int): Int = when {
+    nodeCount <= 0 -> 0
+    zoom < 0.85f -> min(6, nodeCount)
+    zoom < 1.35f -> min(10, nodeCount)
+    zoom < 1.9f -> min(20, nodeCount)
+    zoom < LABEL_ALL_ZOOM -> min(32, nodeCount)
+    else -> min(80, nodeCount)
+}
+
 /** Where the graph sits in its window: how far it is zoomed and moved. Kept apart so a button can reset it. */
 @Stable
 internal class GraphViewport {
@@ -213,9 +245,10 @@ private class GraphDrawData(val graph: PlacedGraph) {
 }
 
 /**
- * The notes as dots joined by their links, sized by how many links they have and coloured by type. Drag to move,
- * pinch (a touch screen) or the wheel (a mouse or trackpad) to zoom. On desktop, hover previews connections and a
- * click opens the note; on touch screens, first tap focuses a node and its 1-hop links and a second tap opens it.
+ * The notes as monochrome dots joined by their links, sized and shaded by how many links they have so accent
+ * colour is reserved for the active neighbourhood and search matches. Drag to move, pinch (a touch screen) or
+ * the wheel (a mouse or trackpad) to zoom. On desktop, hover previews connections and a click opens the note;
+ * on touch screens, first tap focuses a node and its 1-hop links and a second tap opens it.
  */
 @Composable
 internal fun GraphCanvas(
@@ -232,16 +265,17 @@ internal fun GraphCanvas(
     onFocusIndexChange: ((Int) -> Unit)? = null,
 ) {
     val data = remember(graph) { GraphDrawData(graph) }
-    val resolveColor = rememberTypeColorResolver()
     val edgeColor = Theme[colors][textTertiary]
+    val nodeMidColor = Theme[colors][textSecondary]
     val lit = Theme[colors][accent]
     val ink = Theme[colors][text]
     val surfaceBg = Theme[colors][surface]
-    val labelBg = surfaceBg.copy(alpha = 0.82f)
+    val restingLabelBg = surfaceBg.copy(alpha = 0.56f)
+    val focusLabelBg = surfaceBg.copy(alpha = 0.90f)
     val surfaceHalo = surfaceBg.copy(alpha = 0.85f)
     val labelStyle = Theme[typography][caption]
-    val normalLabelStyle = remember(labelStyle, ink) { labelStyle.copy(color = ink) }
-    val dimLabelStyle = remember(labelStyle, edgeColor) { labelStyle.copy(color = edgeColor) }
+    val focusLabelStyle = remember(labelStyle, ink) { labelStyle.copy(color = ink) }
+    val restingLabelStyle = remember(labelStyle, nodeMidColor) { labelStyle.copy(color = nodeMidColor) }
     val measurer = rememberTextMeasurer(cacheSize = 512)
     val desktop = LocalDesktopLayout.current
 
@@ -413,11 +447,11 @@ internal fun GraphCanvas(
         }) {
             drawPath(
                 data.edges,
-                edgeColor.copy(alpha = if (dim) 0.08f else 0.24f),
+                edgeColor.copy(alpha = if (dim) 0.06f else 0.28f),
                 style = Stroke(width = 1f / s * density),
             )
             activeEdges?.let {
-                drawPath(it, lit.copy(alpha = 0.85f), style = Stroke(width = 1.6f / s * density))
+                drawPath(it, lit.copy(alpha = 0.88f), style = Stroke(width = 1.8f / s * density))
             }
         }
 
@@ -434,11 +468,23 @@ internal fun GraphCanvas(
                 else -> true
             }
             val isMatch = matchedSet != null && i in matchedSet
-            val colour = resolveColor(graph.nodes[i].type)
-            if (on && graph.degrees[i] >= data.hubDegree) {
+            val isHub = graph.degrees[i] >= data.hubDegree
+            val share = if (graph.maxDegree == 0) 0f else sqrt(graph.degrees[i].toFloat() / graph.maxDegree)
+            val dotColor = when {
+                !on -> edgeColor.copy(alpha = 0.14f)
+                i == activeNode || isMatch -> lit
+                activeSet != null -> ink.copy(alpha = 0.92f)
+                isHub -> ink.copy(alpha = 0.86f)
+                graph.degrees[i] > 0 -> nodeMidColor.copy(alpha = 0.68f + 0.20f * share)
+                else -> edgeColor.copy(alpha = 0.52f)
+            }
+            if (on && (isHub || i == activeNode || isMatch)) {
                 drawCircle(surfaceHalo, r + 1.4f * density, Offset(x, y))
             }
-            drawCircle(colour.copy(alpha = if (on) 1f else 0.18f), r, Offset(x, y))
+            drawCircle(dotColor, r, Offset(x, y))
+            if (activeSet != null && i in activeSet && i != activeNode) {
+                drawCircle(lit.copy(alpha = 0.45f), r + 1.8f * density, Offset(x, y), style = Stroke(width = 1.2f * density))
+            }
             if (isMatch && i != activeNode) {
                 drawCircle(lit.copy(alpha = 0.72f), r + 2.2f * density, Offset(x, y), style = Stroke(width = 1.4f * density))
             }
@@ -453,31 +499,39 @@ internal fun GraphCanvas(
         // Screen-space AABB collision-free label LOD: active node, center note, then neighbors / matches / hubs.
         placedBoxes.clear()
         val labelMargin = 48f * density
-        val maxLabelWidthPx = (156f * density).toInt().coerceAtLeast(1)
         val zoom = viewport.zoom
+        val restingMode = activeSet == null && matchedSet == null
+        val restingBudget = restingLabelBudget(zoom, graph.size)
+        val restingMaxWidthPx = (116f * density).toInt().coerceAtLeast(1)
+        val focusMaxWidthPx = (156f * density).toInt().coerceAtLeast(1)
 
         fun tryDrawLabel(i: Int, force: Boolean) {
             if (i !in 0 until graph.size) return
             if (hideOrphans && graph.neighbours[i].isEmpty()) return
-            if (!force && zoom < LABEL_ALL_ZOOM && placedBoxes.size >= 55) return
+            if (!force && restingMode && placedBoxes.size >= restingBudget) return
+            if (!force && !restingMode && zoom < LABEL_ALL_ZOOM && placedBoxes.size >= 40) return
             val x = screenX(i, s)
             val y = screenY(i, s)
             if (x < -labelMargin || y < -labelMargin || x > size.width + labelMargin || y > size.height + labelMargin) return
-            val title = graph.nodes[i].title.ifBlank { graph.nodes[i].slug }
+            val rawTitle = graph.nodes[i].title.ifBlank { graph.nodes[i].slug }
+            val emphasized = force || !restingMode
+            val title = if (emphasized || zoom >= FULL_LABEL_ZOOM) rawTitle else compactGraphLabel(rawTitle)
             val laid = measurer.measure(
                 title,
-                if (force || activeSet == null || i in activeSet) normalLabelStyle else dimLabelStyle,
+                if (emphasized) focusLabelStyle else restingLabelStyle,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = 1,
-                constraints = Constraints(maxWidth = maxLabelWidthPx),
+                constraints = Constraints(maxWidth = if (emphasized) focusMaxWidthPx else restingMaxWidthPx),
             )
             val r = radiusPx(i, density)
             val at = Offset(x - laid.size.width / 2f, y + r + 3f * density)
+            val padX = if (emphasized) 5f * density else 6f * density
+            val padY = if (emphasized) 2f * density else 3f * density
             val rect = Rect(
-                at.x - 5f * density,
-                at.y - 2f * density,
-                at.x + laid.size.width + 5f * density,
-                at.y + laid.size.height + 2f * density,
+                at.x - padX,
+                at.y - padY,
+                at.x + laid.size.width + padX,
+                at.y + laid.size.height + padY,
             )
             if (!force) {
                 for (b in 0 until placedBoxes.size) {
@@ -485,10 +539,12 @@ internal fun GraphCanvas(
                 }
             }
             placedBoxes.add(rect)
+            val bgPadX = if (emphasized) 4f * density else 2.5f * density
+            val bgPadY = if (emphasized) 1f * density else 0.5f * density
             drawRoundRect(
-                color = labelBg,
-                topLeft = Offset(at.x - 4f * density, at.y - 1f * density),
-                size = Size(laid.size.width + 8f * density, laid.size.height + 2f * density),
+                color = if (emphasized) focusLabelBg else restingLabelBg,
+                topLeft = Offset(at.x - bgPadX, at.y - bgPadY),
+                size = Size(laid.size.width + bgPadX * 2f, laid.size.height + bgPadY * 2f),
                 cornerRadius = CornerRadius(4f * density),
             )
             drawText(laid, topLeft = at)
@@ -506,16 +562,10 @@ internal fun GraphCanvas(
                 if (n != activeNode && n != centerIndex) tryDrawLabel(n, force = false)
             }
         } else {
-            val degreeFloor = when {
-                zoom < 0.85f -> data.top8Degree
-                zoom < 1.6f -> data.top22Degree
-                zoom < LABEL_ALL_ZOOM -> if (graph.size <= 35) 0 else 1
-                else -> 0
-            }
             for (idx in data.priorityOrder.indices) {
+                if (placedBoxes.size >= restingBudget) break
                 val i = data.priorityOrder[idx]
                 if (i == activeNode || i == centerIndex) continue
-                if (graph.degrees[i] < degreeFloor) break
                 tryDrawLabel(i, force = false)
             }
         }
@@ -527,12 +577,12 @@ internal fun GraphCanvas(
 private fun FocusedNodeCard(
     node: GraphNode,
     degree: Int,
-    color: Color,
     onOpen: (() -> Unit)?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(12.dp)
+    val kind = if (node.type.isNotBlank()) typeLabel(node.type) else null
     Row(
         modifier
             .widthIn(max = 420.dp)
@@ -543,15 +593,25 @@ private fun FocusedNodeCard(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(10.dp).background(color, CircleShape))
-        Text(
-            node.title.ifBlank { node.slug },
-            style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.SemiBold),
-            color = Theme[colors][text],
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Box(Modifier.size(8.dp).background(Theme[colors][accent], CircleShape))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                node.title.ifBlank { node.slug },
+                style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.SemiBold),
+                color = Theme[colors][text],
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (kind != null) {
+                Text(
+                    kind,
+                    style = Theme[typography][caption],
+                    color = Theme[colors][textTertiary],
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
             UnstyledIcon(Lucide.Network, contentDescription = null, tint = Theme[colors][textTertiary], modifier = Modifier.size(13.dp))
             Text(degree.toString(), style = Theme[typography][caption], color = Theme[colors][textTertiary], maxLines = 1)
@@ -577,46 +637,12 @@ private fun FocusedNodeCard(
     }
 }
 
-/** Who is who: a dot and the name of each kind of note in the graph. */
-@Composable
-private fun Legend(graph: PlacedGraph, resolveColor: (String) -> Color, modifier: Modifier = Modifier) {
-    val builtInByKey = remember { NoteType.entries.associateBy { it.key } }
-    val present = remember(graph) {
-        val distinct = graph.nodes.map { it.type.ifBlank { NoteType.Note.key } }.distinct()
-        val builtIns = distinct.mapNotNull { builtInByKey[it] }.sortedBy { it.ordinal }.map { it.key }
-        val custom = distinct.filter { it !in builtInByKey }.sorted()
-        builtIns + custom
-    }
-    Row(
-        modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Theme[colors][surface].copy(alpha = 0.88f))
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for (key in present) {
-            val label = if (key in builtInByKey) {
-                typeLabel(key)
-            } else {
-                key.replace('-', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(9.dp).background(resolveColor(key), CircleShape))
-                Text(label, style = Theme[typography][caption], color = Theme[colors][textSecondary], maxLines = 1)
-            }
-        }
-    }
-}
-
-/** The graph of every note on the Knowledge page: search & filters, the graph, touch focus card, its legend. */
+/** The graph of every note on the Knowledge page: search & filters, the graph, touch focus card. */
 @Composable
 internal fun GraphPane(state: KnowledgeUiState, actions: KnowledgeActions, modifier: Modifier = Modifier) {
     val graph = state.graph
     val placed = graph.placed
     val desktop = LocalDesktopLayout.current
-    val resolveColor = rememberTypeColorResolver()
 
     val searchState = rememberTextFieldState()
     var searchQuery by remember { mutableStateOf("") }
@@ -685,21 +711,15 @@ internal fun GraphPane(state: KnowledgeUiState, actions: KnowledgeActions, modif
                         focusedIndex = focusedIndex,
                         onFocusIndexChange = { focusedIndex = it },
                     )
-                    Column(
-                        Modifier.align(Alignment.BottomStart).padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (!desktop && focusedIndex in 0 until placed.size) {
-                            val focusedNode = placed.nodes[focusedIndex]
-                            FocusedNodeCard(
-                                node = focusedNode,
-                                degree = placed.degrees[focusedIndex],
-                                color = resolveColor(focusedNode.type),
-                                onOpen = { actions.openNote(focusedNode.slug, null) },
-                                onDismiss = { focusedIndex = -1 },
-                            )
-                        }
-                        Legend(placed, resolveColor)
+                    if (!desktop && focusedIndex in 0 until placed.size) {
+                        val focusedNode = placed.nodes[focusedIndex]
+                        FocusedNodeCard(
+                            node = focusedNode,
+                            degree = placed.degrees[focusedIndex],
+                            onOpen = { actions.openNote(focusedNode.slug, null) },
+                            onDismiss = { focusedIndex = -1 },
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
+                        )
                     }
                     Row(Modifier.align(Alignment.TopEnd).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (graph.loading) Spinner(Modifier.size(16.dp))
@@ -723,7 +743,6 @@ internal fun LocalGraphSection(state: KnowledgeUiState, open: OpenNote, actions:
     val local = state.localGraph?.takeIf { it.slug == slug }
     val label = stringResource(if (expanded) Res.string.knowledge_graph_hide else Res.string.knowledge_graph_show)
     val desktop = LocalDesktopLayout.current
-    val resolveColor = rememberTypeColorResolver()
     Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClickLabel = label) { expanded = !expanded }.padding(vertical = 4.dp),
@@ -767,7 +786,6 @@ internal fun LocalGraphSection(state: KnowledgeUiState, open: OpenNote, actions:
                             FocusedNodeCard(
                                 node = focusedNode,
                                 degree = placed.degrees[focusedIndex],
-                                color = resolveColor(focusedNode.type),
                                 onOpen = if (focusedNode.slug != slug) ({ actions.openNote(focusedNode.slug, null) }) else null,
                                 onDismiss = { focusedIndex = -1 },
                                 modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),

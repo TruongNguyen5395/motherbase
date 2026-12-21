@@ -32,9 +32,10 @@ import org.jetbrains.compose.resources.stringResource
 
 /** Untrusted widget HTML gets no gateway origin, cookies, storage, native bridge or network. */
 @Composable
-internal actual fun WidgetWebView(html: String, theme: WidgetTheme, name: String, modifier: Modifier, onFailure: (String) -> Unit, prewrapped: Boolean, keepWheel: Boolean) {
+internal actual fun WidgetWebView(html: String, theme: WidgetTheme, name: String, modifier: Modifier, onFailure: (String) -> Unit, prewrapped: Boolean, keepWheel: Boolean, onTitle: ((String?) -> Unit)?) {
     val context = LocalContext.current
     val failure = rememberUpdatedState(onFailure)
+    val titleObserver = rememberUpdatedState(onTitle)
     val supported = remember { supportsWidgetIsolation(WebView.getCurrentWebViewPackage()?.versionName) }
     if (!supported) {
         val update = stringResource(Res.string.android_widget_update_webview)
@@ -45,7 +46,15 @@ internal actual fun WidgetWebView(html: String, theme: WidgetTheme, name: String
     val font = remember { widgetFont(context) }
     val document = remember(html, theme, font, prewrapped) { if (prewrapped) html else widgetDocument(html, theme, font) }
     val currentDocument = rememberUpdatedState(document)
-    val view = remember { createWidgetWebView(context, name, { currentDocument.value }) { failure.value(failed.value) } }
+    val view = remember {
+        createWidgetWebView(
+            context = context,
+            name = name,
+            document = { currentDocument.value },
+            onTitle = { title -> titleObserver.value?.invoke(title) },
+            onFailure = { failure.value(failed.value) },
+        )
+    }
     DisposableEffect(view) {
         onDispose { view.stopLoading(); view.destroy() }
     }
@@ -68,7 +77,13 @@ private fun widgetFont(context: Context): String = cachedFont
 
 /** The same restricted host for each widget; its document always arrives as app-supplied text. */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
-internal fun createWidgetWebView(context: Context, name: String, document: () -> String, onFailure: () -> Unit): WebView =
+internal fun createWidgetWebView(
+    context: Context,
+    name: String,
+    document: () -> String,
+    onTitle: (String?) -> Unit = {},
+    onFailure: () -> Unit,
+): WebView =
     WebView(context).apply {
         // A wrap-content WebView gives percentage-height frames a zero-height document.
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -124,6 +139,7 @@ internal fun createWidgetWebView(context: Context, name: String, document: () ->
 
             override fun onReceivedTitle(view: WebView, title: String?) {
                 widgetReport(title)?.let { report = it }
+                view.post { onTitle(title) }
             }
         }
         webViewClient = object : WebViewClient() {

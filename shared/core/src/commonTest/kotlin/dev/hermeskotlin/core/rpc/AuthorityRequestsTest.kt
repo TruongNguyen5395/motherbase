@@ -170,6 +170,69 @@ class AuthorityRequestsTest {
         assertNull(submit["profile"])
     }
 
+    @Test
+    fun tracksExecutionGenerationMonotonicallyAndInjectsIntoControls() = runTest {
+        val transport = FakeTransport()
+        val client = connect(transport, authority = true)
+
+        call(client, transport, "session.resume", buildJsonObject {
+            put("session_id", "stored-1")
+            put("source", "desktop")
+        }, result = """{"session_id":"rt-1","running":true,"execution_generation":3}""")
+
+        val steer1 = call(client, transport, "session.steer", buildJsonObject {
+            put("session_id", "rt-1")
+            put("text", "pivot")
+        })
+        assertEquals("3", steer1["execution_generation"]?.jsonPrimitive?.content)
+
+        // Incoming event bumps the tracked generation; stale events never roll it back.
+        transport.push("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"rt-1","execution_generation":4,"payload":{}}}""")
+        transport.push("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"rt-1","execution_generation":2,"payload":{"text":"late"}}}""")
+        client.events.first { it.type == "message.delta" }
+
+        val interrupt = call(client, transport, "session.interrupt", buildJsonObject {
+            put("session_id", "rt-1")
+            put("hold_queue", true)
+        })
+        assertEquals("4", interrupt["execution_generation"]?.jsonPrimitive?.content)
+
+        // Replayed events from session.events.since advance the generation too.
+        call(client, transport, "session.events.since", buildJsonObject {
+            put("session_id", "rt-1")
+            put("after_seq", 1)
+        }, result = """{"events":[{"seq":2,"type":"message.start","session_id":"rt-1","execution_generation":5,"payload":{}}]}""")
+
+        val steer2 = call(client, transport, "session.steer", buildJsonObject {
+            put("session_id", "rt-1")
+            put("text", "again")
+        })
+        assertEquals("5", steer2["execution_generation"]?.jsonPrimitive?.content)
+
+        // An explicit caller-supplied generation is kept as-is.
+        val explicit = call(client, transport, "session.redirect", buildJsonObject {
+            put("session_id", "rt-1")
+            put("text", "change")
+            put("execution_generation", 99)
+        })
+        assertEquals("99", explicit["execution_generation"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun legacyGatewayGetsNoInjectedExecutionGeneration() = runTest {
+        val transport = FakeTransport()
+        val client = connect(transport, authority = false)
+        call(client, transport, "session.resume", buildJsonObject {
+            put("session_id", "stored-1")
+        }, result = """{"session_id":"rt-1","running":true,"execution_generation":3}""")
+
+        val steer = call(client, transport, "session.steer", buildJsonObject {
+            put("session_id", "rt-1")
+            put("text", "pivot")
+        })
+        assertNull(steer["execution_generation"])
+    }
+
     /** A new chat's `session.create` as [dev.hermeskotlin.core.chat.ChatSession] makes it. */
     private fun motherbaseCreate() = buildJsonObject {
         put("profile", "work")

@@ -101,8 +101,16 @@ internal class JcefWeb(
     }
 
     @Composable
-    override fun Widget(document: String, name: String, modifier: Modifier, keepsWheel: (title: String?, down: Boolean) -> Boolean, onFailure: (String) -> Unit) {
+    override fun Widget(
+        document: String,
+        name: String,
+        modifier: Modifier,
+        keepsWheel: (title: String?, down: Boolean) -> Boolean,
+        onFailure: (String) -> Unit,
+        onTitle: (String?) -> Unit,
+    ) {
         val failure by rememberUpdatedState(onFailure)
+        val titleObserver by rememberUpdatedState(onTitle)
         val noBrowser by rememberUpdatedState(stringResource(Res.string.web_widget_no_browser))
         val widgetFailed by rememberUpdatedState(stringResource(Res.string.web_widget_failed))
         val app by produceState<CefApp?>(null) {
@@ -122,6 +130,7 @@ internal class JcefWeb(
                 client.addDisplayHandler(object : CefDisplayHandlerAdapter() {
                     override fun onTitleChange(browser: CefBrowser, title: String?) {
                         page.title = title
+                        javax.swing.SwingUtilities.invokeLater { titleObserver(title) }
                     }
                 })
             }

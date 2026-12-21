@@ -79,12 +79,16 @@ fun ChatState.reduce(event: GatewayEvent, now: Double? = null): ChatState {
                         interaction = run {
                             val resultEl = (payload?.get("result") ?: payload?.get("result_text"))?.takeUnless { it is JsonNull }
                             if (resultEl != null) {
-                                ReplyInteraction.from(
-                                    toolName = it.name,
-                                    args = payload?.get("args"),
-                                    result = resultEl,
-                                    knownInteractiveTool = it.interaction != null,
-                                )
+                                if (ReplyInteraction.isRejected(resultEl)) {
+                                    null
+                                } else {
+                                    ReplyInteraction.from(
+                                        toolName = it.name,
+                                        args = payload?.get("args"),
+                                        result = resultEl,
+                                        knownInteractiveTool = it.interaction != null,
+                                    ) ?: it.interaction
+                                }
                             } else {
                                 it.interaction ?: ReplyInteraction.from(it.name, payload?.get("args"))
                             }

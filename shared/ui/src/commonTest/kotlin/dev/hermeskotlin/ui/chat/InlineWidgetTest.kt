@@ -216,7 +216,25 @@ class InlineWidgetTest {
         assertTrue(doc.contains("connect-src 'none'"))
         assertTrue(doc.contains("securityLevel:'strict'"))
         assertTrue(doc.contains("theme:'dark'"))
+        assertTrue(doc.contains("useMaxWidth:false"))
+        assertTrue(doc.contains("isInline=false"))
         assertFalse(doc.contains("\"</script>"))
         assertTrue(doc.contains("<\\/script>"))
+
+        val inlineDoc = mermaidDocument(diagram, theme, "window.mermaid={};", inline = true)
+        assertTrue(inlineDoc.contains("isInline=true"))
+    }
+
+    @Test
+    fun mermaidReportedHeightCoexistsWithWidgetScrollReport() {
+        val title = "${WIDGET_REPORT}tb||m1|h=284"
+        assertEquals(WidgetReport(atTop = true, atBottom = true), widgetReport(title))
+        assertEquals(284, mermaidReportedHeight(title))
+        assertEquals(WidgetReport(atTop = false, atBottom = true), widgetReport("${WIDGET_REPORT}b||m2|h=420"))
+        assertEquals(420, mermaidReportedHeight("${WIDGET_REPORT}b||m2|h=420"))
+        assertNull(mermaidReportedHeight("${WIDGET_REPORT}tb||m3"))
+        assertNull(mermaidReportedHeight("${WIDGET_REPORT}tb||m4|h=0"))
+        assertNull(mermaidReportedHeight("${WIDGET_REPORT}tb||m5|h=99999"))
+        assertNull(mermaidReportedHeight("plain title"))
     }
 }

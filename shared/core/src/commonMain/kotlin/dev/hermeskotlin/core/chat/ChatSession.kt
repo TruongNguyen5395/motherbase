@@ -137,6 +137,10 @@ class ChatSession(
     private var ownTurnsPending = 0
     private var foreignTurn = false
 
+    /** Monotonic counters incremented on `message.start` / `message.complete` to detect fast turn events racing `prompt.submit`. */
+    @kotlin.concurrent.Volatile private var turnStartSeq = 0L
+    @kotlin.concurrent.Volatile private var turnEndSeq = 0L
+
     /** A [rewind] cut the transcript; the stored rows replace the live copy once its turn ends. */
     private var rewound = false
     private var jobs: List<Job> = emptyList()
@@ -291,7 +295,10 @@ class ChatSession(
         var uploadRuntimeId: String? = null
         // Only a prompt that starts a turn is written to the transcript at once; a correction or a
         // queued one isn't, so for those the transcript can't say whether it arrived.
-        val startsTurn = !queued && !_state.value.running
+        val wasRunningBefore = _state.value.running
+        val startsTurn = !queued && !wasRunningBefore
+        val startSeqBefore = turnStartSeq
+        val endSeqBefore = turnEndSeq
         // The prompts shown, which the transcript has too; not countable when the transcript failed to load.
         val promptsBefore = _state.value.takeIf { it.historyRead }
             ?.messages?.count { it is ChatMessage.User && !it.pending && it.check == null }
@@ -337,13 +344,19 @@ class ChatSession(
             // The row written for it, so it can be regenerated or edited before the transcript is read again.
             val rowId = result.long("user_row_id")
             val sentText = visible.takeIf { attachments.isEmpty() && resent.isEmpty() && display == null && it.isNotEmpty() }
+            val turnStartedDuringSubmit = turnStartSeq > startSeqBefore
+            val turnEndedDuringSubmit = turnEndSeq > endSeqBefore
+            // On Hermes 1.0+ session authority, every prompt enters the durable FIFO and returns `status = "queued"`
+            // even when idle; only mark a bubble queued when it was actually queued behind a running turn and has not
+            // already started streaming.
+            val stillQueued = status == "queued" && !turnStartedDuringSubmit && (!client.sessionAuthority || queued || wasRunningBefore)
             _state.update { state ->
                 val sent = state.copy(
-                    running = true,
+                    running = if (turnEndedDuringSubmit && !stillQueued) state.running else true,
                     messages = state.messages.updateUser(key) { u ->
                         u.copy(
                             pending = false,
-                            queued = status == "queued",
+                            queued = stillQueued,
                             rowId = rowId,
                             sentText = sentText,
                             attachments = u.attachments.map { att -> uploadedPaths[att.key]?.let(att::withGatewayPath) ?: att },
@@ -1560,16 +1573,27 @@ class ChatSession(
         _state.update {
             it.copy(messages = it.messages + ChatMessage.User(key, trimmed, pending = true), keySeq = it.keySeq + 1, error = null)
         }
-        val status = try {
+        suspend fun sendSteer(id: String): String? =
             (client.request("session.steer", buildJsonObject {
-                put("session_id", runtimeId)
+                put("session_id", id)
                 put("text", trimmed)
             }) as? JsonObject).string("status")
+        val status = try {
+            try {
+                sendSteer(runtimeId)
+            } catch (e: RpcException) {
+                if (client.sessionAuthority && e.reason == "stale_generation" && runCatchingAttach(client, reconnected = true)) {
+                    if (_state.value.running) sendSteer(liveRuntimeId(client) ?: runtimeId) else null
+                } else {
+                    throw e
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: RpcException) {
             removeMessage(key)
             if (e.code in STEER_UNSUPPORTED) return submit(trimmed)
+            if (e.reason == "unsupported_control" || e.reason == "execution_not_ready") return submit(trimmed, queue = true)
             _state.update { it.copy(error = e.message.ifBlank { "Couldn't steer the reply." }) }
             return SendOutcome.NotSent
         } catch (e: Exception) {
@@ -1602,7 +1626,7 @@ class ChatSession(
         voiceLive: VoiceLiveTurn? = null,
     ): StopAndSend {
         if (!_state.value.running) return StopAndSend(submit(text, attachments, display, voiceLive = voiceLive))
-        val dropped = interruptTurn() ?: run {
+        val dropped = interruptTurn(holdQueue = false) ?: run {
             _state.update { it.copy(error = it.error ?: NOT_CONNECTED) }
             return StopAndSend(SendOutcome.NotSent)
         }
@@ -1611,21 +1635,37 @@ class ChatSession(
     }
 
     /**
-     * Asks the gateway to stop the running turn; `message.complete {status: interrupted}` follows. The
-     * gateway drops the prompts queued behind the turn too, so their bubbles go and their text comes back,
-     * in order, for the composer.
+     * Asks the gateway to stop the running turn; `message.complete {status: interrupted}` follows. On legacy
+     * gateways, the gateway drops the prompts queued behind the turn too, so their bubbles go and their text
+     * comes back, in order, for the composer. On Hermes 1.0+ session authority, `hold_queue = true` keeps
+     * queued prompts held on the server without dropping their bubbles.
      */
-    suspend fun interrupt(): List<String> = interruptTurn().orEmpty()
+    suspend fun interrupt(): List<String> = interruptTurn(holdQueue = true).orEmpty()
 
     /** [interrupt], null when the turn couldn't be stopped (the reason is in [ChatState.error]). */
-    private suspend fun interruptTurn(): List<String>? {
+    private suspend fun interruptTurn(holdQueue: Boolean): List<String>? {
         val client = connectedClient() ?: return null
         // Tapped mid-reconnect, an id from the old socket would be turned down: a stored chat's stop waits for the
         // re-attach instead. A new chat has nothing to stop until it's created.
         if (liveRuntimeId(client) == null && !rowExists) return null
+        suspend fun sendInterrupt(id: String) {
+            client.request("session.interrupt", buildJsonObject {
+                put("session_id", id)
+                if (client.sessionAuthority && holdQueue) put("hold_queue", true)
+            })
+        }
         try {
             val runtimeId = ensureAttached(client)
-            client.request("session.interrupt", buildJsonObject { put("session_id", runtimeId) })
+            try {
+                sendInterrupt(runtimeId)
+            } catch (e: RpcException) {
+                if (client.sessionAuthority && e.reason == "stale_generation") {
+                    val freshId = attach(client, reconnected = true, reuse = false)
+                    if (_state.value.running) sendInterrupt(freshId)
+                } else {
+                    throw e
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1635,6 +1675,7 @@ class ChatSession(
             if (e is RpcException) runCatchingAttach(client, reconnected = true)
             return null
         }
+        if (client.sessionAuthority) return emptyList()
         var dropped = emptyList<String>()
         _state.update { state ->
             val (queued, kept) = state.messages.partition { it is ChatMessage.User && it.queued }
@@ -1995,14 +2036,18 @@ class ChatSession(
             "tool.output_risk" -> flaggedOutput(event.payload as? JsonObject)?.let { (id, risk) ->
                 risks?.let { scope.launch { it.remember(id, risk) } }
             }
-            "message.start" -> if (ownTurnsPending > 0) {
-                ownTurnsPending--
-            } else {
-                foreignTurn = true
-                scope.launch { loadHistory() }
+            "message.start" -> {
+                turnStartSeq++
+                if (ownTurnsPending > 0) {
+                    ownTurnsPending--
+                } else {
+                    foreignTurn = true
+                    scope.launch { loadHistory() }
+                }
             }
             // Swap the live copy for the stored rows, which now hold the other client's prompt for sure.
             "message.complete" -> {
+                turnEndSeq++
                 // Nothing can still wait on a person once the turn is over; this also clears a
                 // clarify answered on another client, which gets no request.cancel.
                 _state.update { it.copy(inputRequests = emptyList()) }
@@ -2451,7 +2496,7 @@ class ChatSession(
         const val TERMINAL_COLUMNS = 80
 
         /** `prompt.submit` statuses that start (or queue) a turn of their own. */
-        val TURN_STARTING_STATUSES = setOf("streaming", "queued")
+        val TURN_STARTING_STATUSES = setOf("streaming", "queued", "started")
 
         /** `prompt.submit` statuses for text folded into the running turn (busy mode interrupt or steer). */
         val CORRECTION_STATUSES = setOf("redirected", "steered")

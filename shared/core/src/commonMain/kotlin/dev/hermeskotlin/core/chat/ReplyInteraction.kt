@@ -152,6 +152,10 @@ sealed interface ReplyInteraction {
             return parseByToolName(targetName, targetName, innerArgs, null)
         }
 
+        /** True only when [result] explicitly reports rejection (`ok = false` / `success = false` / error without payload). */
+        internal fun isRejected(result: JsonElement?): Boolean =
+            parseJsonObject(result)?.let(::isRejectedResult) == true
+
         private fun isRejectedResult(obj: JsonObject): Boolean {
             if (obj.boolean("ok") == false || obj.boolean("success") == false) return true
             return obj["error"] != null &&

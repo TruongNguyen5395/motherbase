@@ -235,4 +235,21 @@ class GraphLayoutTest {
 
         assertTrue(coreExtents[45] >= 0.50f, "90th-percentile core extent should not be crushed by outliers, got ${coreExtents[45]}")
     }
+
+    @Test
+    fun compactGraphLabelTrimsSubtitlesAndBudgetScalesWithZoom() {
+        assertEquals("System Architecture", compactGraphLabel("System Architecture (Overview) — Integration Patterns"))
+        assertEquals("First Principles", compactGraphLabel("First Principles — Mental Model"))
+        assertEquals("Ada Lovelace", compactGraphLabel("Ada Lovelace"))
+        assertEquals("Domain-Driven Design", compactGraphLabel("Domain-Driven Design (DDD)"))
+        // Short leading prefix is preserved rather than collapsing to 2 characters.
+        assertEquals("AI — Agents Overview", compactGraphLabel("AI — Agents Overview"))
+
+        assertEquals(6, restingLabelBudget(0.8f, 100))
+        assertEquals(10, restingLabelBudget(1.1f, 100))
+        assertEquals(20, restingLabelBudget(1.6f, 100))
+        assertEquals(32, restingLabelBudget(2.2f, 100))
+        assertEquals(80, restingLabelBudget(3.0f, 100))
+        assertEquals(4, restingLabelBudget(1.6f, 4))
+    }
 }

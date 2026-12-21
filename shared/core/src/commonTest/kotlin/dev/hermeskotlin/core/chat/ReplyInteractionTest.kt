@@ -124,6 +124,32 @@ class ReplyInteractionTest {
             ),
         ).fold(ChatState()) { state, event -> state.reduce(event) }
         assertNull(assertIs<ChatMessage.Assistant>(failedState.messages.last()).tools.single().interaction)
+
+        // Truncated or plain-text tool.complete result must preserve the valid interaction parsed at tool.start.
+        val truncatedState = listOf(
+            GatewayEvent("message.start", HermesJson.parseToJsonElement("{}"), sessionId = "s", seq = null),
+            GatewayEvent(
+                "tool.start",
+                HermesJson.parseToJsonElement(
+                    """{"tool_id":"t1","name":"offer_choices","args":{"question":"Pick one","options":[{"label":"A"},{"label":"B"}]}}""",
+                ),
+                sessionId = "s",
+                seq = null,
+            ),
+            GatewayEvent(
+                "tool.complete",
+                HermesJson.parseToJsonElement(
+                    """{"tool_id":"t1","name":"offer_choices","result":"{\"ok\":true,\"options\":[{\"label\":\"A\"... [truncated]"}""",
+                ),
+                sessionId = "s",
+                seq = null,
+            ),
+            GatewayEvent("message.complete", HermesJson.parseToJsonElement("{}"), sessionId = "s", seq = null),
+        ).fold(ChatState()) { state, event -> state.reduce(event) }
+        val kept = assertIs<ReplyInteraction.Choices>(
+            assertIs<ChatMessage.Assistant>(truncatedState.messages.last()).tools.single().interaction,
+        )
+        assertEquals(listOf("A", "B"), kept.options.map { it.label })
     }
 
     @Test

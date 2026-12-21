@@ -140,6 +140,13 @@ internal fun widgetReport(title: String?): WidgetReport? {
     return WidgetReport('t' in ends, 'b' in ends, keeps)
 }
 
+/** Optional CSS-pixel content height carried on a Mermaid document's title (`widget:tb||id|h=<px>`). */
+internal fun mermaidReportedHeight(title: String?): Int? {
+    val value = title?.takeIf { it.startsWith(WIDGET_REPORT) }?.removePrefix(WIDGET_REPORT) ?: return null
+    val heightPart = value.split('|').getOrNull(3)?.takeIf { it.startsWith("h=") }?.removePrefix("h=") ?: return null
+    return heightPart.toIntOrNull()?.takeIf { it in 40..4000 }
+}
+
 /** A touch at ([x], [y]) on an area that keeps drags, whichever way it then moves: held from the start, so a flick can't escape. */
 internal fun widgetKeepsTouch(report: WidgetReport, x: Float, y: Float): Boolean = report.keeps.any { it.contains(x, y) }
 
@@ -215,29 +222,50 @@ internal suspend fun loadMermaidJs(): String = cachedMermaidJs ?: mermaidJsMutex
 /**
  * Complete offline document that renders a Mermaid [diagram] under the same network-blocked CSP as [widgetDocument].
  * App-owned template: untrusted [diagram] is passed strictly as a JSON string into `mermaid.render` (`securityLevel: 'strict'`).
+ *
+ * Normalizes SVG dimensions from `viewBox` (avoiding Chromium's 300px flex collapse on `width="100%"` SVGs),
+ * scales by explicit CSS pixels for clean 4-way scrolling without clipping, supports pinch & wheel zoom, and
+ * reports scroll bounds plus rendered CSS height (`widget:...|h=<px>`) via `document.title` when [inline] is true.
  */
-internal fun mermaidDocument(diagram: String, theme: WidgetTheme, mermaidJs: String): String {
+internal fun mermaidDocument(diagram: String, theme: WidgetTheme, mermaidJs: String, inline: Boolean = false): String {
     val mermaidTheme = if (theme.dark) "dark" else "default"
     val jsDiagram = safeJsString(diagram)
-    return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+    val inlineFlag = if (inline) "true" else "false"
+    return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">" +
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\">" +
         "<style>:root{color-scheme:${if (theme.dark) "dark" else "light"};--foreground:${theme.foreground};--muted-foreground:${theme.muted};--accent:${theme.accent};--border:${theme.border};--card:${theme.card}}" +
-        "html,body{margin:0;height:100%;background:transparent;color:var(--foreground);font-family:system-ui,-apple-system,sans-serif;font-size:${theme.fontSize}px}" +
-        "#wrap{box-sizing:border-box;min-height:100%;padding:16px;display:flex;align-items:flex-start;justify-content:center;overflow:auto}" +
-        "#stage{transform-origin:top center;max-width:100%}" +
-        "#stage svg{height:auto;max-width:100%;display:block}" +
-        "#zoom{position:fixed;right:12px;bottom:12px;display:flex;gap:4px;background:var(--card);border:1px solid var(--border);border-radius:999px;padding:3px 6px}" +
-        "#zoom button{background:transparent;border:0;color:var(--foreground);font:inherit;font-size:12px;padding:3px 8px;border-radius:999px;cursor:pointer}" +
-        "#err{color:#ef4444;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px;white-space:pre-wrap;font-family:monospace;font-size:12px;max-width:100%;overflow:auto}</style>" +
+        "html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;color:var(--foreground);font-family:system-ui,-apple-system,sans-serif;font-size:${theme.fontSize}px;overflow:hidden}" +
+        "#wrap{box-sizing:border-box;width:100%;height:100%;padding:14px 14px 48px 14px;overflow:auto;-webkit-overflow-scrolling:touch;text-align:center}" +
+        "#stage{display:inline-block;vertical-align:top;text-align:left}" +
+        "#stage svg{display:block;max-width:none}" +
+        "#zoom{position:fixed;right:10px;bottom:10px;display:flex;align-items:center;gap:2px;background:var(--card);border:1px solid var(--border);border-radius:999px;padding:2px 5px;box-shadow:0 2px 8px rgba(0,0,0,0.12);z-index:10}" +
+        "#zoom button{background:transparent;border:0;color:var(--foreground);font:inherit;font-size:12px;line-height:1;padding:5px 8px;border-radius:999px;cursor:pointer;white-space:nowrap}" +
+        "#zoom button:active{opacity:0.6}" +
+        "#err{color:#ef4444;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px;white-space:pre-wrap;font-family:monospace;font-size:12px;max-width:100%;overflow:auto;text-align:left}</style>" +
         "</head><body><div id=\"wrap\"><div id=\"stage\"></div></div>" +
-        "<div id=\"zoom\" hidden><button id=\"z-out\" type=\"button\">-</button><button id=\"z-fit\" type=\"button\">100%</button><button id=\"z-in\" type=\"button\">+</button></div>" +
+        "<div id=\"zoom\" hidden><button id=\"z-out\" type=\"button\">-</button><button id=\"z-fit\" type=\"button\">Fit</button><button id=\"z-pct\" type=\"button\">100%</button><button id=\"z-in\" type=\"button\">+</button></div>" +
         "<script>$mermaidJs</script>" +
-        "<script>(async function(){var st=document.getElementById('stage'),zb=document.getElementById('zoom'),scale=1,src=$jsDiagram;" +
-        "function apply(){var s=st.querySelector('svg');if(!s)return;if(scale===1){s.style.maxWidth='100%';s.style.width='';st.style.transform=''}else{s.style.maxWidth='none';s.style.width='max-content';st.style.transform='scale('+scale+')';st.style.transformOrigin='top left'}}" +
-        "document.getElementById('z-out').onclick=function(){scale=Math.max(0.5,Math.round((scale-0.25)*100)/100);apply()};" +
-        "document.getElementById('z-fit').onclick=function(){scale=1;apply()};" +
-        "document.getElementById('z-in').onclick=function(){scale=Math.min(3,Math.round((scale+0.25)*100)/100);apply()};" +
-        "try{mermaid.initialize({startOnLoad:false,suppressErrorRendering:true,securityLevel:'strict',theme:'$mermaidTheme',fontFamily:'system-ui,-apple-system,sans-serif'});" +
-        "var out=await mermaid.render('mmd-diagram',src);st.innerHTML=out.svg;zb.hidden=false;}catch(e){var pre=document.createElement('pre');pre.id='err';pre.textContent=(e&&e.message?e.message:String(e));st.replaceChildren(pre);}" +
+        "<script>(async function(){var wrap=document.getElementById('wrap'),st=document.getElementById('stage'),zb=document.getElementById('zoom'),pct=document.getElementById('z-pct'),src=$jsDiagram,isInline=$inlineFlag,natW=0,natH=0,scale=1,manual=false,rid=0;" +
+        "function clamp(v,lo,hi){return Math.max(lo,Math.min(hi,v))}" +
+        "function calcFit(){var aw=Math.max(200,wrap.clientWidth-28),ah=Math.max(140,wrap.clientHeight-62);if(!(natW>0&&natH>0))return 1;var sw=aw/natW;return isInline?Math.min(1.15,sw):Math.min(1.25,sw,ah/natH)}" +
+        "function calcInitial(){var fit=calcFit();if(!isInline)return clamp(fit,0.25,1.25);var minRead=wrap.clientWidth<460?0.58:0.64;return clamp(Math.max(fit,Math.min(1,minRead)),0.25,1.15)}" +
+        "function report(sendH){var ends=(wrap.scrollTop<=1?'t':'')+(wrap.scrollTop+wrap.clientHeight>=wrap.scrollHeight-2?'b':'');var h=(isInline&&sendH&&natH>0)?('|h='+Math.ceil(natH*scale+64)):'';document.title='${WIDGET_REPORT}'+ends+'||m'+(++rid)+h}" +
+        "function apply(next,sendH){var s=st.querySelector('svg');if(!s||!(natW>0&&natH>0))return;var minS=Math.min(0.25,calcFit());scale=clamp(Math.round(next*100)/100,minS,3);var w=Math.max(1,Math.round(natW*scale)),h=Math.max(1,Math.round(natH*scale));s.style.width=w+'px';s.style.height=h+'px';pct.textContent=Math.round(scale*100)+'%';requestAnimationFrame(function(){report(sendH)})}" +
+        "document.getElementById('z-out').onclick=function(){manual=true;apply(scale-0.2,true)};" +
+        "document.getElementById('z-in').onclick=function(){manual=true;apply(scale+0.2,true)};" +
+        "document.getElementById('z-fit').onclick=function(){manual=false;apply(calcFit(),true)};" +
+        "pct.onclick=function(){manual=true;apply(Math.abs(scale-1)<0.05?calcFit():1,true)};" +
+        "wrap.addEventListener('scroll',function(){report(false)},{passive:true});" +
+        "wrap.addEventListener('wheel',function(e){if(e.ctrlKey||e.metaKey){e.preventDefault();manual=true;apply(scale*(e.deltaY<0?1.15:0.87),true)}},{passive:false});" +
+        "var pDist=0,pScale=1;" +
+        "wrap.addEventListener('touchstart',function(e){if(e.touches.length===2){pDist=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);pScale=scale}},{passive:true});" +
+        "wrap.addEventListener('touchmove',function(e){if(e.touches.length===2&&pDist>10){e.preventDefault();var d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);manual=true;apply(pScale*(d/pDist),false)}},{passive:false});" +
+        "wrap.addEventListener('touchend',function(){if(pDist>0){pDist=0;report(true)}},{passive:true});" +
+        "if(window.ResizeObserver){var lastW=0;new ResizeObserver(function(){var w=wrap.clientWidth;if(w>0&&Math.abs(w-lastW)>4){lastW=w;if(!manual&&natW>0)apply(calcInitial(),true)}}).observe(wrap)}" +
+        "try{var noMax={useMaxWidth:false};mermaid.initialize({startOnLoad:false,suppressErrorRendering:true,securityLevel:'strict',theme:'$mermaidTheme',fontFamily:'system-ui,-apple-system,sans-serif',flowchart:noMax,sequence:noMax,gantt:noMax,journey:noMax,class:noMax,state:noMax,er:noMax,mindmap:noMax,timeline:noMax});" +
+        "var out=await mermaid.render('mmd-diagram',src);st.innerHTML=out.svg;var s=st.querySelector('svg');" +
+        "if(s){var vb=s.viewBox&&s.viewBox.baseVal;if(vb&&vb.width>0&&vb.height>0){natW=vb.width;natH=vb.height}else{var bb=s.getBBox?s.getBBox():null;if(bb&&bb.width>0&&bb.height>0){natW=bb.width+Math.max(0,bb.x)*2;natH=bb.height+Math.max(0,bb.y)*2;s.setAttribute('viewBox','0 0 '+Math.ceil(natW)+' '+Math.ceil(natH))}else{var rc=s.getBoundingClientRect();natW=rc.width||600;natH=rc.height||300}}" +
+        "s.removeAttribute('width');s.removeAttribute('height');s.style.maxWidth='none';s.style.minWidth='0';s.setAttribute('preserveAspectRatio','xMidYMid meet');}" +
+        "zb.hidden=false;apply(calcInitial(),true);}catch(e){var pre=document.createElement('pre');pre.id='err';pre.textContent=(e&&e.message?e.message:String(e));st.replaceChildren(pre);report(false);}" +
         "})();</script></body></html>"
 }

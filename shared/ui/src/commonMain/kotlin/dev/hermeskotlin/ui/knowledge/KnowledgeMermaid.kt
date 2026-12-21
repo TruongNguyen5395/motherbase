@@ -73,6 +73,7 @@ import dev.hermeskotlin.ui.PlatformBackHandler
 import dev.hermeskotlin.ui.chat.WidgetWebView
 import dev.hermeskotlin.ui.chat.loadMermaidJs
 import dev.hermeskotlin.ui.chat.mermaidDocument
+import dev.hermeskotlin.ui.chat.mermaidReportedHeight
 import dev.hermeskotlin.ui.chat.rememberWidgetTheme
 import dev.hermeskotlin.ui.resources.Res
 import dev.hermeskotlin.ui.resources.common_back
@@ -115,9 +116,12 @@ internal fun ProvideInlineMermaid(content: @Composable () -> Unit) {
     }
 }
 
+private const val MIN_MERMAID_CARD_HEIGHT = 150
+private const val MAX_MERMAID_CARD_HEIGHT = 520
+
 internal fun estimateMermaidHeight(diagram: String): Dp {
     val lines = diagram.lineSequence().count { it.isNotBlank() }
-    return (180 + lines * 16).coerceIn(220, 440).dp
+    return (160 + lines * 12).coerceIn(200, 340).dp
 }
 
 @Composable
@@ -128,6 +132,7 @@ private fun InlineMermaidCard(
 ) {
     var showPreview by rememberSaveable(diagram.hashCode()) { mutableStateOf(true) }
     var webFailure by remember(diagram) { mutableStateOf<String?>(null) }
+    var measuredHeight by remember(diagram) { mutableStateOf<Dp?>(null) }
     if (webFailure != null) {
         // Runtime lacks an isolated WebView (e.g. headless/unsupported desktop): degrade cleanly to standard code block.
         rawCodeBlock()
@@ -191,13 +196,13 @@ private fun InlineMermaidCard(
             }
             if (showPreview) {
                 val js = mermaidJs
-                val height = remember(diagram) { estimateMermaidHeight(diagram) }
+                val height = measuredHeight ?: remember(diagram) { estimateMermaidHeight(diagram) }
                 if (js == null) {
                     Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
                         Spinner()
                     }
                 } else {
-                    val doc = remember(diagram, theme, js) { mermaidDocument(diagram, theme, js) }
+                    val doc = remember(diagram, theme, js) { mermaidDocument(diagram, theme, js, inline = true) }
                     WidgetWebView(
                         html = doc,
                         theme = theme,
@@ -206,6 +211,11 @@ private fun InlineMermaidCard(
                         onFailure = { webFailure = it },
                         prewrapped = true,
                         keepWheel = false,
+                        onTitle = { title ->
+                            mermaidReportedHeight(title)?.let { cssPx ->
+                                measuredHeight = cssPx.coerceIn(MIN_MERMAID_CARD_HEIGHT, MAX_MERMAID_CARD_HEIGHT).dp
+                            }
+                        },
                     )
                 }
             } else {

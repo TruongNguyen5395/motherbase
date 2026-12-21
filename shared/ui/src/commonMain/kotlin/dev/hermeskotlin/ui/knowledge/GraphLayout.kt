@@ -157,10 +157,10 @@ object GraphLayout {
     ) {
         val n = x.size
         val side = 2.0
-        val k = 0.8 * sqrt(side * side / n)
+        val k = 0.92 * sqrt(side * side / n)
         val k2 = k * k
-        val gravity = 0.22
-        val targetR = side * 0.78
+        val gravity = 0.17
+        val targetR = side * 0.80
         val mass = DoubleArray(n) { i -> 1.0 + 0.45 * ln(1.0 + deg[i].toDouble()) }
         val dx = DoubleArray(n)
         val dy = DoubleArray(n)

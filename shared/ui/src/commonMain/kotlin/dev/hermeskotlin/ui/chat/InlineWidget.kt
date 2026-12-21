@@ -122,4 +122,5 @@ internal expect fun WidgetWebView(
     onFailure: (String) -> Unit,
     prewrapped: Boolean = false,
     keepWheel: Boolean = false,
+    onTitle: ((String?) -> Unit)? = null,
 )
