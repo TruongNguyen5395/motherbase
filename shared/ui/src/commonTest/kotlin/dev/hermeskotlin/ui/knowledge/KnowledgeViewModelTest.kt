@@ -708,7 +708,7 @@ class KnowledgeViewModelTest {
         h.vm.startCreate(title = "My Note")
         var createdKey: String? = null
         h.vm.createType("Decision Log") { createdKey = it }
-        val s = h.until { it.types.any { t -> t.key == "decision-log" } }
+        val s = h.until { it.types.any { t -> t.key == "decision-log" } && createdKey != null }
         assertEquals("decision-log", createdKey)
         assertEquals("Decision Log", s.types.first { it.key == "decision-log" }.label)
         assertEquals("decision-log", s.draft?.type)
