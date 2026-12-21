@@ -1066,9 +1066,8 @@ fun SessionsSidebar(
         val latest by rememberUpdatedState(pageView)
         DisposableEffect(pageKey, pageInMain) {
             val key = pageKey
-            // Inbox, Automation, Config, Tasks, and Calendar lay a list beside what's open in it, so they take a wider page.
-            val wide = key == "inbox" || key == "scheduled" || key?.startsWith("config") == true || key == "tasks" || key == "calendar" || key?.startsWith("routines:") == true
-            val fullWidth = key == "tasks" || key == "calendar"
+            val wide = isWideMainPage(key)
+            val fullWidth = isFullWidthMainPage(key)
             if (key != null) mainPage.show(key, { latest() }, close = { closePages() }, wide = wide, fullWidth = fullWidth)
             onDispose { if (key != null) mainPage.clear(key) }
         }
@@ -1797,8 +1796,13 @@ private fun SearchPill(onClick: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
+            .padding(
+                start = 14.dp,
+                end = 14.dp,
+                top = if (isDesktop) 4.dp else 0.dp,
+                bottom = if (isDesktop) 6.dp else 4.dp,
+            )
             .heightIn(min = MinTouchTarget)
-            .padding(horizontal = 14.dp)
             .handCursor()
             .clickable(interaction, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -2013,11 +2017,25 @@ internal fun navLabel(page: SidebarPage): StringResource = when (page) {
     SidebarPage.Archived -> Res.string.sessions_nav_archived
 }
 
+/** Pages that lay a list beside what's open in it, so they take more than a single column's width on desktop. */
+internal fun isWideMainPage(key: String?): Boolean =
+    key == "inbox" ||
+        key == "scheduled" ||
+        key?.startsWith("config") == true ||
+        key == "tasks" ||
+        key == "calendar" ||
+        key == "knowledge" ||
+        key?.startsWith("routines:") == true
+
+/** Full-canvas workspace pages (split panes, boards, calendars, graphs) that use the full main viewport width on desktop. */
+internal fun isFullWidthMainPage(key: String?): Boolean =
+    key == "tasks" || key == "calendar" || key == "knowledge"
+
 /** The gateway-level workspace pages laid out as a compact two-column grid to keep vertical space free for agents. */
 @Composable
 internal fun NavGrid(links: List<NavLink>, inset: Dp = 6.dp) {
     Column(
-        Modifier.fillMaxWidth().padding(start = inset, end = inset, bottom = 4.dp),
+        Modifier.fillMaxWidth().padding(start = inset, end = inset, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         links.chunked(2).forEach { pair ->

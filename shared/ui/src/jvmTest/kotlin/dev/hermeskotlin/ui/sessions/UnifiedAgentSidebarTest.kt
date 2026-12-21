@@ -1005,4 +1005,61 @@ class UnifiedAgentSidebarTest {
         val branchNewer = branchUnread.copy(session = branchUnread.session.copy(lastActive = 760.0))
         assertTrue(retainer.reconcile(listOf(branchNewer), viewedSessionId = "other-2").any { it.key == "branch:ops:ops-1" })
     }
+
+    @Test
+    fun knowledgeUsesFullWidthMainPageLayoutOnDesktop() {
+        assertTrue(isFullWidthMainPage("knowledge"))
+        assertTrue(isWideMainPage("knowledge"))
+        assertTrue(isFullWidthMainPage("tasks"))
+        assertTrue(isFullWidthMainPage("calendar"))
+        assertFalse(isFullWidthMainPage("inbox"))
+        assertTrue(isWideMainPage("inbox"))
+        assertTrue(isWideMainPage("scheduled"))
+        assertTrue(isWideMainPage("config:default"))
+        assertTrue(isWideMainPage("routines:ops"))
+        assertFalse(isFullWidthMainPage("insights:default"))
+        assertFalse(isWideMainPage("insights:default"))
+        assertFalse(isFullWidthMainPage(null))
+    }
+
+    @Test
+    fun desktopSidebarAlignsSearchNavGridAndActiveCardWithCleanSearchGap() = runDesktopComposeUiTest(width = 304, height = 600) {
+        val defaultBot = Bot(
+            name = "default",
+            isDefault = true,
+            displayName = "Hermes",
+            canonicalSession = BotSession(id = "c-def", title = "Direct", lastActive = 100.0),
+        )
+        setContent {
+            HermesTheme(ColorScheme.Light) {
+                CompositionLocalProvider(LocalDesktopLayout provides true) {
+                    ProvideAppWords {
+                        BotsSidebarSample(
+                            state = BotsUiState(bots = listOf(defaultBot), loading = false),
+                            userLabel = "tester",
+                            nowSeconds = 200.0,
+                            needsYou = listOf(NeedsYou.Answer(defaultBot, Waiting.Approval)),
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        val searchPill = onNode(hasClickAction() and hasAnyDescendant(hasText("Search chats")), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val inboxTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Inbox")), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val dispatchTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Dispatch")), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val calendarTile = onNode(hasClickAction() and hasAnyDescendant(hasText("Calendar")), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val activeCard = onNodeWithTag("active_item_needs:default").getUnclippedBoundsInRoot()
+
+        val searchToNavGap = (inboxTile.top - searchPill.bottom).value
+        val navRowGap = (calendarTile.top - inboxTile.bottom).value
+        assertTrue(searchToNavGap >= 8f, "Expected >= 8dp below search pill, got $searchToNavGap")
+        assertTrue(searchToNavGap > navRowGap, "Expected search->nav gap ($searchToNavGap) > intra-grid row gap ($navRowGap)")
+
+        assertTrue(kotlin.math.abs(searchPill.left.value - inboxTile.left.value) < 1f, "searchLeft=${searchPill.left}, inboxLeft=${inboxTile.left}")
+        assertTrue(kotlin.math.abs(searchPill.right.value - dispatchTile.right.value) < 1f, "searchRight=${searchPill.right}, dispatchRight=${dispatchTile.right}")
+        assertTrue(kotlin.math.abs(activeCard.left.value - inboxTile.left.value) < 1f, "activeLeft=${activeCard.left}, inboxLeft=${inboxTile.left}")
+        assertTrue(kotlin.math.abs(activeCard.right.value - dispatchTile.right.value) < 1f, "activeRight=${activeCard.right}, dispatchRight=${dispatchTile.right}")
+    }
 }

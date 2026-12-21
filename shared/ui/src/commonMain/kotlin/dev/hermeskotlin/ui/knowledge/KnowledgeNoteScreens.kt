@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -180,51 +179,49 @@ internal fun NoteView(
                     Modifier.fillMaxSize().verticalScrollWithBar().padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (split) Text(note.title, style = Theme[typography][title], color = Theme[colors][text])
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (split) Text(note.title, style = Theme[typography][title], color = Theme[colors][text])
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            typeLabel(note.type, state.types),
+                            style = Theme[typography][caption].copy(fontWeight = FontWeight.SemiBold),
+                            color = Theme[colors][accentText],
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Theme[colors][accentSoft], CircleShape)
+                                .handCursor()
+                                .clickable(role = Role.Button) { onFilterType(note.type) }
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                        )
+                        val isNew = note.updatedAt.isBlank() || note.updatedAt == note.createdAt
+                        val stamp = formatNoteTimestamp(if (isNew) note.createdAt else note.updatedAt)
+                        if (stamp.isNotBlank()) {
                             Text(
-                                typeLabel(note.type, state.types),
-                                style = Theme[typography][caption].copy(fontWeight = FontWeight.SemiBold),
-                                color = Theme[colors][accentText],
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Theme[colors][accentSoft], CircleShape)
-                                    .handCursor()
-                                    .clickable(role = Role.Button) { onFilterType(note.type) }
-                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                                stringResource(if (isNew) Res.string.knowledge_added else Res.string.knowledge_updated, stamp),
+                                style = Theme[typography][caption],
+                                color = Theme[colors][textTertiary],
                             )
-                            val isNew = note.updatedAt.isBlank() || note.updatedAt == note.createdAt
-                            val stamp = formatNoteTimestamp(if (isNew) note.createdAt else note.updatedAt)
-                            if (stamp.isNotBlank()) {
-                                Text(
-                                    stringResource(if (isNew) Res.string.knowledge_added else Res.string.knowledge_updated, stamp),
-                                    style = Theme[typography][caption],
-                                    color = Theme[colors][textTertiary],
-                                )
-                            }
                         }
-                        if (note.tags.isNotEmpty()) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                for (tag in note.tags) TagPill("#$tag") { onFilterTag(tag) }
-                            }
-                        }
-                        if (sources.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                for (source in sources) {
-                                    SourceRow(source, onFilterSource)
-                                }
-                            }
-                        }
-                        if (note.body.isBlank()) {
-                            Text(stringResource(Res.string.knowledge_empty_body_note), style = Theme[typography][body], color = Theme[colors][textTertiary])
-                        } else {
-                            MarkdownText(note.body)
-                        }
-                        LocalGraphSection(state, open, actions, startOpen = split)
-                        if (detail != null && detail.backlinks.isNotEmpty()) NoteLinks(stringResource(Res.string.knowledge_backlinks), detail.backlinks, actions)
-                        if (detail != null && detail.related.isNotEmpty()) NoteLinks(stringResource(Res.string.knowledge_related), detail.related, actions)
                     }
+                    if (note.tags.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (tag in note.tags) TagPill("#$tag") { onFilterTag(tag) }
+                        }
+                    }
+                    if (sources.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (source in sources) {
+                                SourceRow(source, onFilterSource)
+                            }
+                        }
+                    }
+                    if (note.body.isBlank()) {
+                        Text(stringResource(Res.string.knowledge_empty_body_note), style = Theme[typography][body], color = Theme[colors][textTertiary])
+                    } else {
+                        MarkdownText(note.body)
+                    }
+                    LocalGraphSection(state, open, actions, startOpen = split)
+                    if (detail != null && detail.backlinks.isNotEmpty()) NoteLinks(stringResource(Res.string.knowledge_backlinks), detail.backlinks, actions)
+                    if (detail != null && detail.related.isNotEmpty()) NoteLinks(stringResource(Res.string.knowledge_related), detail.related, actions)
                 }
             }
         }

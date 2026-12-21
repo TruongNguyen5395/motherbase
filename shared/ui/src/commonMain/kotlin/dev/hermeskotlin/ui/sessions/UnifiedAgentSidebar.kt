@@ -2023,8 +2023,8 @@ private fun ActiveAttentionRow(
     Row(
         modifier
             .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 2.dp)
             .testTag("active_item_${item.key}")
-            .padding(vertical = 2.dp)
             .heightIn(min = if (isDesktop) 38.dp else MinTouchTarget)
             .clip(shape)
             .background(rowBg)
