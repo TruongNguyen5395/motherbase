@@ -1,5 +1,6 @@
 package dev.hermeskotlin.ui.knowledge
 
+import androidx.lifecycle.ViewModelStore
 import dev.hermeskotlin.core.gateway.SavedGateway
 import dev.hermeskotlin.core.knowledge.KnowledgeApi
 import dev.hermeskotlin.core.knowledge.KnowledgeAvailability
@@ -44,12 +45,19 @@ import kotlin.test.assertTrue
 class KnowledgeViewModelTest {
 
     private val dispatcher = UnconfinedTestDispatcher()
+    private val viewModels = ViewModelStore()
+    private var nextVm = 0
     private val gatewayA = SavedGateway("https://a.example.ts.net")
     private val gatewayB = SavedGateway("https://b.example.ts.net")
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
 
     @BeforeTest fun setUp() = Dispatchers.setMain(dispatcher)
-    @AfterTest fun tearDown() = Dispatchers.resetMain()
+    @AfterTest fun tearDown() {
+        viewModels.clear()
+        Dispatchers.resetMain()
+    }
+
+    private fun track(vm: KnowledgeViewModel): KnowledgeViewModel = vm.also { viewModels.put("vm-${nextVm++}", it) }
 
     private fun noteJson(slug: String, title: String, type: String = "note", tags: String = "[]", body: String = "Body of $title") =
         """{"slug":"$slug","title":"$title","type":"$type","status":"active","tags":$tags,"summary":"About $title.","created_at":"2026-11-01T08:00:00Z","updated_at":"2026-11-02T09:00:00Z","body":${Json.encodeToString(kotlinx.serialization.serializer<String>(), body)},"links":[]}"""
@@ -100,7 +108,7 @@ class KnowledgeViewModelTest {
         )
         val api = KnowledgeApi(client)
         val store = KnowledgeStore(api)
-        return Harness(server, KnowledgeViewModel(api, store, connected, searchDebounceMs = 300), store)
+        return Harness(server, track(KnowledgeViewModel(api, store, connected, searchDebounceMs = 300)), store)
     }
 
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.reply(server: Server, req: HttpRequestData, path: String) = when {
@@ -509,7 +517,7 @@ class KnowledgeViewModelTest {
     fun anExpiredSignInIsPassedOn() = runTest {
         val client = createHttpClient(MockEngine { respond("{}", HttpStatusCode.Unauthorized, json) })
         val api = KnowledgeApi(client)
-        val vm = KnowledgeViewModel(api, KnowledgeStore(api))
+        val vm = track(KnowledgeViewModel(api, KnowledgeStore(api)))
         vm.bind(gatewayA)
         vm.state.untilReal { it.sessionExpired }
         vm.consumeSessionExpired()
@@ -538,7 +546,7 @@ class KnowledgeViewModelTest {
             },
         )
         val api = KnowledgeApi(client)
-        val vm = KnowledgeViewModel(api, KnowledgeStore(api))
+        val vm = track(KnowledgeViewModel(api, KnowledgeStore(api)))
         vm.bind(gatewayA)
         vm.state.untilReal { !it.loading && it.notes.size == 2 }
         assertTrue(vm.state.value.hasMore)
