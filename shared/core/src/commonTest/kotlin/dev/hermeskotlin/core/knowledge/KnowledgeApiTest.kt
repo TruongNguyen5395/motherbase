@@ -740,6 +740,80 @@ class KnowledgeApiTest {
         assertEquals(422, failed422.status)
         assertEquals("Provide context, urls, or assets", failed422.message)
     }
+
+    @Test
+    fun listsActiveIngestJobs() = runTest {
+        var seen: HttpRequestData? = null
+        val api = api { req ->
+            seen = req
+            respond(
+                """{
+                  "jobs": [
+                    {
+                      "job_id": "job-run",
+                      "status": "analyzing",
+                      "step": "synthesizing",
+                      "progress_current": 2,
+                      "progress_total": 4,
+                      "language": "vi",
+                      "title": "Distributed Consensus",
+                      "created_at": "2026-12-27T04:00:00Z",
+                      "updated_at": "2026-12-27T04:01:00Z"
+                    },
+                    {
+                      "job_id": "job-ready",
+                      "status": "ready_for_review",
+                      "step": "plan_ready",
+                      "progress_current": 4,
+                      "progress_total": 4,
+                      "language": "en",
+                      "title": "Raft Paper Notes"
+                    },
+                    {
+                      "job_id": "job-fail",
+                      "status": "failed",
+                      "step": "extracting",
+                      "title": "Broken PDF",
+                      "error": "Timeout fetching source"
+                    }
+                  ]
+                }""",
+                HttpStatusCode.OK,
+                json,
+            )
+        }
+
+        val jobs = api.listIngestJobs(gateway).ok<List<IngestJobSummary>>()
+        assertEquals(HttpMethod.Get, seen!!.method)
+        assertEquals("$base/ingest/jobs", seen!!.url.encodedPath)
+        assertEquals("true", seen!!.url.parameters["active_only"])
+        assertEquals("10", seen!!.url.parameters["limit"])
+        assertEquals(3, jobs.size)
+
+        val running = jobs[0]
+        assertEquals("job-run", running.jobId)
+        assertEquals("synthesizing", running.step)
+        assertEquals(2, running.progressCurrent)
+        assertEquals(4, running.progressTotal)
+        assertEquals("Distributed Consensus", running.title)
+        assertTrue(running.isRunning)
+        assertFalse(running.isReadyForReview)
+        assertFalse(running.isFailed)
+
+        val ready = jobs[1]
+        assertEquals("job-ready", ready.jobId)
+        assertEquals("en", ready.language)
+        assertFalse(ready.isRunning)
+        assertTrue(ready.isReadyForReview)
+        assertFalse(ready.isFailed)
+
+        val failed = jobs[2]
+        assertEquals("job-fail", failed.jobId)
+        assertEquals("Timeout fetching source", failed.error)
+        assertFalse(failed.isRunning)
+        assertFalse(failed.isReadyForReview)
+        assertTrue(failed.isFailed)
+    }
 }
 
 class KnowledgeStoreTest {
@@ -784,5 +858,31 @@ class KnowledgeStoreTest {
         assertEquals("two", store.pendingOpen.value?.slug)
         store.consume(store.pendingOpen.value!!)
         assertNull(store.pendingOpen.value)
+    }
+
+    @Test
+    fun tracksIngestJobsPerGatewayAndClearsOn404OrTerminalSync() = runTest {
+        val store = store { req ->
+            if (req.url.host.startsWith("a.")) {
+                respond(
+                    """{"jobs":[{"job_id":"job-1","status":"analyzing","title":"Alpha"}]}""",
+                    HttpStatusCode.OK,
+                    json,
+                )
+            } else {
+                respond("""{"detail":"Not Found"}""", HttpStatusCode.NotFound, json)
+            }
+        }
+        assertEquals(listOf("job-1"), store.refreshIngestJobs(a).map { it.jobId })
+        assertEquals(emptyList(), store.refreshIngestJobs(b))
+        assertEquals(1, store.ingestJobsOf(a).size)
+        assertTrue(store.ingestJobsOf(b).isEmpty())
+
+        store.syncIngestJob(a, IngestJobSummary(jobId = "job-1", status = "ready_for_review", title = "Alpha Plan"))
+        assertEquals("Alpha Plan", store.ingestJobsOf(a).single().title)
+        assertTrue(store.ingestJobsOf(a).single().isReadyForReview)
+
+        store.syncIngestJob(a, IngestJobSummary(jobId = "job-1", status = "completed"))
+        assertTrue(store.ingestJobsOf(a).isEmpty())
     }
 }

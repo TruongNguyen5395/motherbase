@@ -28,7 +28,14 @@ class KnowledgeStore(private val api: KnowledgeApi) {
     /** The note some other screen asked to open; the sidebar takes it with [consume] once it has opened the page. */
     val pendingOpen: StateFlow<KnowledgeJump?> = _pendingOpen.asStateFlow()
 
+    private val _ingestJobs = MutableStateFlow<Map<GatewayUrl, List<IngestJobSummary>>>(emptyMap())
+
+    /** Active, ready-for-review, or recently failed AI Ingest jobs per gateway (for sidebar badges and list banners). */
+    val ingestJobs: StateFlow<Map<GatewayUrl, List<IngestJobSummary>>> = _ingestJobs.asStateFlow()
+
     fun availabilityOf(gateway: GatewayUrl): KnowledgeAvailability = _availability.value[gateway] ?: KnowledgeAvailability.Unknown
+
+    fun ingestJobsOf(gateway: GatewayUrl): List<IngestJobSummary> = _ingestJobs.value[gateway].orEmpty()
 
     /**
      * Asks the gateway for its Knowledge health and remembers whether the plugin is there. A gateway that can't
@@ -41,6 +48,37 @@ class KnowledgeStore(private val api: KnowledgeApi) {
         }
         _availability.update { it + (gateway to found) }
         return found
+    }
+
+    /** Refreshes active ingest jobs from the gateway; 404 (older plugin) clears to empty without error. */
+    suspend fun refreshIngestJobs(gateway: GatewayUrl): List<IngestJobSummary> {
+        val next = when (val result = api.listIngestJobs(gateway)) {
+            is ApiResult.Success -> result.value
+            else -> if (result.isMissing) emptyList() else return ingestJobsOf(gateway)
+        }
+        _ingestJobs.update { it + (gateway to next) }
+        return next
+    }
+
+    /** Upserts [summary] into [gateway]'s cached job list (or removes it when completed/cancelled). */
+    fun syncIngestJob(gateway: GatewayUrl, summary: IngestJobSummary) {
+        if (summary.jobId.isBlank()) return
+        if (summary.status == "completed" || summary.status == "cancelled") {
+            removeIngestJob(gateway, summary.jobId)
+            return
+        }
+        _ingestJobs.update { map ->
+            val current = map[gateway].orEmpty().filterNot { it.jobId == summary.jobId }
+            map + (gateway to (listOf(summary) + current))
+        }
+    }
+
+    fun removeIngestJob(gateway: GatewayUrl, jobId: String) {
+        if (jobId.isBlank()) return
+        _ingestJobs.update { map ->
+            val current = map[gateway] ?: return@update map
+            map + (gateway to current.filterNot { it.jobId == jobId })
+        }
     }
 
     /** Opens [slug] in the Knowledge page of [gateway]: for a wikilink, a citation or a search hit elsewhere in the app. */

@@ -2,6 +2,7 @@ package dev.hermeskotlin.ui.knowledge
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -65,12 +66,14 @@ import com.composables.icons.lucide.NotebookPen
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.X
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledIcon
 import com.composeunstyled.theme.Theme
 import dev.hermeskotlin.core.gateway.GatewayUrl
 import dev.hermeskotlin.core.gateway.SavedGateway
+import dev.hermeskotlin.core.knowledge.IngestJobSummary
 import dev.hermeskotlin.core.knowledge.IngestLanguage
 import dev.hermeskotlin.core.knowledge.KnowledgeApi
 import dev.hermeskotlin.core.knowledge.KnowledgeAvailability
@@ -108,6 +111,7 @@ import dev.hermeskotlin.designsystem.components.Spinner
 import dev.hermeskotlin.designsystem.components.TextField
 import dev.hermeskotlin.designsystem.components.WikiLinkHandler
 import dev.hermeskotlin.designsystem.components.handCursor
+import dev.hermeskotlin.designsystem.danger
 import dev.hermeskotlin.designsystem.inverse
 import dev.hermeskotlin.designsystem.onAccent
 import dev.hermeskotlin.designsystem.onInverse
@@ -119,6 +123,7 @@ import dev.hermeskotlin.designsystem.textSecondary
 import dev.hermeskotlin.designsystem.textTertiary
 import dev.hermeskotlin.designsystem.title
 import dev.hermeskotlin.designsystem.typography
+import dev.hermeskotlin.designsystem.well
 import dev.hermeskotlin.ui.PlatformBackHandler
 import dev.hermeskotlin.ui.chat.FileDownload
 import dev.hermeskotlin.ui.chat.FileLoad
@@ -203,6 +208,8 @@ internal class KnowledgeActions(
     val commitIngest: () -> Unit = {},
     val cancelIngest: () -> Unit = {},
     val resetIngestForNew: () -> Unit = {},
+    val resumeIngestJob: (String) -> Unit = {},
+    val dismissIngestJob: (String) -> Unit = {},
 )
 
 /**
@@ -307,6 +314,8 @@ internal fun KnowledgePage(
             commitIngest = viewModel::commitIngest,
             cancelIngest = viewModel::cancelIngest,
             resetIngestForNew = viewModel::resetIngestForNew,
+            resumeIngestJob = viewModel::resumeIngestJob,
+            dismissIngestJob = viewModel::dismissIngestJob,
         )
     }
     // Hosts what a note's code fences can open: a mermaid diagram or an html / svg block in a preview.
@@ -473,6 +482,9 @@ private fun ListPane(state: KnowledgeUiState, actions: KnowledgeActions, selecte
             clearable = true,
         )
         FilterRows(state, actions)
+        if (state.ingestJobs.isNotEmpty()) {
+            IngestJobsBanner(state.ingestJobs, actions)
+        }
         Box(Modifier.fillMaxSize()) {
             when {
                 state.listError != null && state.notes.isEmpty() -> EmptyState(
@@ -572,6 +584,168 @@ private fun FilterRows(state: KnowledgeUiState, actions: KnowledgeActions) {
                 // A search is ordered by how well a note matches; the choice applies once it's cleared.
                 enabled = !state.searching,
             )
+        }
+    }
+}
+
+@Composable
+private fun IngestJobsBanner(jobs: List<IngestJobSummary>, actions: KnowledgeActions) {
+    val visible = remember(jobs) {
+        jobs.filter { it.isRunning || it.isReadyForReview || it.isFailed }.take(3)
+    }
+    if (visible.isEmpty()) return
+    val shape = RoundedCornerShape(Theme[radii][radiusMedium])
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (job in visible) {
+            when {
+                job.isRunning -> {
+                    val statusText = if (job.status == "committing") {
+                        stringResource(
+                            Res.string.knowledge_ingest_bg_committing,
+                            job.progressCurrent,
+                            job.progressTotal.coerceAtLeast(1),
+                        )
+                    } else {
+                        stringResource(
+                            Res.string.knowledge_ingest_bg_running,
+                            job.progressCurrent,
+                            job.progressTotal.coerceAtLeast(1),
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(Theme[colors][well], shape)
+                            .border(1.dp, Theme[colors][stroke], shape)
+                            .handCursor()
+                            .clickable(role = Role.Button) { actions.resumeIngestJob(job.jobId) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Spinner(Modifier.size(14.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                statusText,
+                                style = Theme[typography][caption].copy(fontWeight = FontWeight.Bold),
+                                color = Theme[colors][text],
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (job.title.isNotBlank()) {
+                                Text(
+                                    job.title,
+                                    style = Theme[typography][caption],
+                                    color = Theme[colors][textSecondary],
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Text(
+                            stringResource(Res.string.knowledge_ingest_bg_open),
+                            style = Theme[typography][caption].copy(fontWeight = FontWeight.SemiBold),
+                            color = Theme[colors][accentText],
+                            maxLines = 1,
+                        )
+                    }
+                }
+                job.isReadyForReview -> {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(Theme[colors][accentSoft], shape)
+                            .border(1.dp, Theme[colors][accentText].copy(alpha = 0.45f), shape)
+                            .handCursor()
+                            .clickable(role = Role.Button) { actions.resumeIngestJob(job.jobId) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        UnstyledIcon(
+                            Lucide.Sparkles,
+                            contentDescription = null,
+                            tint = Theme[colors][accentText],
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                stringResource(Res.string.knowledge_ingest_bg_ready),
+                                style = Theme[typography][caption].copy(fontWeight = FontWeight.Bold),
+                                color = Theme[colors][text],
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (job.title.isNotBlank()) {
+                                Text(
+                                    job.title,
+                                    style = Theme[typography][caption],
+                                    color = Theme[colors][textSecondary],
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Text(
+                            stringResource(Res.string.knowledge_ingest_bg_open),
+                            style = Theme[typography][caption].copy(fontWeight = FontWeight.SemiBold),
+                            color = Theme[colors][accentText],
+                            maxLines = 1,
+                        )
+                    }
+                }
+                job.isFailed -> {
+                    val subtitle = job.error?.takeIf { it.isNotBlank() } ?: job.title
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(Theme[colors][danger].copy(alpha = 0.08f), shape)
+                            .border(1.dp, Theme[colors][danger].copy(alpha = 0.45f), shape)
+                            .handCursor()
+                            .clickable(role = Role.Button) { actions.resumeIngestJob(job.jobId) }
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        UnstyledIcon(
+                            Lucide.CircleAlert,
+                            contentDescription = null,
+                            tint = Theme[colors][danger],
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                stringResource(Res.string.knowledge_ingest_bg_failed),
+                                style = Theme[typography][caption].copy(fontWeight = FontWeight.Bold),
+                                color = Theme[colors][danger],
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    subtitle,
+                                    style = Theme[typography][caption],
+                                    color = Theme[colors][textSecondary],
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        IconButton(
+                            Lucide.X,
+                            contentDescription = stringResource(Res.string.knowledge_ingest_bg_dismiss),
+                            onClick = { actions.dismissIngestJob(job.jobId) },
+                            iconSize = 14.dp,
+                        )
+                    }
+                }
+            }
         }
     }
 }

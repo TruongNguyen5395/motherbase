@@ -175,4 +175,11 @@
     <string name="knowledge_ingest_warnings">Warnings</string>
     <string name="knowledge_ingest_unsupported">This gateway’s Knowledge plugin does not support AI Ingest yet. Update the plugin or switch to manual writing.</string>
     <string name="knowledge_ingest_failed">Ingest failed</string>
+    <string name="knowledge_ingest_bg_running">AI Ingest running (%1$d/%2$d)</string>
+    <string name="knowledge_ingest_bg_committing">Saving Ingest notes (%1$d/%2$d)</string>
+    <string name="knowledge_ingest_bg_ready">Ingest plan ready to review</string>
+    <string name="knowledge_ingest_bg_failed">AI Ingest failed</string>
+    <string name="knowledge_ingest_bg_open">Open</string>
+    <string name="knowledge_ingest_bg_dismiss">Dismiss</string>
+    <string name="knowledge_ingest_minimize_hint">Running in the background. You can leave this screen and return from the Knowledge banner.</string>
 </resources>

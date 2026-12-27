@@ -379,39 +379,64 @@ private fun IngestInputScreen(
             val hint = stringResource(Res.string.knowledge_ingest_step_hint)
             val ctaLabel = stringResource(Res.string.knowledge_ingest_analyze_cta)
             val canStart = ingest.canAnalyze && !ingest.uploadingAttachment
-            if (split) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        hint,
-                        style = Theme[typography][caption],
-                        color = Theme[colors][textTertiary],
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        text = ctaLabel,
-                        onClick = actions.startIngestAnalyze,
-                        enabled = canStart,
-                        leadingIcon = Lucide.Sparkles,
-                    )
+            val footerError = ingest.error?.takeIf { it.isNotBlank() }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (footerError != null) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        UnstyledIcon(
+                            Lucide.CircleAlert,
+                            contentDescription = null,
+                            tint = Theme[colors][danger],
+                            modifier = Modifier.padding(top = 1.dp).size(14.dp),
+                        )
+                        Text(
+                            footerError,
+                            style = Theme[typography][caption],
+                            color = Theme[colors][danger],
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
-            } else {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        hint,
-                        style = Theme[typography][caption],
-                        color = Theme[colors][textTertiary],
-                    )
-                    Button(
-                        text = ctaLabel,
-                        onClick = actions.startIngestAnalyze,
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = canStart,
-                        leadingIcon = Lucide.Sparkles,
-                    )
+                if (split) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            hint,
+                            style = Theme[typography][caption],
+                            color = Theme[colors][textTertiary],
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            text = ctaLabel,
+                            onClick = actions.startIngestAnalyze,
+                            enabled = canStart,
+                            leadingIcon = Lucide.Sparkles,
+                        )
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            hint,
+                            style = Theme[typography][caption],
+                            color = Theme[colors][textTertiary],
+                        )
+                        Button(
+                            text = ctaLabel,
+                            onClick = actions.startIngestAnalyze,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = canStart,
+                            leadingIcon = Lucide.Sparkles,
+                        )
+                    }
                 }
             }
         }
@@ -648,6 +673,11 @@ private fun IngestProgressScreen(
                     modifier = Modifier.weight(1f),
                 )
             }
+            Text(
+                stringResource(Res.string.knowledge_ingest_minimize_hint),
+                style = Theme[typography][caption],
+                color = Theme[colors][textTertiary],
+            )
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 steps.forEachIndexed { index, item ->
                     val completed = index < activeIndex

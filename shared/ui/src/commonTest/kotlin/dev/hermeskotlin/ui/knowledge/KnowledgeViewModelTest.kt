@@ -86,6 +86,7 @@ class KnowledgeViewModelTest {
         var ingestUnsupported = false
         var ingestAnalyzeStartJson: String =
             """{"job_id":"job-1","status":"analyzing","step":"extracting","progress_current":1,"progress_total":3,"language":"vi"}"""
+        var ingestJobsListJson: String = """{"jobs":[]}"""
         val ingestJobPolls = mutableListOf<String>()
         var ingestLastJobJson: String = ingestAnalyzeStartJson
         var ingestCommitStartJson: String =
@@ -161,6 +162,10 @@ class KnowledgeViewModelTest {
         path.startsWith("ingest/jobs/") && path.endsWith("/commit") && req.method == HttpMethod.Post -> {
             server.lastCommitBody = server.bodies.last()
             respond(server.ingestCommitStartJson, HttpStatusCode.Accepted, json)
+        }
+        path == "ingest/jobs" && req.method == HttpMethod.Get -> {
+            if (server.ingestUnsupported) respond("""{"detail":"Not Found"}""", HttpStatusCode.NotFound, json)
+            else respond(server.ingestJobsListJson, HttpStatusCode.OK, json)
         }
         path.startsWith("ingest/jobs/") && req.method == HttpMethod.Get -> {
             val payload = if (server.ingestJobPolls.isNotEmpty()) {
@@ -1136,5 +1141,154 @@ class KnowledgeViewModelTest {
         h.vm.discardDraft()
         assertNull(h.vm.state.value.draft)
         assertEquals(CreateMode.Manual, h.vm.state.value.ingest.mode)
+    }
+
+    @Test
+    fun minimizingOrOpeningNoteDuringAnalyzeKeepsPollingAndResumesToReview() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate()
+        h.vm.setCreateMode(CreateMode.Ingest)
+        h.vm.setIngestContext("Background analysis notes")
+
+        val planJson = """{
+          "job_id": "job-1",
+          "status": "ready_for_review",
+          "step": "plan_ready",
+          "progress_current": 3,
+          "progress_total": 3,
+          "language": "vi",
+          "plan": {
+            "source_title": "Background Guide",
+            "source_type": "article",
+            "creates": [
+              {"id": "c1", "title": "First Concept", "type": "concept", "tags": ["focus"]},
+              {"id": "c2", "title": "Second Concept", "type": "concept", "tags": ["focus"]}
+            ]
+          }
+        }"""
+        val pollGate = h.server.hold("GET a/ingest/jobs/job-1")
+        h.server.ingestJobPolls += planJson
+
+        h.vm.startIngestAnalyze()
+        val analyzing = h.until {
+            it.ingest.phase == IngestPhase.Analyzing &&
+                it.ingest.jobId == "job-1" &&
+                it.ingestJobs.any { j -> j.jobId == "job-1" && j.isRunning }
+        }
+        assertTrue(analyzing.ingest.isBackgroundActive)
+        assertEquals(1, h.store.ingestJobsOf(gatewayA.gatewayUrl).size)
+
+        // Minimize via cancelEdit without discard confirmation and without cancelling polling
+        h.vm.cancelEdit()
+        assertNull(h.vm.state.value.draft)
+        assertFalse(h.vm.state.value.confirmDiscard)
+        assertEquals(IngestPhase.Analyzing, h.vm.state.value.ingest.phase)
+        assertEquals("job-1", h.vm.state.value.ingest.jobId)
+
+        // Opening another note while analyzing also preserves background polling
+        h.vm.openNote("deep-work")
+        h.until { it.open?.detail?.note?.slug == "deep-work" }
+        assertEquals(IngestPhase.Analyzing, h.vm.state.value.ingest.phase)
+        assertEquals("job-1", h.vm.state.value.ingest.jobId)
+
+        // Release poll: transitions to Review in background and syncs store + state
+        pollGate.complete(Unit)
+        val readyInBg = h.pollUntil {
+            it.ingest.phase == IngestPhase.Review &&
+                it.ingestJobs.any { j -> j.jobId == "job-1" && j.isReadyForReview }
+        }
+        assertNull(readyInBg.draft)
+        assertEquals("deep-work", readyInBg.open?.slug)
+        assertEquals("Background Guide", h.store.ingestJobsOf(gatewayA.gatewayUrl).single().title)
+        assertTrue(h.store.ingestJobsOf(gatewayA.gatewayUrl).single().isReadyForReview)
+
+        // Resuming brings the Review pane straight to front
+        h.vm.resumeIngestJob("job-1")
+        val resumed = h.vm.state.value
+        assertNotNull(resumed.draft)
+        assertEquals(CreateMode.Ingest, resumed.ingest.mode)
+        assertEquals(IngestPhase.Review, resumed.ingest.phase)
+        assertEquals("Background Guide", resumed.ingest.plan?.sourceTitle)
+        assertEquals(2, resumed.ingest.selectedCreateCount)
+
+        // Checkbox selections survive another minimize + resume cycle
+        h.vm.toggleIngestCreate("c2")
+        assertEquals(1, h.vm.state.value.ingest.selectedCreateCount)
+        h.vm.cancelEdit()
+        assertNull(h.vm.state.value.draft)
+        h.vm.resumeIngestJob("job-1")
+        assertNotNull(h.vm.state.value.draft)
+        assertEquals(1, h.vm.state.value.ingest.selectedCreateCount)
+    }
+
+    @Test
+    fun bindingDiscoversServerReadyIngestJobAndResumesItsPlan() = runTest {
+        val server = Server(json).apply {
+            ingestJobsListJson = """{
+              "jobs": [
+                {
+                  "job_id": "job-remote",
+                  "status": "ready_for_review",
+                  "step": "plan_ready",
+                  "progress_current": 4,
+                  "progress_total": 4,
+                  "language": "en",
+                  "title": "Remote Research"
+                }
+              ]
+            }"""
+            ingestLastJobJson = """{
+              "job_id": "job-remote",
+              "status": "ready_for_review",
+              "step": "plan_ready",
+              "progress_current": 4,
+              "progress_total": 4,
+              "language": "en",
+              "plan": {
+                "source_title": "Remote Research",
+                "source_type": "article",
+                "creates": [
+                  {"id": "c1", "title": "Remote Finding", "type": "concept", "tags": ["focus"]}
+                ]
+              }
+            }"""
+        }
+        val h = harness(server = server)
+        h.ready()
+        val discovered = h.until { it.ingestJobs.any { j -> j.jobId == "job-remote" && j.isReadyForReview } }
+        assertEquals("Remote Research", discovered.ingestJobs.single().title)
+
+        h.vm.resumeIngestJob("job-remote")
+        val resumed = h.until { it.ingest.phase == IngestPhase.Review && it.ingest.jobId == "job-remote" }
+        assertNotNull(resumed.draft)
+        assertEquals(CreateMode.Ingest, resumed.ingest.mode)
+        assertEquals(IngestLanguage.En, resumed.ingest.language)
+        assertEquals("Remote Research", resumed.ingest.plan?.sourceTitle)
+        assertEquals(listOf("c1"), resumed.ingest.creates.map { it.id })
+    }
+
+    @Test
+    fun dismissIngestJobRemovesFromListAndCancelsOnGateway() = runTest {
+        val server = Server(json).apply {
+            ingestJobsListJson = """{
+              "jobs": [
+                {"job_id": "job-failed", "status": "failed", "title": "Broken Source", "error": "Timeout"},
+                {"job_id": "job-keep", "status": "ready_for_review", "title": "Ready Source"}
+              ]
+            }"""
+        }
+        val h = harness(server = server)
+        h.ready()
+        h.until { it.ingestJobs.size == 2 }
+
+        val cancelled = CompletableDeferred<String>()
+        h.server.onIngestCancelled = cancelled
+        h.vm.dismissIngestJob("job-failed")
+
+        assertEquals(listOf("job-keep"), h.vm.state.value.ingestJobs.map { it.jobId })
+        assertEquals(listOf("job-keep"), h.store.ingestJobsOf(gatewayA.gatewayUrl).map { it.jobId })
+        assertEquals("job-failed", withContext(Dispatchers.Default) { withTimeout(5_000) { cancelled.await() } })
+        assertTrue("job-failed" in h.server.cancelledIngestJobs)
     }
 }

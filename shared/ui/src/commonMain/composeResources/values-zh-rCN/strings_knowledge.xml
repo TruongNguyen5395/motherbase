@@ -174,4 +174,11 @@
     <string name="knowledge_ingest_warnings">警告</string>
     <string name="knowledge_ingest_unsupported">此网关的 Knowledge 插件尚不支持 AI 导入。请更新插件或切换为手动撰写。</string>
     <string name="knowledge_ingest_failed">导入失败</string>
+    <string name="knowledge_ingest_bg_running">AI 导入正在运行 (%1$d/%2$d)</string>
+    <string name="knowledge_ingest_bg_committing">正在保存导入笔记 (%1$d/%2$d)</string>
+    <string name="knowledge_ingest_bg_ready">导入计划已就绪，可开始审核</string>
+    <string name="knowledge_ingest_bg_failed">AI 导入失败</string>
+    <string name="knowledge_ingest_bg_open">打开</string>
+    <string name="knowledge_ingest_bg_dismiss">关闭</string>
+    <string name="knowledge_ingest_minimize_hint">正在后台运行。你可以离开此页面，稍后通过知识库横幅返回。</string>
 </resources>

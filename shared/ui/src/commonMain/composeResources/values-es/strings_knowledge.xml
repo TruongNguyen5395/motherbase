@@ -175,4 +175,11 @@
     <string name="knowledge_ingest_warnings">Advertencias</string>
     <string name="knowledge_ingest_unsupported">El complemento Knowledge de este gateway aún no admite la ingesta con IA. Actualiza el complemento o cambia a escritura manual.</string>
     <string name="knowledge_ingest_failed">Error en la ingesta</string>
+    <string name="knowledge_ingest_bg_running">Ingesta con IA en curso (%1$d/%2$d)</string>
+    <string name="knowledge_ingest_bg_committing">Guardando notas de la ingesta (%1$d/%2$d)</string>
+    <string name="knowledge_ingest_bg_ready">Plan de ingesta listo para revisar</string>
+    <string name="knowledge_ingest_bg_failed">Error en la ingesta con IA</string>
+    <string name="knowledge_ingest_bg_open">Abrir</string>
+    <string name="knowledge_ingest_bg_dismiss">Descartar</string>
+    <string name="knowledge_ingest_minimize_hint">Ejecutándose en segundo plano. Puedes salir de esta pantalla y volver desde el banner de Conocimiento.</string>
 </resources>

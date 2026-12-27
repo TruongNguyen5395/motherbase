@@ -11,6 +11,7 @@ import dev.hermeskotlin.core.knowledge.IngestCommitRequest
 import dev.hermeskotlin.core.knowledge.IngestCommitResult
 import dev.hermeskotlin.core.knowledge.IngestCreateCandidate
 import dev.hermeskotlin.core.knowledge.IngestJob
+import dev.hermeskotlin.core.knowledge.IngestJobSummary
 import dev.hermeskotlin.core.knowledge.IngestLanguage
 import dev.hermeskotlin.core.knowledge.IngestPlan
 import dev.hermeskotlin.core.knowledge.IngestPrunedCandidate
@@ -166,6 +167,11 @@ data class IngestUiState(
     val dirty: Boolean
         get() = phase != IngestPhase.Done &&
             (contextText.isNotBlank() || urls.isNotEmpty() || attachments.isNotEmpty() || plan != null)
+    internal val hasActiveJob: Boolean
+        get() = (phase == IngestPhase.Analyzing || phase == IngestPhase.Review || phase == IngestPhase.Committing) &&
+            !jobId.isNullOrBlank()
+    val isBackgroundActive: Boolean
+        get() = mode == CreateMode.Ingest && hasActiveJob
 }
 
 enum class KnowledgeErrorKind { MoreNotes, Save, Delete, Upload, Enrich }
@@ -192,6 +198,7 @@ data class KnowledgeUiState(
     val open: OpenNote? = null,
     val draft: NoteDraft? = null,
     val ingest: IngestUiState = IngestUiState(),
+    val ingestJobs: List<IngestJobSummary> = emptyList(),
     val saving: Boolean = false,
     val uploadingAsset: Boolean = false,
     val enrich: EnrichState = EnrichState(),
@@ -262,6 +269,7 @@ class KnowledgeViewModel(
     private var enrichJob: Job? = null
     private var ingestJob: Job? = null
     private var ingestPollJob: Job? = null
+    private var ingestJobsJob: Job? = null
     private var graphSeq = 0
     private var localSeq = 0
     private var graphJob: Job? = null
@@ -279,6 +287,12 @@ class KnowledgeViewModel(
             connected.collect { up ->
                 if (up && wasUp == false) reload()
                 wasUp = up
+            }
+        }
+        viewModelScope.launch {
+            store.ingestJobs.collect { map ->
+                val url = gateway ?: return@collect
+                _state.update { it.copy(ingestJobs = map[url].orEmpty()) }
             }
         }
     }
@@ -301,12 +315,16 @@ class KnowledgeViewModel(
         enrichJob?.cancel()
         ingestJob?.cancel()
         ingestPollJob?.cancel()
+        ingestJobsJob?.cancel()
         graphJob?.cancel()
         localJob?.cancel()
         graphSeq++
         localSeq++
         history = emptyList()
-        _state.value = KnowledgeUiState(availability = store.availabilityOf(target.gatewayUrl))
+        _state.value = KnowledgeUiState(
+            availability = store.availabilityOf(target.gatewayUrl),
+            ingestJobs = store.ingestJobsOf(target.gatewayUrl),
+        )
         reload()
     }
 
@@ -315,10 +333,21 @@ class KnowledgeViewModel(
         gateway ?: return
         loadList()
         loadTags()
+        refreshIngestJobs()
         _state.value.open?.takeIf { _state.value.draft == null }?.let { loadNote(it.slug) }
         if (_state.value.showGraph) loadGraph()
         _state.value.localGraph?.let { loadLocalGraph(it.slug, it.depth) }
         if (_state.value.availability == KnowledgeAvailability.Unknown) checkPlugin()
+    }
+
+    private fun refreshIngestJobs() {
+        val url = gateway ?: return
+        val mine = epoch
+        ingestJobsJob?.cancel()
+        ingestJobsJob = viewModelScope.launch {
+            store.refreshIngestJobs(url)
+            if (mine == epoch) _state.update { it.copy(ingestJobs = store.ingestJobsOf(url)) }
+        }
     }
 
     private fun checkPlugin() {
@@ -581,15 +610,18 @@ class KnowledgeViewModel(
     fun openNote(slug: String, summary: NoteSummary? = null) {
         val current = _state.value.open
         if (current != null && current.slug != slug) history = history + current.slug
-        ingestJob?.cancel()
-        ingestPollJob?.cancel()
-        ingestSeq++
-        activeIngestUploads = 0
+        val keepIngest = _state.value.ingest.hasActiveJob
+        if (!keepIngest) {
+            ingestJob?.cancel()
+            ingestPollJob?.cancel()
+            ingestSeq++
+            activeIngestUploads = 0
+        }
         _state.update {
             it.copy(
                 open = it.open?.takeIf { o -> o.slug == slug } ?: OpenNote(slug, summary = summary),
                 draft = null,
-                ingest = IngestUiState(),
+                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Ingest) else IngestUiState(),
                 confirmDelete = false,
             )
         }
@@ -661,14 +693,17 @@ class KnowledgeViewModel(
         val tag = _state.value.tag
         enrichJob?.cancel()
         enrichSeq++
-        ingestJob?.cancel()
-        ingestPollJob?.cancel()
-        ingestSeq++
-        activeIngestUploads = 0
+        val keepIngest = _state.value.ingest.hasActiveJob
+        if (!keepIngest) {
+            ingestJob?.cancel()
+            ingestPollJob?.cancel()
+            ingestSeq++
+            activeIngestUploads = 0
+        }
         _state.update {
             it.copy(
                 draft = NoteDraft(title = title, wantedSlug = slug, tags = listOfNotNull(tag), session = ++sessions),
-                ingest = IngestUiState(session = ++ingestSessions),
+                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Manual) else IngestUiState(session = ++ingestSessions),
                 titleMissing = false,
                 saving = false,
                 uploadingAsset = false,
@@ -681,17 +716,20 @@ class KnowledgeViewModel(
         val note = _state.value.open?.detail?.note ?: return
         enrichJob?.cancel()
         enrichSeq++
-        ingestJob?.cancel()
-        ingestPollJob?.cancel()
-        ingestSeq++
-        activeIngestUploads = 0
+        val keepIngest = _state.value.ingest.hasActiveJob
+        if (!keepIngest) {
+            ingestJob?.cancel()
+            ingestPollJob?.cancel()
+            ingestSeq++
+            activeIngestUploads = 0
+        }
         _state.update {
             it.copy(
                 draft = NoteDraft(
                     slug = note.slug, title = note.title, body = note.body, type = note.type,
                     tags = note.tags, original = note, session = ++sessions,
                 ),
-                ingest = IngestUiState(),
+                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Manual) else IngestUiState(),
                 titleMissing = false,
                 saving = false,
                 uploadingAsset = false,
@@ -903,6 +941,10 @@ class KnowledgeViewModel(
     fun cancelEdit() {
         val s = _state.value
         val draft = s.draft ?: return
+        if (s.ingest.isBackgroundActive) {
+            _state.update { it.copy(draft = null, confirmDiscard = false, titleMissing = false) }
+            return
+        }
         val ingestDirty = s.ingest.mode == CreateMode.Ingest && s.ingest.dirty
         if ((draft.dirty || ingestDirty) && !s.saving) _state.update { it.copy(confirmDiscard = true) }
         else discardDraft()
@@ -911,14 +953,17 @@ class KnowledgeViewModel(
     fun discardDraft() {
         enrichJob?.cancel()
         enrichSeq++
-        ingestJob?.cancel()
-        ingestPollJob?.cancel()
-        ingestSeq++
-        activeIngestUploads = 0
+        val keepIngest = _state.value.ingest.hasActiveJob
+        if (!keepIngest) {
+            ingestJob?.cancel()
+            ingestPollJob?.cancel()
+            ingestSeq++
+            activeIngestUploads = 0
+        }
         _state.update {
             it.copy(
                 draft = null,
-                ingest = IngestUiState(),
+                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Ingest) else IngestUiState(),
                 confirmDiscard = false,
                 titleMissing = false,
                 saving = false,
@@ -965,14 +1010,17 @@ class KnowledgeViewModel(
                     val previous = _state.value.open?.takeIf { it.slug == note.slug }?.detail
                     enrichJob?.cancel()
                     enrichSeq++
-                    ingestJob?.cancel()
-                    ingestPollJob?.cancel()
-                    ingestSeq++
-                    activeIngestUploads = 0
+                    val keepIngest = _state.value.ingest.hasActiveJob
+                    if (!keepIngest) {
+                        ingestJob?.cancel()
+                        ingestPollJob?.cancel()
+                        ingestSeq++
+                        activeIngestUploads = 0
+                    }
                     _state.update {
                         it.copy(
                             draft = null,
-                            ingest = IngestUiState(),
+                            ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Ingest) else IngestUiState(),
                             saving = false,
                             uploadingAsset = false,
                             enrich = EnrichState(),
@@ -1137,7 +1185,7 @@ class KnowledgeViewModel(
             when {
                 result is ApiResult.Success -> {
                     val job = result.value
-                    val terminal = applyAnalyzeSnapshot(job)
+                    val terminal = applyAnalyzeSnapshot(url, job)
                     if (!terminal) {
                         val resolvedId = job.jobId.ifBlank { _state.value.ingest.jobId.orEmpty() }
                         if (resolvedId.isBlank()) {
@@ -1178,9 +1226,10 @@ class KnowledgeViewModel(
                 if (mine != epoch || seq != ingestSeq) return@launch
                 when (val res = api.getIngestJob(url, jobId)) {
                     is ApiResult.Success -> {
-                        if (applyAnalyzeSnapshot(res.value)) return@launch
+                        if (applyAnalyzeSnapshot(url, res.value, fallbackJobId = jobId)) return@launch
                     }
                     else -> {
+                        if (res.isMissing) store.removeIngestJob(url, jobId)
                         failed(res) { why ->
                             copy(ingest = ingest.copy(phase = IngestPhase.Input, error = why ?: ""))
                         }
@@ -1192,88 +1241,116 @@ class KnowledgeViewModel(
     }
 
     /** Applies a Step-1 job snapshot; returns true when polling should stop. */
-    private fun applyAnalyzeSnapshot(job: IngestJob): Boolean = when (job.status) {
-        "ready_for_review" -> {
-            val plan = job.plan
-            if (plan == null) {
+    private fun applyAnalyzeSnapshot(url: GatewayUrl, job: IngestJob, fallbackJobId: String = ""): Boolean {
+        val resolvedId = job.jobId.ifBlank { fallbackJobId }.ifBlank { _state.value.ingest.jobId.orEmpty() }
+        val normalizedJob = if (job.jobId.isBlank() && resolvedId.isNotBlank()) job.copy(jobId = resolvedId) else job
+        return when (job.status) {
+            "ready_for_review" -> {
+                val plan = job.plan
+                if (plan == null) {
+                    val err = job.error ?: "Empty ingest plan."
+                    if (resolvedId.isNotBlank()) {
+                        store.syncIngestJob(
+                            url,
+                            normalizedJob.copy(status = "failed", error = err)
+                                .toSummary(ingestFallbackTitle(url, resolvedId)),
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            ingest = it.ingest.copy(
+                                phase = IngestPhase.Input,
+                                jobId = resolvedId.ifBlank { it.ingest.jobId },
+                                step = job.step,
+                                warnings = job.warnings,
+                                error = err,
+                            ),
+                        )
+                    }
+                } else {
+                    if (resolvedId.isNotBlank()) {
+                        store.syncIngestJob(url, normalizedJob.toSummary(ingestFallbackTitle(url, resolvedId)))
+                    }
+                    val defaultTags = plan.suggestedNewTags
+                        .map { it.name }
+                        .filter { it.isNotBlank() }
+                        .toSet()
+                    _state.update {
+                        it.copy(
+                            ingest = it.ingest.copy(
+                                phase = IngestPhase.Review,
+                                jobId = resolvedId.ifBlank { it.ingest.jobId },
+                                step = job.step,
+                                progressCurrent = job.progressCurrent,
+                                progressTotal = job.progressTotal,
+                                warnings = job.warnings,
+                                plan = plan,
+                                creates = plan.creates,
+                                updates = plan.updates,
+                                pruned = plan.pruned,
+                                approvedNewTags = defaultTags,
+                                error = null,
+                            ),
+                        )
+                    }
+                }
+                true
+            }
+            "failed" -> {
+                val err = job.error ?: "Ingest analysis failed."
+                if (resolvedId.isNotBlank()) {
+                    store.syncIngestJob(
+                        url,
+                        normalizedJob.copy(error = err).toSummary(ingestFallbackTitle(url, resolvedId)),
+                    )
+                }
                 _state.update {
                     it.copy(
                         ingest = it.ingest.copy(
                             phase = IngestPhase.Input,
-                            jobId = job.jobId.ifBlank { it.ingest.jobId },
+                            jobId = resolvedId.ifBlank { it.ingest.jobId },
                             step = job.step,
                             warnings = job.warnings,
-                            error = job.error ?: "Empty ingest plan.",
+                            error = err,
                         ),
                     )
                 }
-            } else {
-                val defaultTags = plan.suggestedNewTags
-                    .map { it.name }
-                    .filter { it.isNotBlank() }
-                    .toSet()
+                true
+            }
+            "cancelled" -> {
+                if (resolvedId.isNotBlank()) {
+                    store.syncIngestJob(url, normalizedJob.toSummary(ingestFallbackTitle(url, resolvedId)))
+                }
                 _state.update {
                     it.copy(
                         ingest = it.ingest.copy(
-                            phase = IngestPhase.Review,
-                            jobId = job.jobId.ifBlank { it.ingest.jobId },
-                            step = job.step,
-                            progressCurrent = job.progressCurrent,
-                            progressTotal = job.progressTotal,
-                            warnings = job.warnings,
-                            plan = plan,
-                            creates = plan.creates,
-                            updates = plan.updates,
-                            pruned = plan.pruned,
-                            approvedNewTags = defaultTags,
+                            phase = IngestPhase.Input,
+                            jobId = null,
+                            step = "",
                             error = null,
                         ),
                     )
                 }
+                true
             }
-            true
-        }
-        "failed" -> {
-            _state.update {
-                it.copy(
-                    ingest = it.ingest.copy(
-                        phase = IngestPhase.Input,
-                        jobId = job.jobId.ifBlank { it.ingest.jobId },
-                        step = job.step,
-                        warnings = job.warnings,
-                        error = job.error ?: "Ingest analysis failed.",
-                    ),
-                )
+            else -> {
+                if (resolvedId.isNotBlank()) {
+                    store.syncIngestJob(url, normalizedJob.toSummary(ingestFallbackTitle(url, resolvedId)))
+                }
+                _state.update {
+                    it.copy(
+                        ingest = it.ingest.copy(
+                            phase = IngestPhase.Analyzing,
+                            jobId = resolvedId.ifBlank { it.ingest.jobId },
+                            step = job.step,
+                            progressCurrent = job.progressCurrent,
+                            progressTotal = job.progressTotal,
+                            warnings = job.warnings,
+                        ),
+                    )
+                }
+                false
             }
-            true
-        }
-        "cancelled" -> {
-            _state.update {
-                it.copy(
-                    ingest = it.ingest.copy(
-                        phase = IngestPhase.Input,
-                        jobId = null,
-                        step = "",
-                        error = null,
-                    ),
-                )
-            }
-            true
-        }
-        else -> {
-            _state.update {
-                it.copy(
-                    ingest = it.ingest.copy(
-                        phase = IngestPhase.Analyzing,
-                        jobId = job.jobId.ifBlank { it.ingest.jobId },
-                        step = job.step,
-                        progressCurrent = job.progressCurrent,
-                        progressTotal = job.progressTotal,
-                        warnings = job.warnings,
-                    ),
-                )
-            }
-            false
         }
     }
 
@@ -1412,30 +1489,61 @@ class KnowledgeViewModel(
             newTags = approvedNewTagProposals,
         )
 
+        val totalCommitItems = approvedCreates.size + approvedUpdates.size
         _state.update {
             it.copy(
                 ingest = it.ingest.copy(
                     phase = IngestPhase.Committing,
                     step = "",
                     progressCurrent = 0,
-                    progressTotal = approvedCreates.size + approvedUpdates.size,
+                    progressTotal = totalCommitItems,
                     error = null,
                 ),
             )
         }
+        store.syncIngestJob(
+            url,
+            IngestJobSummary(
+                jobId = jobId,
+                status = "committing",
+                step = "",
+                progressCurrent = 0,
+                progressTotal = totalCommitItems,
+                language = cur.language.key,
+                title = ingestFallbackTitle(url, jobId),
+            ),
+        )
         ingestJob = viewModelScope.launch {
             val res = api.commitIngestJob(url, jobId, request)
             if (mine != epoch || seq != ingestSeq) return@launch
             when (res) {
                 is ApiResult.Success -> {
                     val job = res.value
-                    val terminal = applyCommitSnapshot(job)
+                    val terminal = applyCommitSnapshot(url, job, fallbackJobId = jobId)
                     if (!terminal) {
                         pollCommitJob(url, mine, seq, job.jobId.ifBlank { jobId })
                     }
                 }
-                else -> failed(res) { why ->
-                    copy(ingest = ingest.copy(phase = IngestPhase.Review, error = why ?: ""))
+                else -> {
+                    if (res.isMissing) {
+                        store.removeIngestJob(url, jobId)
+                    } else if (cur.plan != null) {
+                        store.syncIngestJob(
+                            url,
+                            IngestJobSummary(
+                                jobId = jobId,
+                                status = "ready_for_review",
+                                step = cur.step,
+                                progressCurrent = cur.progressCurrent,
+                                progressTotal = cur.progressTotal,
+                                language = cur.language.key,
+                                title = ingestFallbackTitle(url, jobId),
+                            ),
+                        )
+                    }
+                    failed(res) { why ->
+                        copy(ingest = ingest.copy(phase = IngestPhase.Review, error = why ?: ""))
+                    }
                 }
             }
         }
@@ -1449,9 +1557,10 @@ class KnowledgeViewModel(
                 if (mine != epoch || seq != ingestSeq) return@launch
                 when (val res = api.getIngestJob(url, jobId)) {
                     is ApiResult.Success -> {
-                        if (applyCommitSnapshot(res.value)) return@launch
+                        if (applyCommitSnapshot(url, res.value, fallbackJobId = jobId)) return@launch
                     }
                     else -> {
+                        if (res.isMissing) store.removeIngestJob(url, jobId)
                         failed(res) { why ->
                             copy(ingest = ingest.copy(phase = IngestPhase.Review, error = why ?: ""))
                         }
@@ -1463,66 +1572,112 @@ class KnowledgeViewModel(
     }
 
     /** Applies a Step-2 job snapshot; returns true when polling should stop. */
-    private fun applyCommitSnapshot(job: IngestJob): Boolean = when (job.status) {
-        "completed" -> {
-            _state.update {
-                it.copy(
-                    ingest = it.ingest.copy(
-                        phase = IngestPhase.Done,
-                        jobId = job.jobId.ifBlank { it.ingest.jobId },
-                        step = job.step,
-                        progressCurrent = job.progressCurrent,
-                        progressTotal = job.progressTotal,
-                        warnings = job.warnings,
-                        result = job.result ?: IngestCommitResult(),
-                        error = null,
-                    ),
-                )
+    private fun applyCommitSnapshot(url: GatewayUrl, job: IngestJob, fallbackJobId: String = ""): Boolean {
+        val resolvedId = job.jobId.ifBlank { fallbackJobId }.ifBlank { _state.value.ingest.jobId.orEmpty() }
+        val normalizedJob = if (job.jobId.isBlank() && resolvedId.isNotBlank()) job.copy(jobId = resolvedId) else job
+        return when (job.status) {
+            "completed" -> {
+                if (resolvedId.isNotBlank()) {
+                    store.syncIngestJob(url, normalizedJob.toSummary(ingestFallbackTitle(url, resolvedId)))
+                }
+                _state.update {
+                    it.copy(
+                        ingest = it.ingest.copy(
+                            phase = IngestPhase.Done,
+                            jobId = resolvedId.ifBlank { it.ingest.jobId },
+                            step = job.step,
+                            progressCurrent = job.progressCurrent,
+                            progressTotal = job.progressTotal,
+                            warnings = job.warnings,
+                            result = job.result ?: IngestCommitResult(),
+                            error = null,
+                        ),
+                    )
+                }
+                loadList()
+                loadTags()
+                if (_state.value.showGraph) loadGraph()
+                true
             }
-            loadList()
-            loadTags()
-            if (_state.value.showGraph) loadGraph()
-            true
-        }
-        "failed" -> {
-            _state.update {
-                it.copy(
-                    ingest = it.ingest.copy(
-                        phase = IngestPhase.Review,
-                        step = job.step,
-                        warnings = job.warnings,
-                        error = job.error ?: "Ingest commit failed.",
-                    ),
-                )
+            "failed" -> {
+                val err = job.error ?: "Ingest commit failed."
+                if (resolvedId.isNotBlank()) {
+                    store.syncIngestJob(
+                        url,
+                        normalizedJob.copy(error = err).toSummary(ingestFallbackTitle(url, resolvedId)),
+                    )
+                }
+                _state.update {
+                    val fallbackPlan = it.ingest.plan ?: job.plan
+                    val nextPhase = if (fallbackPlan != null) IngestPhase.Review else IngestPhase.Input
+                    val defaultTags = if (it.ingest.plan == null && fallbackPlan != null) {
+                        fallbackPlan.suggestedNewTags.map { t -> t.name }.filter { n -> n.isNotBlank() }.toSet()
+                    } else {
+                        it.ingest.approvedNewTags
+                    }
+                    it.copy(
+                        ingest = it.ingest.copy(
+                            phase = nextPhase,
+                            plan = fallbackPlan,
+                            creates = if (it.ingest.plan == null && fallbackPlan != null) fallbackPlan.creates else it.ingest.creates,
+                            updates = if (it.ingest.plan == null && fallbackPlan != null) fallbackPlan.updates else it.ingest.updates,
+                            pruned = if (it.ingest.plan == null && fallbackPlan != null) fallbackPlan.pruned else it.ingest.pruned,
+                            approvedNewTags = defaultTags,
+                            step = job.step,
+                            warnings = job.warnings,
+                            error = err,
+                        ),
+                    )
+                }
+                true
             }
-            true
-        }
-        "cancelled" -> {
-            _state.update {
-                it.copy(
-                    ingest = it.ingest.copy(
-                        phase = IngestPhase.Review,
-                        step = "",
-                        error = null,
-                    ),
-                )
+            "cancelled" -> {
+                if (resolvedId.isNotBlank()) {
+                    store.syncIngestJob(url, normalizedJob.toSummary(ingestFallbackTitle(url, resolvedId)))
+                }
+                _state.update {
+                    val fallbackPlan = it.ingest.plan ?: job.plan
+                    val nextPhase = if (fallbackPlan != null) IngestPhase.Review else IngestPhase.Input
+                    it.copy(
+                        ingest = it.ingest.copy(
+                            phase = nextPhase,
+                            plan = fallbackPlan,
+                            step = "",
+                            error = null,
+                        ),
+                    )
+                }
+                true
             }
-            true
-        }
-        else -> {
-            _state.update {
-                it.copy(
-                    ingest = it.ingest.copy(
-                        phase = IngestPhase.Committing,
-                        jobId = job.jobId.ifBlank { it.ingest.jobId },
-                        step = job.step,
-                        progressCurrent = job.progressCurrent,
-                        progressTotal = job.progressTotal,
-                        warnings = job.warnings,
-                    ),
-                )
+            else -> {
+                if (resolvedId.isNotBlank()) {
+                    store.syncIngestJob(url, normalizedJob.toSummary(ingestFallbackTitle(url, resolvedId)))
+                }
+                _state.update {
+                    val fallbackPlan = it.ingest.plan ?: job.plan
+                    val defaultTags = if (it.ingest.plan == null && fallbackPlan != null) {
+                        fallbackPlan.suggestedNewTags.map { t -> t.name }.filter { n -> n.isNotBlank() }.toSet()
+                    } else {
+                        it.ingest.approvedNewTags
+                    }
+                    it.copy(
+                        ingest = it.ingest.copy(
+                            phase = IngestPhase.Committing,
+                            jobId = resolvedId.ifBlank { it.ingest.jobId },
+                            plan = fallbackPlan,
+                            creates = if (it.ingest.plan == null && fallbackPlan != null) fallbackPlan.creates else it.ingest.creates,
+                            updates = if (it.ingest.plan == null && fallbackPlan != null) fallbackPlan.updates else it.ingest.updates,
+                            pruned = if (it.ingest.plan == null && fallbackPlan != null) fallbackPlan.pruned else it.ingest.pruned,
+                            approvedNewTags = defaultTags,
+                            step = job.step,
+                            progressCurrent = job.progressCurrent,
+                            progressTotal = job.progressTotal,
+                            warnings = job.warnings,
+                        ),
+                    )
+                }
+                false
             }
-            false
         }
     }
 
@@ -1550,10 +1705,167 @@ class KnowledgeViewModel(
             )
         }
         if (url != null && activeJobId != null) {
+            store.removeIngestJob(url, activeJobId)
             viewModelScope.launch {
                 api.cancelIngestJob(url, activeJobId)
             }
         }
+    }
+
+    /** Brings a minimized in-memory ingest job back to front or fetches and resumes a server-side job by [jobId]. */
+    fun resumeIngestJob(jobId: String) {
+        val cleanId = jobId.trim()
+        if (cleanId.isEmpty()) return
+        val url = gateway ?: return
+        val cur = _state.value
+        val existing = cur.ingest
+        val canBringToFront = existing.jobId == cleanId && (
+            (existing.phase == IngestPhase.Review && existing.plan != null) ||
+                existing.phase == IngestPhase.Analyzing ||
+                existing.phase == IngestPhase.Committing
+            )
+        if (canBringToFront) {
+            if (cur.draft?.original != null) {
+                enrichJob?.cancel()
+                enrichSeq++
+            }
+            _state.update { s ->
+                s.copy(
+                    draft = s.draft?.takeIf { it.original == null } ?: NoteDraft(session = ++sessions),
+                    ingest = s.ingest.copy(mode = CreateMode.Ingest),
+                    confirmDiscard = false,
+                    titleMissing = false,
+                    enrich = if (s.draft?.original != null) EnrichState() else s.enrich,
+                )
+            }
+            return
+        }
+
+        val mine = epoch
+        val seq = ++ingestSeq
+        ingestJob?.cancel()
+        ingestPollJob?.cancel()
+        enrichJob?.cancel()
+        enrichSeq++
+        activeIngestUploads = 0
+        val cached = store.ingestJobsOf(url).firstOrNull { it.jobId == cleanId }
+        _state.update { s ->
+            s.copy(
+                draft = s.draft?.takeIf { it.original == null } ?: NoteDraft(session = ++sessions),
+                ingest = IngestUiState(
+                    mode = CreateMode.Ingest,
+                    phase = IngestPhase.Analyzing,
+                    language = cached?.language?.takeIf { it.isNotBlank() }?.let { IngestLanguage.of(it) } ?: s.ingest.language,
+                    crossCheck = s.ingest.crossCheck,
+                    webSearch = s.ingest.webSearch,
+                    jobId = cleanId,
+                    step = cached?.step.orEmpty(),
+                    progressCurrent = cached?.progressCurrent ?: 0,
+                    progressTotal = cached?.progressTotal ?: 0,
+                    error = null,
+                    session = ++ingestSessions,
+                ),
+                confirmDiscard = false,
+                titleMissing = false,
+                saving = false,
+                uploadingAsset = false,
+                enrich = EnrichState(),
+            )
+        }
+        ingestJob = viewModelScope.launch {
+            val res = api.getIngestJob(url, cleanId)
+            if (mine != epoch || seq != ingestSeq) return@launch
+            when {
+                res is ApiResult.Success -> {
+                    val job = res.value
+                    if (job.language.isNotBlank()) {
+                        _state.update { it.copy(ingest = it.ingest.copy(language = IngestLanguage.of(job.language))) }
+                    }
+                    when (job.status) {
+                        "committing" -> {
+                            val terminal = applyCommitSnapshot(url, job, fallbackJobId = cleanId)
+                            if (!terminal) {
+                                pollCommitJob(url, mine, seq, job.jobId.ifBlank { cleanId })
+                            }
+                        }
+                        "completed" -> {
+                            applyCommitSnapshot(url, job, fallbackJobId = cleanId)
+                        }
+                        else -> {
+                            val terminal = applyAnalyzeSnapshot(url, job, fallbackJobId = cleanId)
+                            if (!terminal) {
+                                pollAnalyzeJob(url, mine, seq, job.jobId.ifBlank { cleanId })
+                            }
+                        }
+                    }
+                }
+                res is ApiResult.Failed && res.status == 404 -> {
+                    store.removeIngestJob(url, cleanId)
+                    failed(res) { why ->
+                        copy(ingest = ingest.copy(phase = IngestPhase.Input, jobId = null, error = why ?: ""))
+                    }
+                }
+                else -> {
+                    failed(res) { why ->
+                        copy(ingest = ingest.copy(phase = IngestPhase.Input, error = why ?: ""))
+                    }
+                }
+            }
+        }
+    }
+
+    /** Dismisses an ingest job from the active list, cancels it on the gateway, and resets local state if it matches. */
+    fun dismissIngestJob(jobId: String) {
+        val cleanId = jobId.trim()
+        if (cleanId.isEmpty()) return
+        val url = gateway ?: return
+        store.removeIngestJob(url, cleanId)
+        val remaining = store.ingestJobsOf(url)
+        if (_state.value.ingest.jobId == cleanId) {
+            ingestSeq++
+            ingestJob?.cancel()
+            ingestPollJob?.cancel()
+            activeIngestUploads = 0
+            _state.update { s ->
+                s.copy(
+                    ingestJobs = remaining,
+                    ingest = IngestUiState(
+                        mode = s.ingest.mode,
+                        language = s.ingest.language,
+                        crossCheck = s.ingest.crossCheck,
+                        webSearch = s.ingest.webSearch,
+                        session = ++ingestSessions,
+                    ),
+                )
+            }
+        } else {
+            _state.update { it.copy(ingestJobs = remaining) }
+        }
+        viewModelScope.launch {
+            api.cancelIngestJob(url, cleanId)
+        }
+    }
+
+    private fun IngestJob.toSummary(fallbackTitle: String): IngestJobSummary = IngestJobSummary(
+        jobId = jobId,
+        status = status,
+        step = step,
+        progressCurrent = progressCurrent,
+        progressTotal = progressTotal,
+        language = language,
+        title = plan?.sourceTitle?.takeIf { it.isNotBlank() }
+            ?: result?.sourceTitle?.takeIf { it.isNotBlank() }
+            ?: fallbackTitle,
+        error = error,
+    )
+
+    private fun ingestFallbackTitle(url: GatewayUrl, jobId: String): String {
+        val cur = _state.value.ingest
+        return cur.plan?.sourceTitle?.takeIf { it.isNotBlank() }
+            ?: store.ingestJobsOf(url).firstOrNull { it.jobId == jobId }?.title?.takeIf { it.isNotBlank() }
+            ?: cur.urls.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: cur.attachments.firstOrNull()?.filename?.takeIf { it.isNotBlank() }
+            ?: cur.contextText.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
     }
 
     /** Resets the ingest flow to a fresh Input session while keeping the selected language and options. */

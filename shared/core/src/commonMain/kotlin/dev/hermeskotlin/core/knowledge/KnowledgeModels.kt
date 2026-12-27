@@ -352,6 +352,25 @@ data class IngestJob(
     val error: String? = null,
 )
 
+/** Compact summary of an async AI Ingest job returned by `GET /ingest/jobs`. */
+@Serializable
+data class IngestJobSummary(
+    @SerialName("job_id") val jobId: String = "",
+    val status: String = "",
+    val step: String = "",
+    @SerialName("progress_current") val progressCurrent: Int = 0,
+    @SerialName("progress_total") val progressTotal: Int = 0,
+    val language: String = IngestLanguage.Vi.key,
+    val title: String = "",
+    val error: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+) {
+    val isRunning: Boolean get() = status == "queued" || status == "running" || status == "analyzing" || status == "committing"
+    val isReadyForReview: Boolean get() = status == "ready_for_review"
+    val isFailed: Boolean get() = status == "failed"
+}
+
 /** Request payload for Step 1 (`POST /ingest/analyze`). */
 data class IngestAnalyzeRequest(
     val context: String = "",

@@ -54,6 +54,9 @@ private data class TypeEnvelope(val type: KnowledgeTypeInfo = KnowledgeTypeInfo(
 @Serializable
 private data class CitationsEnvelope(val citations: List<Citation> = emptyList())
 
+@Serializable
+private data class IngestJobsEnvelope(val jobs: List<IngestJobSummary> = emptyList())
+
 /** A picture a note shows: its bytes and the type the gateway said they have. */
 class KnowledgeAsset(val bytes: ByteArray, val contentType: String?)
 
@@ -290,6 +293,18 @@ class KnowledgeApi(private val client: HttpClient) {
             )
         }
     }.map { lenientJson.decodeFromString<IngestJob>(it.bodyAsText()) }
+
+    /** Lists active or recently failed AI Ingest jobs (`GET /ingest/jobs`). */
+    suspend fun listIngestJobs(
+        url: GatewayUrl,
+        activeOnly: Boolean = true,
+        limit: Int = 10,
+    ): ApiResult<List<IngestJobSummary>> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/ingest/jobs")) {
+            parameter("active_only", activeOnly)
+            parameter("limit", limit)
+        }
+    }.map { lenientJson.decodeFromString<IngestJobsEnvelope>(it.bodyAsText()).jobs }
 
     /** Polls the current state of an ingest job (`GET /ingest/jobs/{jobId}`). */
     suspend fun getIngestJob(url: GatewayUrl, jobId: String): ApiResult<IngestJob> = apiCall {

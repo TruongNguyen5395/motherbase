@@ -428,6 +428,10 @@ fun SessionsSidebar(
     val knowledgeAvailability by knowledgeStore.availability.collectAsStateWithLifecycle()
     val knowledgeJump by knowledgeStore.pendingOpen.collectAsStateWithLifecycle()
     val knowledgeAvailable = knowledgeAvailability[gateway.gatewayUrl] == KnowledgeAvailability.Present
+    val allKnowledgeJobs by knowledgeStore.ingestJobs.collectAsStateWithLifecycle()
+    val knowledgeJobs = allKnowledgeJobs[gateway.gatewayUrl].orEmpty()
+    val knowledgeBusy = knowledgeJobs.any { it.isRunning }
+    val knowledgeReadyCount = knowledgeJobs.count { it.isReadyForReview }
     val navPages = remember(settings?.sidebarNav, settings?.sidebarNavHidden, knowledgeAvailable) {
         shownNavPages(settings, isDesktop).filter { it != SidebarPage.Knowledge || knowledgeAvailable }
     }
@@ -652,6 +656,15 @@ fun SessionsSidebar(
 
     LaunchedEffect(gateway, isConnected) {
         if (isConnected) knowledgeStore.check(gateway.gatewayUrl)
+    }
+    LaunchedEffect(gateway) {
+        knowledgeStore.refreshIngestJobs(gateway.gatewayUrl)
+    }
+    LaunchedEffect(gateway, knowledgeBusy) {
+        while (knowledgeBusy) {
+            delay(5_000)
+            knowledgeStore.refreshIngestJobs(gateway.gatewayUrl)
+        }
     }
 
     LaunchedEffect(knowledgeJump, activeGatewayUrl) {
@@ -1044,7 +1057,13 @@ fun SessionsSidebar(
                         closePages()
                         calendarOpen = true
                     }
-                    SidebarPage.Knowledge -> NavLink(icon, label, selected = pageInMain && knowledgeOpen) {
+                    SidebarPage.Knowledge -> NavLink(
+                        icon,
+                        label,
+                        badge = knowledgeReadyCount,
+                        busy = knowledgeBusy,
+                        selected = pageInMain && knowledgeOpen,
+                    ) {
                         closePages()
                         knowledgeOpen = true
                     }
@@ -1961,6 +1980,7 @@ internal class NavLink(
     val icon: ImageVector,
     val label: String,
     val badge: Int = 0,
+    val busy: Boolean = false,
     val selected: Boolean = false,
     /** Its keys, shown at the row's end on the desktop as a menu shows them. */
     val keys: String? = null,
@@ -2085,6 +2105,9 @@ private fun NavTile(link: NavLink, modifier: Modifier = Modifier) {
             )
             if (isDesktop && link.keys != null) {
                 Text(keysLabel(link.keys), style = Theme[typography][caption], color = Theme[colors][textTertiary], maxLines = 1)
+            }
+            if (link.busy) {
+                Spinner(Modifier.size(13.dp))
             }
             if (link.badge > 0) {
                 val unread = pluralStringResource(Res.plurals.sessions_unread_count, link.badge, link.badge)

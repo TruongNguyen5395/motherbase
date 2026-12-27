@@ -175,4 +175,11 @@
     <string name="knowledge_ingest_warnings">Warnungen</string>
     <string name="knowledge_ingest_unsupported">Das Knowledge-Plugin dieses Gateways unterstützt KI-Import noch nicht. Aktualisiere das Plugin oder wechsle zum manuellen Schreiben.</string>
     <string name="knowledge_ingest_failed">Import fehlgeschlagen</string>
+    <string name="knowledge_ingest_bg_running">KI-Import läuft (%1$d/%2$d)</string>
+    <string name="knowledge_ingest_bg_committing">Importnotizen werden gespeichert (%1$d/%2$d)</string>
+    <string name="knowledge_ingest_bg_ready">Importplan bereit zur Prüfung</string>
+    <string name="knowledge_ingest_bg_failed">KI-Import fehlgeschlagen</string>
+    <string name="knowledge_ingest_bg_open">Öffnen</string>
+    <string name="knowledge_ingest_bg_dismiss">Schließen</string>
+    <string name="knowledge_ingest_minimize_hint">Läuft im Hintergrund. Du kannst diesen Bildschirm verlassen und über das Wissen-Banner zurückkehren.</string>
 </resources>
