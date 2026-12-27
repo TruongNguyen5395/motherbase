@@ -92,6 +92,7 @@ class KnowledgeViewModelTest {
             """{"job_id":"job-1","status":"committing","step":"writing","progress_current":1,"progress_total":2,"language":"vi"}"""
         var lastCommitBody: String? = null
         val cancelledIngestJobs = mutableListOf<String>()
+        var onIngestCancelled: CompletableDeferred<String>? = null
 
         fun summary(slug: String): String {
             val (title, type, tags) = notes.getValue(slug)
@@ -170,7 +171,9 @@ class KnowledgeViewModelTest {
             respond(payload, HttpStatusCode.OK, json)
         }
         path.startsWith("ingest/jobs/") && req.method == HttpMethod.Delete -> {
-            server.cancelledIngestJobs += path.removePrefix("ingest/jobs/")
+            val jobId = path.removePrefix("ingest/jobs/")
+            server.cancelledIngestJobs += jobId
+            server.onIngestCancelled?.complete(jobId)
             respond("""{"cancelled":true}""", HttpStatusCode.OK, json)
         }
         path == "enrich" && req.method == HttpMethod.Post -> {
@@ -1072,10 +1075,13 @@ class KnowledgeViewModelTest {
         h.vm.startIngestAnalyze()
         h.until { it.ingest.phase == IngestPhase.Analyzing && it.ingest.jobId == "job-1" }
 
+        val cancelled = CompletableDeferred<String>()
+        h.server.onIngestCancelled = cancelled
         h.vm.cancelIngest()
         assertEquals(IngestPhase.Input, h.vm.state.value.ingest.phase)
         assertNull(h.vm.state.value.ingest.jobId)
-        h.until { "job-1" in h.server.cancelledIngestJobs }
+        assertEquals("job-1", withContext(Dispatchers.Default) { withTimeout(5_000) { cancelled.await() } })
+        assertTrue("job-1" in h.server.cancelledIngestJobs)
     }
 
     @Test
