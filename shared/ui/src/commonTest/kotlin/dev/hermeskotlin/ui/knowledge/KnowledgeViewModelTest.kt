@@ -299,7 +299,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun bindingLoadsTheNotesAndTheTagsMostUsedFirst() = runTest {
+    fun bindingLoadsTheNotesAndTheTagsMostUsedFirst() = runVmTest {
         val h = harness()
         val s = h.ready()
         assertEquals(listOf("deep-work", "morning-run", "flow"), s.notes.map { it.slug })
@@ -313,7 +313,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun searchWaitsForTheUserToStopTypingAndAsksOnce() = runTest {
+    fun searchWaitsForTheUserToStopTypingAndAsksOnce() = runVmTest {
         val h = harness()
         h.ready()
         h.server.log.clear()
@@ -332,7 +332,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun anOlderSearchAnswerNeverReplacesANewerOne() = runTest {
+    fun anOlderSearchAnswerNeverReplacesANewerOne() = runVmTest {
         val h = harness()
         h.ready()
         val slow = h.server.hold("type=concept")
@@ -347,7 +347,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun tagTypeAndSortGoToTheGatewayAndClearOnRequest() = runTest {
+    fun tagTypeAndSortGoToTheGatewayAndClearOnRequest() = runVmTest {
         val h = harness()
         h.ready()
         h.server.log.clear()
@@ -365,7 +365,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun openingANoteLoadsItWithItsBacklinks() = runTest {
+    fun openingANoteLoadsItWithItsBacklinks() = runVmTest {
         val h = harness()
         val s = h.ready()
         h.vm.openNote("deep-work", s.notes.first())
@@ -376,7 +376,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aLinkToANoteThatDoesNotExistSaysSoAndOffersToWriteIt() = runTest {
+    fun aLinkToANoteThatDoesNotExistSaysSoAndOffersToWriteIt() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.openNote("not-written-yet")
@@ -389,7 +389,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun backStepsOutOfALinkedNoteToTheOneItWasLinkedFrom() = runTest {
+    fun backStepsOutOfALinkedNoteToTheOneItWasLinkedFrom() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.openNote("deep-work")
@@ -404,7 +404,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun creatingANoteSavesItOnceEvenOnADoubleTapAndOpensIt() = runTest {
+    fun creatingANoteSavesItOnceEvenOnADoubleTapAndOpensIt() = runVmTest {
         val h = harness()
         h.ready()
         val gate = h.server.hold("POST a/notes")
@@ -432,7 +432,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aNewNoteNeedsATitle() = runTest {
+    fun aNewNoteNeedsATitle() = runVmTest {
         val h = harness()
         h.ready()
         h.server.log.clear()
@@ -446,7 +446,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aFailedSaveKeepsTheEditorAndSaysWhy() = runTest {
+    fun aFailedSaveKeepsTheEditorAndSaysWhy() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.startCreate()
@@ -465,7 +465,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun editingSendsOnlyWhatChangedAndNothingWhenNothingDid() = runTest {
+    fun editingSendsOnlyWhatChangedAndNothingWhenNothingDid() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.openNote("flow")
@@ -486,7 +486,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun leavingAnEditorWithTypedTextAsksFirst() = runTest {
+    fun leavingAnEditorWithTypedTextAsksFirst() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.startCreate()
@@ -505,7 +505,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun deletingAsksFirstAndHappensOnce() = runTest {
+    fun deletingAsksFirstAndHappensOnce() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.openNote("flow")
@@ -528,7 +528,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun anAnswerFromTheGatewayTheUserLeftIsDropped() = runTest {
+    fun anAnswerFromTheGatewayTheUserLeftIsDropped() = runVmTest {
         val h = harness()
         // Gateway A's list is held back.
         val gate = h.server.hold("GET a/notes?")
@@ -545,7 +545,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aSaveThatFinishesAfterSwitchingGatewayChangesNothing() = runTest {
+    fun aSaveThatFinishesAfterSwitchingGatewayChangesNothing() = runVmTest {
         val h = harness()
         h.ready()
         val gate = h.server.hold("POST a/notes")
@@ -563,7 +563,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aGatewayWithoutThePluginIsReportedAsSuchNotAsAnError() = runTest {
+    fun aGatewayWithoutThePluginIsReportedAsSuchNotAsAnError() = runVmTest {
         val h = harness(server = Server(json).also { it.pluginInstalled = false })
         h.vm.bind(gatewayA)
         val s = h.until { it.availability == KnowledgeAvailability.Missing && !it.loading }
@@ -572,7 +572,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aListThatFailsSaysWhyAndReloadRecovers() = runTest {
+    fun aListThatFailsSaysWhyAndReloadRecovers() = runVmTest {
         val server = Server(json).also { it.fail = true }
         val h = harness(server = server)
         h.vm.bind(gatewayA)
@@ -585,7 +585,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aReturnedConnectionReloadsWhatIsOnScreen() = runTest {
+    fun aReturnedConnectionReloadsWhatIsOnScreen() = runVmTest {
         val up = MutableStateFlow(true)
         val h = harness(connected = up)
         h.ready()
@@ -599,8 +599,8 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun anExpiredSignInIsPassedOn() = runTest {
-        val client = createHttpClient(MockEngine { respond("{}", HttpStatusCode.Unauthorized, json) })
+    fun anExpiredSignInIsPassedOn() = runVmTest {
+        val client = createHttpClient(MockEngine { respond("{}", HttpStatusCode.Unauthorized, json) }).also { clients += it }
         val api = KnowledgeApi(client)
         val vm = track(KnowledgeViewModel(api, KnowledgeStore(api)))
         vm.bind(gatewayA)
@@ -610,7 +610,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun loadMoreAppendsTheNextPageWithoutRepeats() = runTest {
+    fun loadMoreAppendsTheNextPageWithoutRepeats() = runVmTest {
         var offsets = mutableListOf<String?>()
         val client = createHttpClient(
             MockEngine { req ->
@@ -663,7 +663,7 @@ class KnowledgeViewModelTest {
     // --- the graph
 
     @Test
-    fun showingTheGraphLoadsAllNotesPlacedAndDropsDuplicateLinks() = runTest {
+    fun showingTheGraphLoadsAllNotesPlacedAndDropsDuplicateLinks() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.showGraph(true)
@@ -678,7 +678,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun theGraphTagFilterAsksForThatTagOnly() = runTest {
+    fun theGraphTagFilterAsksForThatTagOnly() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.showGraph(true)
@@ -692,7 +692,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun theLocalGraphAsksForTheNoteAndTheDepthChosen() = runTest {
+    fun theLocalGraphAsksForTheNoteAndTheDepthChosen() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.openNote("deep-work")
@@ -706,7 +706,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aReloadOfTheSameGraphKeepsTheLayoutAndANewLinkMakesANewOne() = runTest {
+    fun aReloadOfTheSameGraphKeepsTheLayoutAndANewLinkMakesANewOne() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.showGraph(true)
@@ -722,7 +722,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aGraphAnswerAfterSwitchingGatewayIsDropped() = runTest {
+    fun aGraphAnswerAfterSwitchingGatewayIsDropped() = runVmTest {
         val h = harness()
         h.ready()
         val slow = h.server.hold("GET a/graph")
@@ -736,7 +736,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aLocalGraphAnswerAfterSwitchingGatewayIsDropped() = runTest {
+    fun aLocalGraphAnswerAfterSwitchingGatewayIsDropped() = runVmTest {
         val h = harness()
         h.ready()
         val slow = h.server.hold("GET a/graph")
@@ -748,7 +748,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aGatewayWithoutThePluginHasNoGraph() = runTest {
+    fun aGatewayWithoutThePluginHasNoGraph() = runVmTest {
         val h = harness()
         h.server.pluginInstalled = false
         h.vm.bind(gatewayA)
@@ -759,7 +759,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun aFailedGraphSaysWhyAndLoadsAgainOnReload() = runTest {
+    fun aFailedGraphSaysWhyAndLoadsAgainOnReload() = runVmTest {
         val h = harness()
         h.ready()
         h.server.fail = true
@@ -772,7 +772,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun filterBySourcePassesSourceIdToListNotesAndMarksFiltered() = runTest {
+    fun filterBySourcePassesSourceIdToListNotesAndMarksFiltered() = runVmTest {
         val h = harness()
         h.ready()
         h.server.log.clear()
@@ -791,7 +791,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun createTypeNormalizesKeyCallsPutTypeAndUpdatesStateAndDraft() = runTest {
+    fun createTypeNormalizesKeyCallsPutTypeAndUpdatesStateAndDraft() = runVmTest {
         assertEquals("case-study", normalizeTypeKey("  Case Study! "))
         assertEquals("phan-tich", normalizeTypeKey("Phân Tích"))
         assertEquals("custom-type", normalizeTypeKey("---"))
@@ -823,7 +823,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun titleSortRequestsFullAzPageLimit() = runTest {
+    fun titleSortRequestsFullAzPageLimit() = runVmTest {
         val h = harness()
         h.ready()
         h.server.log.clear()
@@ -833,7 +833,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun enrichSuggestionsAndSynthesisAppendNonDestructively() = runTest {
+    fun enrichSuggestionsAndSynthesisAppendNonDestructively() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.startCreate(title = "Working draft")
@@ -876,7 +876,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun uploadAssetTracksStateAndReturnsMarkdown() = runTest {
+    fun uploadAssetTracksStateAndReturnsMarkdown() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.startCreate(title = "With image")
@@ -890,7 +890,7 @@ class KnowledgeViewModelTest {
     // --- 2-step AI ingest
 
     @Test
-    fun ingestDefaultsToVietnameseAndManagesUrlsAndAttachments() = runTest {
+    fun ingestDefaultsToVietnameseAndManagesUrlsAndAttachments() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.startCreate()
@@ -933,7 +933,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun ingestFullAnalyzeReviewRestorePrunedAndCommitFlow() = runTest {
+    fun ingestFullAnalyzeReviewRestorePrunedAndCommitFlow() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.startCreate()
@@ -1081,7 +1081,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun ingest404SetsUnsupportedOnGatewayAndReturnsToInput() = runTest {
+    fun ingest404SetsUnsupportedOnGatewayAndReturnsToInput() = runVmTest {
         val h = harness()
         h.ready()
         h.server.ingestUnsupported = true
@@ -1096,7 +1096,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun cancellingDuringAnalyzingStopsPollingAndDeletesServerJob() = runTest {
+    fun cancellingDuringAnalyzingStopsPollingAndDeletesServerJob() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.startCreate()
@@ -1116,7 +1116,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun returnToIngestInputPreservesInputsAndDiscardPromptsWhenDirty() = runTest {
+    fun returnToIngestInputPreservesInputsAndDiscardPromptsWhenDirty() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.startCreate()
