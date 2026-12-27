@@ -50,6 +50,7 @@ class KnowledgeViewModelTest {
 
     private val dispatcher = UnconfinedTestDispatcher()
     private val viewModels = ViewModelStore()
+    private val clients = mutableListOf<io.ktor.client.HttpClient>()
     private var nextVm = 0
     private val gatewayA = SavedGateway("https://a.example.ts.net")
     private val gatewayB = SavedGateway("https://b.example.ts.net")
@@ -58,7 +59,20 @@ class KnowledgeViewModelTest {
     @BeforeTest fun setUp() = Dispatchers.setMain(dispatcher)
     @AfterTest fun tearDown() {
         viewModels.clear()
+        clients.forEach { it.close() }
+        clients.clear()
         Dispatchers.resetMain()
+    }
+
+    private fun runVmTest(block: suspend kotlinx.coroutines.test.TestScope.() -> Unit) = runTest {
+        try {
+            block()
+        } finally {
+            viewModels.clear()
+            clients.forEach { it.close() }
+            clients.clear()
+            realDelay(30)
+        }
     }
 
     private fun track(vm: KnowledgeViewModel): KnowledgeViewModel = vm.also { viewModels.put("vm-${nextVm++}", it) }
@@ -127,7 +141,7 @@ class KnowledgeViewModelTest {
                 matchingGates.forEach { it.await() }
                 server.lock.withLock { reply(server, req, path) }
             },
-        )
+        ).also { clients += it }
         val api = KnowledgeApi(client)
         val store = KnowledgeStore(api)
         return Harness(
@@ -276,7 +290,12 @@ class KnowledgeViewModelTest {
 
     private suspend fun Harness.ready(gateway: SavedGateway = gatewayA): KnowledgeUiState {
         vm.bind(gateway)
-        return until { !it.loading && it.notes.isNotEmpty() && it.tags.isNotEmpty() }
+        return until {
+            !it.loading &&
+                it.notes.isNotEmpty() &&
+                it.tags.isNotEmpty() &&
+                it.availability != KnowledgeAvailability.Unknown
+        }
     }
 
     @Test
@@ -1151,7 +1170,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun minimizingOrOpeningNoteDuringAnalyzeKeepsPollingAndResumesToReview() = runTest {
+    fun minimizingOrOpeningNoteDuringAnalyzeKeepsPollingAndResumesToReview() = runVmTest {
         val h = harness()
         h.ready()
         h.vm.startCreate()
@@ -1230,7 +1249,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun bindingDiscoversServerReadyIngestJobAndResumesItsPlan() = runTest {
+    fun bindingDiscoversServerReadyIngestJobAndResumesItsPlan() = runVmTest {
         val server = Server(json).apply {
             ingestJobsListJson = """{
               "jobs": [
@@ -1276,7 +1295,7 @@ class KnowledgeViewModelTest {
     }
 
     @Test
-    fun dismissIngestJobRemovesFromListAndCancelsOnGateway() = runTest {
+    fun dismissIngestJobRemovesFromListAndCancelsOnGateway() = runVmTest {
         val server = Server(json).apply {
             ingestJobsListJson = """{
               "jobs": [
