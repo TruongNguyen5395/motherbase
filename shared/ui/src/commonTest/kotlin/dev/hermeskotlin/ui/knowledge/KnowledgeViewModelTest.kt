@@ -3,6 +3,9 @@ package dev.hermeskotlin.ui.knowledge
 import androidx.lifecycle.ViewModelStore
 import dev.hermeskotlin.core.gateway.SavedGateway
 import dev.hermeskotlin.core.knowledge.IngestLanguage
+import dev.hermeskotlin.core.knowledge.IngestModelOption
+import dev.hermeskotlin.core.knowledge.IngestPromptPreset
+import dev.hermeskotlin.core.knowledge.IngestSettings
 import dev.hermeskotlin.core.knowledge.KnowledgeApi
 import dev.hermeskotlin.core.knowledge.KnowledgeAvailability
 import dev.hermeskotlin.core.knowledge.KnowledgeStore
@@ -121,8 +124,51 @@ class KnowledgeViewModelTest {
         var ingestCommitStartJson: String =
             """{"job_id":"job-1","status":"committing","step":"writing","progress_current":1,"progress_total":2,"language":"vi"}"""
         var lastCommitBody: String? = null
+        var lastAnalyzeBody: String? = null
+        var lastSettingsPutBody: String? = null
         val cancelledIngestJobs = SnapshotList<String>()
         var onIngestCancelled: CompletableDeferred<String>? = null
+        var ingestDefaultPresetId = "first-principles"
+        var ingestDefaultPromptPrefix = "Analyze from first principles."
+        var ingestDefaultModel = "auto"
+        val ingestBuiltInPresets = listOf(
+            IngestPromptPreset(
+                id = "first-principles",
+                name = "First Principles",
+                description = "Break down to fundamentals",
+                promptPrefix = "Analyze from first principles.",
+                builtIn = true,
+            ),
+            IngestPromptPreset(
+                id = "executive",
+                name = "Executive Brief",
+                description = "Key decisions and trade-offs",
+                promptPrefix = "Summarize decisions, trade-offs, and metrics.",
+                builtIn = true,
+            ),
+        )
+        val ingestCustomPresets = mutableListOf<IngestPromptPreset>()
+        val ingestAvailableModels = listOf(
+            IngestModelOption(id = "auto", label = "Auto (Gateway default)"),
+            IngestModelOption(
+                id = "anthropic/claude-sonnet-4",
+                label = "Claude Sonnet 4",
+                provider = "anthropic",
+                model = "claude-sonnet-4",
+            ),
+        )
+        private val settingsJson = Json { encodeDefaults = true }
+
+        fun ingestSettingsJson(): String = settingsJson.encodeToString(
+            IngestSettings.serializer(),
+            IngestSettings(
+                defaultPresetId = ingestDefaultPresetId,
+                defaultPromptPrefix = ingestDefaultPromptPrefix,
+                defaultModel = ingestDefaultModel,
+                presets = ingestBuiltInPresets + ingestCustomPresets,
+                availableModels = ingestAvailableModels,
+            ),
+        )
 
         fun summary(slug: String): String {
             val (title, type, tags) = notes.getValue(slug)
@@ -188,7 +234,35 @@ class KnowledgeViewModelTest {
                 HttpStatusCode.OK, json,
             )
         }
+        path == "ingest/settings" && req.method == HttpMethod.Get -> {
+            if (server.ingestUnsupported) respond("""{"detail":"Not Found"}""", HttpStatusCode.NotFound, json)
+            else respond(server.ingestSettingsJson(), HttpStatusCode.OK, json)
+        }
+        path == "ingest/settings" && req.method == HttpMethod.Put -> {
+            val raw = server.bodies.last()
+            server.lastSettingsPutBody = raw
+            val sent = Json.parseToJsonElement(raw).jsonObject
+            sent["default_preset_id"]?.jsonPrimitive?.content?.let { server.ingestDefaultPresetId = it }
+            sent["default_prompt_prefix"]?.jsonPrimitive?.content?.let { server.ingestDefaultPromptPrefix = it }
+            sent["default_model"]?.jsonPrimitive?.content?.let { server.ingestDefaultModel = it }
+            sent["custom_presets"]?.jsonArray?.let { arr ->
+                server.ingestCustomPresets.clear()
+                arr.forEachIndexed { idx, el ->
+                    val obj = el.jsonObject
+                    val id = obj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "custom-${idx + 1}"
+                    server.ingestCustomPresets += IngestPromptPreset(
+                        id = id,
+                        name = obj["name"]?.jsonPrimitive?.content.orEmpty(),
+                        description = obj["description"]?.jsonPrimitive?.content.orEmpty(),
+                        promptPrefix = obj["prompt_prefix"]?.jsonPrimitive?.content.orEmpty(),
+                        builtIn = false,
+                    )
+                }
+            }
+            respond(server.ingestSettingsJson(), HttpStatusCode.OK, json)
+        }
         path == "ingest/analyze" && req.method == HttpMethod.Post -> {
+            server.lastAnalyzeBody = server.bodies.last()
             if (server.ingestUnsupported) respond("""{"detail":"Not Found"}""", HttpStatusCode.NotFound, json)
             else respond(server.ingestAnalyzeStartJson, HttpStatusCode.Accepted, json)
         }
@@ -1328,5 +1402,153 @@ class KnowledgeViewModelTest {
         assertEquals(listOf("job-keep"), h.store.ingestJobsOf(gatewayA.gatewayUrl).map { it.jobId })
         assertEquals("job-failed", withContext(Dispatchers.Default) { withTimeout(5_000) { cancelled.await() } })
         assertTrue("job-failed" in h.server.cancelledIngestJobs)
+    }
+
+    @Test
+    fun switchingToIngestLoadsSettingsAndHydratesDefaults() = runVmTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate()
+        assertFalse(h.vm.state.value.ingest.settingsLoaded)
+
+        h.vm.setCreateMode(CreateMode.Ingest)
+        val loaded = h.until { it.ingest.settingsLoaded && !it.ingest.settingsLoading }.ingest
+        assertEquals(listOf("first-principles", "executive"), loaded.presets.map { it.id })
+        assertEquals(listOf("auto", "anthropic/claude-sonnet-4"), loaded.availableModels.map { it.id })
+        assertEquals("first-principles", loaded.defaultPresetId)
+        assertEquals("Analyze from first principles.", loaded.defaultPromptPrefix)
+        assertEquals("auto", loaded.defaultModel)
+        assertEquals("first-principles", loaded.selectedPresetId)
+        assertEquals("Analyze from first principles.", loaded.promptPrefix)
+        assertEquals("auto", loaded.selectedModel)
+        assertTrue(loaded.promptSession > 0)
+
+        // Resetting for a new ingest or re-entering create preserves cached settings without re-fetching.
+        h.server.log.clear()
+        h.vm.selectIngestPreset("executive")
+        h.vm.setIngestModel("anthropic/claude-sonnet-4")
+        h.vm.resetIngestForNew()
+        val afterReset = h.vm.state.value.ingest
+        assertTrue(afterReset.settingsLoaded)
+        assertEquals(2, afterReset.presets.size)
+        assertEquals("first-principles", afterReset.selectedPresetId)
+        assertEquals("Analyze from first principles.", afterReset.promptPrefix)
+        assertEquals("auto", afterReset.selectedModel)
+
+        h.vm.startCreate()
+        val afterStartCreate = h.vm.state.value.ingest
+        assertTrue(afterStartCreate.settingsLoaded)
+        assertEquals(2, afterStartCreate.presets.size)
+        h.vm.setCreateMode(CreateMode.Ingest)
+        realDelay(50)
+        assertTrue(h.server.log.none { "ingest/settings" in it }, h.server.log.toString())
+
+        // Binding to a different gateway clears cached settings.
+        h.vm.bind(gatewayB)
+        assertFalse(h.vm.state.value.ingest.settingsLoaded)
+        assertTrue(h.vm.state.value.ingest.presets.isEmpty())
+    }
+
+    @Test
+    fun selectingPresetEditsPrefixAndModelAndForwardsThemToAnalyze() = runVmTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate()
+        h.vm.setCreateMode(CreateMode.Ingest)
+        val loaded = h.until { it.ingest.settingsLoaded && !it.ingest.settingsLoading }.ingest
+
+        val initialPromptSession = loaded.promptSession
+        h.vm.selectIngestPreset("executive")
+        val afterPreset = h.vm.state.value.ingest
+        assertEquals("executive", afterPreset.selectedPresetId)
+        assertEquals("Summarize decisions, trade-offs, and metrics.", afterPreset.promptPrefix)
+        assertTrue(afterPreset.promptSession > initialPromptSession)
+
+        // Typing into the prompt prefix does not bump promptSession.
+        val afterPresetSession = afterPreset.promptSession
+        h.vm.setIngestPromptPrefix("Custom edited prompt instructions")
+        assertEquals("Custom edited prompt instructions", h.vm.state.value.ingest.promptPrefix)
+        assertEquals(afterPresetSession, h.vm.state.value.ingest.promptSession)
+
+        h.vm.setIngestModel("anthropic/claude-sonnet-4")
+        assertEquals("anthropic/claude-sonnet-4", h.vm.state.value.ingest.selectedModel)
+
+        h.vm.setIngestContext("Design doc for replication protocol")
+        h.vm.startIngestAnalyze()
+        h.until { it.ingest.phase == IngestPhase.Analyzing && it.ingest.jobId == "job-1" }
+
+        val sent = Json.parseToJsonElement(h.server.lastAnalyzeBody!!).jsonObject
+        assertEquals("Custom edited prompt instructions", sent["prompt_prefix"]!!.jsonPrimitive.content)
+        assertEquals("anthropic/claude-sonnet-4", sent["model"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun saveIngestDefaultsPersistsViaPutAndSetsNotice() = runVmTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate()
+        h.vm.setCreateMode(CreateMode.Ingest)
+        h.until { it.ingest.settingsLoaded && !it.ingest.settingsLoading }
+
+        h.vm.selectIngestPreset("executive")
+        h.vm.setIngestPromptPrefix("Focus on key decisions and risks.")
+        h.vm.setIngestModel("anthropic/claude-sonnet-4")
+        h.vm.saveIngestDefaults()
+
+        val saved = h.until { !it.ingest.savingSettings && it.ingest.settingsSavedNotice }.ingest
+        assertTrue(saved.settingsSavedNotice)
+        assertEquals("executive", saved.defaultPresetId)
+        assertEquals("Focus on key decisions and risks.", saved.defaultPromptPrefix)
+        assertEquals("anthropic/claude-sonnet-4", saved.defaultModel)
+
+        val sent = Json.parseToJsonElement(h.server.lastSettingsPutBody!!).jsonObject
+        assertEquals("executive", sent["default_preset_id"]!!.jsonPrimitive.content)
+        assertEquals("Focus on key decisions and risks.", sent["default_prompt_prefix"]!!.jsonPrimitive.content)
+        assertEquals("anthropic/claude-sonnet-4", sent["default_model"]!!.jsonPrimitive.content)
+
+        // Subsequent edits clear the saved notice.
+        h.vm.setIngestModel("auto")
+        assertFalse(h.vm.state.value.ingest.settingsSavedNotice)
+    }
+
+    @Test
+    fun createAndDeleteCustomIngestPresetsUpdateSettingsViaPut() = runVmTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate()
+        h.vm.setCreateMode(CreateMode.Ingest)
+        val loaded = h.until { it.ingest.settingsLoaded && !it.ingest.settingsLoading }.ingest
+        val sessionBeforeCreate = loaded.promptSession
+
+        h.vm.createCustomIngestPreset(
+            name = "Deep Audit",
+            description = "Challenge assumptions",
+            promptPrefix = "Audit every claim rigorously.",
+            setAsDefault = true,
+        )
+
+        val createdState = h.until {
+            !it.ingest.savingSettings && it.ingest.presets.any { p -> !p.builtIn && p.name == "Deep Audit" }
+        }.ingest
+        val customPreset = createdState.presets.single { !it.builtIn }
+        assertEquals("custom-deep-audit", customPreset.id)
+        assertEquals("Challenge assumptions", customPreset.description)
+        assertEquals("Audit every claim rigorously.", customPreset.promptPrefix)
+        assertEquals("custom-deep-audit", createdState.selectedPresetId)
+        assertEquals("Audit every claim rigorously.", createdState.promptPrefix)
+        assertEquals("custom-deep-audit", createdState.defaultPresetId)
+        assertTrue(createdState.settingsSavedNotice)
+        assertTrue(createdState.promptSession > sessionBeforeCreate)
+
+        val sessionBeforeDelete = createdState.promptSession
+        h.vm.deleteCustomIngestPreset("custom-deep-audit")
+        val deletedState = h.until {
+            !it.ingest.savingSettings && it.ingest.presets.none { p -> p.id == "custom-deep-audit" }
+        }.ingest
+        assertEquals(listOf("first-principles", "executive"), deletedState.presets.map { it.id })
+        assertEquals("first-principles", deletedState.selectedPresetId)
+        assertEquals("Analyze from first principles.", deletedState.promptPrefix)
+        assertEquals("first-principles", deletedState.defaultPresetId)
+        assertTrue(deletedState.promptSession > sessionBeforeDelete)
     }
 }

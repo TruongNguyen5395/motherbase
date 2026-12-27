@@ -181,4 +181,18 @@
     <string name="knowledge_ingest_bg_open">打开</string>
     <string name="knowledge_ingest_bg_dismiss">关闭</string>
     <string name="knowledge_ingest_minimize_hint">正在后台运行。你可以离开此页面，稍后通过知识库横幅返回。</string>
+    <string name="knowledge_ingest_model_label">模型</string>
+    <string name="knowledge_ingest_model_auto">网关默认</string>
+    <string name="knowledge_ingest_preset_label">提取风格与提示词前缀</string>
+    <string name="knowledge_ingest_preset_customize">自定义提示词</string>
+    <string name="knowledge_ingest_preset_hide">隐藏提示词</string>
+    <string name="knowledge_ingest_prompt_hint">将自动前置到网页搜索、分析与笔记撰写中的自定义指令…</string>
+    <string name="knowledge_ingest_save_defaults">设为默认</string>
+    <string name="knowledge_ingest_defaults_saved">已设为默认</string>
+    <string name="knowledge_ingest_preset_new">新建预设</string>
+    <string name="knowledge_ingest_preset_name_hint">预设名称（例如：营销审计）</string>
+    <string name="knowledge_ingest_preset_desc_hint">简短描述（可选）</string>
+    <string name="knowledge_ingest_preset_create">保存预设</string>
+    <string name="knowledge_ingest_preset_delete">删除预设</string>
+    <string name="knowledge_ingest_default_badge">默认</string>
 </resources>

@@ -182,4 +182,18 @@
     <string name="knowledge_ingest_bg_open">Ouvrir</string>
     <string name="knowledge_ingest_bg_dismiss">Fermer</string>
     <string name="knowledge_ingest_minimize_hint">Exécution en arrière-plan. Vous pouvez quitter cet écran et revenir depuis la bannière Connaissances.</string>
+    <string name="knowledge_ingest_model_label">Modèle</string>
+    <string name="knowledge_ingest_model_auto">Défaut de la passerelle</string>
+    <string name="knowledge_ingest_preset_label">Style d’extraction &amp; préfixe de prompt</string>
+    <string name="knowledge_ingest_preset_customize">Personnaliser le prompt</string>
+    <string name="knowledge_ingest_preset_hide">Masquer le prompt</string>
+    <string name="knowledge_ingest_prompt_hint">Consignes personnalisées ajoutées avant la recherche Web, l’analyse et la rédaction des notes…</string>
+    <string name="knowledge_ingest_save_defaults">Définir par défaut</string>
+    <string name="knowledge_ingest_defaults_saved">Enregistré par défaut</string>
+    <string name="knowledge_ingest_preset_new">Nouveau préréglage</string>
+    <string name="knowledge_ingest_preset_name_hint">Nom du préréglage (ex. Audit marketing)</string>
+    <string name="knowledge_ingest_preset_desc_hint">Courte description (facultatif)</string>
+    <string name="knowledge_ingest_preset_create">Enregistrer le préréglage</string>
+    <string name="knowledge_ingest_preset_delete">Supprimer le préréglage</string>
+    <string name="knowledge_ingest_default_badge">Par défaut</string>
 </resources>

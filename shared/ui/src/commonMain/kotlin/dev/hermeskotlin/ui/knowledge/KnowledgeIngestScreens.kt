@@ -64,6 +64,7 @@ import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Square
 import com.composables.icons.lucide.SquareCheck
+import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.TriangleAlert
 import com.composables.icons.lucide.X
 import com.composeunstyled.Text
@@ -85,6 +86,7 @@ import dev.hermeskotlin.designsystem.colors
 import dev.hermeskotlin.designsystem.components.Button
 import dev.hermeskotlin.designsystem.components.ButtonSize
 import dev.hermeskotlin.designsystem.components.ButtonVariant
+import dev.hermeskotlin.designsystem.components.Chip
 import dev.hermeskotlin.designsystem.components.IconButton
 import dev.hermeskotlin.designsystem.components.SectionLabel
 import dev.hermeskotlin.designsystem.components.SegmentedControl
@@ -372,6 +374,14 @@ private fun IngestInputScreen(
                     onToggle = { actions.setIngestWebSearch(!ingest.webSearch) },
                 )
             }
+
+            if (ingest.availableModels.isNotEmpty()) {
+                IngestModelPickerCard(ingest = ingest, actions = actions)
+            }
+
+            if (ingest.presets.isNotEmpty() || ingest.settingsLoaded) {
+                IngestPromptSettingsCard(ingest = ingest, actions = actions)
+            }
         }
 
         // Sticky footer CTA
@@ -576,6 +586,254 @@ private fun ScopeToggleRow(
                 style = Theme[typography][caption],
                 color = Theme[colors][textSecondary],
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IngestModelPickerCard(
+    ingest: IngestUiState,
+    actions: KnowledgeActions,
+) {
+    val cardShape = RoundedCornerShape(Theme[radii][radiusMedium])
+    val autoLabel = stringResource(Res.string.knowledge_ingest_model_auto)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(Theme[colors][well], cardShape)
+            .border(1.dp, Theme[colors][stroke], cardShape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionLabel(
+                stringResource(Res.string.knowledge_ingest_model_label),
+                modifier = Modifier.weight(1f),
+            )
+            if (ingest.selectedModel == ingest.defaultModel) {
+                MetaPill(
+                    label = stringResource(Res.string.knowledge_ingest_default_badge),
+                    container = Theme[colors][accentSoft],
+                    content = Theme[colors][accentText],
+                )
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (option in ingest.availableModels) {
+                val label = if (option.id == "auto") autoLabel else option.label.ifBlank { option.id }
+                Chip(
+                    text = label,
+                    selected = ingest.selectedModel == option.id,
+                    onClick = { actions.setIngestModel(option.id) },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IngestPromptSettingsCard(
+    ingest: IngestUiState,
+    actions: KnowledgeActions,
+) {
+    val cardShape = RoundedCornerShape(Theme[radii][radiusMedium])
+    var showPromptEditor by rememberSaveable(ingest.session) { mutableStateOf(false) }
+    var showNewPreset by rememberSaveable(ingest.session) { mutableStateOf(false) }
+    val activePreset = remember(ingest.presets, ingest.selectedPresetId) {
+        ingest.presets.firstOrNull { it.id == ingest.selectedPresetId }
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(Theme[colors][well], cardShape)
+            .border(1.dp, Theme[colors][stroke], cardShape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionLabel(stringResource(Res.string.knowledge_ingest_preset_label))
+            Button(
+                text = stringResource(
+                    if (showPromptEditor) Res.string.knowledge_ingest_preset_hide
+                    else Res.string.knowledge_ingest_preset_customize,
+                ),
+                onClick = { showPromptEditor = !showPromptEditor },
+                variant = ButtonVariant.Ghost,
+                size = ButtonSize.Small,
+                trailingIcon = if (showPromptEditor) Lucide.ChevronDown else Lucide.ChevronRight,
+            )
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (preset in ingest.presets) {
+                Chip(
+                    text = preset.name.ifBlank { preset.id },
+                    selected = ingest.selectedPresetId == preset.id,
+                    onClick = { actions.selectIngestPreset(preset.id) },
+                )
+            }
+            Chip(
+                text = "+ ${stringResource(Res.string.knowledge_ingest_preset_new)}",
+                selected = showNewPreset,
+                onClick = {
+                    val opening = !showNewPreset
+                    showNewPreset = opening
+                    if (opening) showPromptEditor = true
+                },
+            )
+        }
+
+        if (activePreset != null && (activePreset.description.isNotBlank() || !activePreset.builtIn)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (activePreset.description.isNotBlank()) {
+                    Text(
+                        activePreset.description,
+                        style = Theme[typography][caption],
+                        color = Theme[colors][textSecondary],
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                if (!activePreset.builtIn) {
+                    IconButton(
+                        icon = Lucide.Trash2,
+                        contentDescription = stringResource(Res.string.knowledge_ingest_preset_delete),
+                        onClick = { actions.deleteCustomIngestPreset(activePreset.id) },
+                        enabled = !ingest.savingSettings,
+                        tint = Theme[colors][danger],
+                        iconSize = 15.dp,
+                    )
+                }
+            }
+        }
+
+        if (showPromptEditor) {
+            key(ingest.session, ingest.promptSession) {
+                val promptField = rememberTextFieldState(ingest.promptPrefix)
+                LaunchedEffect(promptField) {
+                    snapshotFlow { promptField.text.toString() }.collect { actions.setIngestPromptPrefix(it) }
+                }
+                TextField(
+                    state = promptField,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
+                    placeholder = stringResource(Res.string.knowledge_ingest_prompt_hint),
+                    singleLine = false,
+                )
+            }
+        }
+
+        if (showNewPreset) {
+            key(ingest.session) {
+                val nameField = rememberTextFieldState()
+                val descField = rememberTextFieldState()
+                val formShape = RoundedCornerShape(Theme[radii][radiusMedium])
+                val canCreate = nameField.text.toString().isNotBlank() &&
+                    ingest.promptPrefix.isNotBlank() &&
+                    !ingest.savingSettings
+                val submitCreate = {
+                    val cleanName = nameField.text.toString().trim()
+                    val cleanDesc = descField.text.toString().trim()
+                    if (cleanName.isNotEmpty() && ingest.promptPrefix.isNotBlank() && !ingest.savingSettings) {
+                        actions.createCustomIngestPreset(cleanName, cleanDesc, ingest.promptPrefix, false)
+                        nameField.clearText()
+                        descField.clearText()
+                        showNewPreset = false
+                    }
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(formShape)
+                        .background(Theme[colors][surface], formShape)
+                        .border(1.dp, Theme[colors][stroke], formShape)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextField(
+                        state = nameField,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = stringResource(Res.string.knowledge_ingest_preset_name_hint),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    )
+                    TextField(
+                        state = descField,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = stringResource(Res.string.knowledge_ingest_preset_desc_hint),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        onKeyboardAction = KeyboardActionHandler { submitCreate() },
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            text = stringResource(Res.string.common_cancel),
+                            onClick = {
+                                nameField.clearText()
+                                descField.clearText()
+                                showNewPreset = false
+                            },
+                            variant = ButtonVariant.Ghost,
+                            size = ButtonSize.Small,
+                        )
+                        Button(
+                            text = stringResource(Res.string.knowledge_ingest_preset_create),
+                            onClick = submitCreate,
+                            size = ButtonSize.Small,
+                            enabled = canCreate,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (ingest.settingsLoaded) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    text = stringResource(
+                        if (ingest.settingsSavedNotice) Res.string.knowledge_ingest_defaults_saved
+                        else Res.string.knowledge_ingest_save_defaults,
+                    ),
+                    onClick = actions.saveIngestDefaults,
+                    variant = ButtonVariant.Secondary,
+                    size = ButtonSize.Small,
+                    loading = ingest.savingSettings,
+                    enabled = !ingest.savingSettings,
+                    leadingIcon = if (ingest.settingsSavedNotice) Lucide.Check else null,
+                )
+            }
         }
     }
 }

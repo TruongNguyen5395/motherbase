@@ -13,8 +13,11 @@ import dev.hermeskotlin.core.knowledge.IngestCreateCandidate
 import dev.hermeskotlin.core.knowledge.IngestJob
 import dev.hermeskotlin.core.knowledge.IngestJobSummary
 import dev.hermeskotlin.core.knowledge.IngestLanguage
+import dev.hermeskotlin.core.knowledge.IngestModelOption
 import dev.hermeskotlin.core.knowledge.IngestPlan
+import dev.hermeskotlin.core.knowledge.IngestPromptPreset
 import dev.hermeskotlin.core.knowledge.IngestPrunedCandidate
+import dev.hermeskotlin.core.knowledge.IngestSettingsUpdate
 import dev.hermeskotlin.core.knowledge.IngestUpdateCandidate
 import dev.hermeskotlin.core.knowledge.KnowledgeApi
 import dev.hermeskotlin.core.knowledge.KnowledgeAvailability
@@ -155,6 +158,19 @@ data class IngestUiState(
     val error: String? = null,
     val unsupportedOnGateway: Boolean = false,
     val session: Int = 0,
+    val settingsLoaded: Boolean = false,
+    val settingsLoading: Boolean = false,
+    val savingSettings: Boolean = false,
+    val presets: List<IngestPromptPreset> = emptyList(),
+    val availableModels: List<IngestModelOption> = emptyList(),
+    val selectedPresetId: String = "first-principles",
+    val promptPrefix: String = "",
+    val selectedModel: String = "auto",
+    val defaultPresetId: String = "first-principles",
+    val defaultPromptPrefix: String = "",
+    val defaultModel: String = "auto",
+    val settingsSavedNotice: Boolean = false,
+    val promptSession: Int = 0,
 ) {
     val canAnalyze: Boolean
         get() = contextText.isNotBlank() || urls.isNotEmpty() || attachments.isNotEmpty()
@@ -259,8 +275,10 @@ class KnowledgeViewModel(
     private var noteSeq = 0
     private var enrichSeq = 0
     private var ingestSeq = 0
+    private var ingestSettingsSeq = 0
     private var sessions = 0
     private var ingestSessions = 0
+    private var ingestPromptSessions = 0
     private var activeIngestUploads = 0
     private var listJob: Job? = null
     private var searchJob: Job? = null
@@ -270,6 +288,7 @@ class KnowledgeViewModel(
     private var ingestJob: Job? = null
     private var ingestPollJob: Job? = null
     private var ingestJobsJob: Job? = null
+    private var ingestSettingsJob: Job? = null
     private var graphSeq = 0
     private var localSeq = 0
     private var graphJob: Job? = null
@@ -307,6 +326,7 @@ class KnowledgeViewModel(
         noteSeq++
         enrichSeq++
         ingestSeq++
+        ingestSettingsSeq++
         activeIngestUploads = 0
         listJob?.cancel()
         searchJob?.cancel()
@@ -316,6 +336,7 @@ class KnowledgeViewModel(
         ingestJob?.cancel()
         ingestPollJob?.cancel()
         ingestJobsJob?.cancel()
+        ingestSettingsJob?.cancel()
         graphJob?.cancel()
         localJob?.cancel()
         graphSeq++
@@ -621,7 +642,7 @@ class KnowledgeViewModel(
             it.copy(
                 open = it.open?.takeIf { o -> o.slug == slug } ?: OpenNote(slug, summary = summary),
                 draft = null,
-                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Ingest) else IngestUiState(),
+                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Ingest) else freshIngestState(it.ingest),
                 confirmDelete = false,
             )
         }
@@ -703,7 +724,7 @@ class KnowledgeViewModel(
         _state.update {
             it.copy(
                 draft = NoteDraft(title = title, wantedSlug = slug, tags = listOfNotNull(tag), session = ++sessions),
-                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Manual) else IngestUiState(session = ++ingestSessions),
+                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Manual) else freshIngestState(it.ingest, session = ++ingestSessions),
                 titleMissing = false,
                 saving = false,
                 uploadingAsset = false,
@@ -729,7 +750,7 @@ class KnowledgeViewModel(
                     slug = note.slug, title = note.title, body = note.body, type = note.type,
                     tags = note.tags, original = note, session = ++sessions,
                 ),
-                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Manual) else IngestUiState(),
+                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Manual) else freshIngestState(it.ingest),
                 titleMissing = false,
                 saving = false,
                 uploadingAsset = false,
@@ -963,7 +984,7 @@ class KnowledgeViewModel(
         _state.update {
             it.copy(
                 draft = null,
-                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Ingest) else IngestUiState(),
+                ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Ingest) else freshIngestState(it.ingest),
                 confirmDiscard = false,
                 titleMissing = false,
                 saving = false,
@@ -1020,7 +1041,7 @@ class KnowledgeViewModel(
                     _state.update {
                         it.copy(
                             draft = null,
-                            ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Ingest) else IngestUiState(),
+                            ingest = if (keepIngest) it.ingest.copy(mode = CreateMode.Ingest) else freshIngestState(it.ingest),
                             saving = false,
                             uploadingAsset = false,
                             enrich = EnrichState(),
@@ -1049,6 +1070,307 @@ class KnowledgeViewModel(
     fun setCreateMode(mode: CreateMode) {
         if (mode == _state.value.ingest.mode) return
         _state.update { it.copy(ingest = it.ingest.copy(mode = mode)) }
+        if (mode == CreateMode.Ingest && !_state.value.ingest.settingsLoaded) {
+            loadIngestSettings()
+        }
+    }
+
+    /** Loads gateway-stored AI Ingest prompt presets, models, and defaults (`GET /ingest/settings`). */
+    fun loadIngestSettings(force: Boolean = false) {
+        val url = gateway ?: return
+        val cur = _state.value.ingest
+        if (!force && (cur.settingsLoaded || cur.settingsLoading)) return
+        val mine = epoch
+        val seq = ++ingestSettingsSeq
+        ingestSettingsJob?.cancel()
+        _state.update { it.copy(ingest = it.ingest.copy(settingsLoading = true)) }
+        ingestSettingsJob = viewModelScope.launch {
+            val result = api.getIngestSettings(url)
+            if (mine != epoch || seq != ingestSettingsSeq) return@launch
+            when {
+                result is ApiResult.Success -> {
+                    val settings = result.value
+                    _state.update { s ->
+                        val prev = s.ingest
+                        val firstHydrate = !prev.settingsLoaded
+                        val resolvedDefaultPreset = settings.defaultPresetId.ifBlank { "first-principles" }
+                        val resolvedDefaultModel = settings.defaultModel.ifBlank { "auto" }
+                        s.copy(
+                            ingest = prev.copy(
+                                settingsLoaded = true,
+                                settingsLoading = false,
+                                presets = settings.presets,
+                                availableModels = settings.availableModels,
+                                defaultPresetId = resolvedDefaultPreset,
+                                defaultPromptPrefix = settings.defaultPromptPrefix,
+                                defaultModel = resolvedDefaultModel,
+                                selectedPresetId = if (firstHydrate) resolvedDefaultPreset else prev.selectedPresetId,
+                                promptPrefix = if (firstHydrate) settings.defaultPromptPrefix else prev.promptPrefix,
+                                selectedModel = if (firstHydrate) resolvedDefaultModel else prev.selectedModel,
+                                promptSession = if (firstHydrate) ++ingestPromptSessions else prev.promptSession,
+                            ),
+                        )
+                    }
+                }
+                result is ApiResult.Failed && result.status == 404 -> {
+                    _state.update { it.copy(ingest = it.ingest.copy(settingsLoading = false)) }
+                }
+                result is ApiResult.SessionExpired -> {
+                    failed(result) { copy(ingest = ingest.copy(settingsLoading = false)) }
+                }
+                else -> {
+                    _state.update { it.copy(ingest = it.ingest.copy(settingsLoading = false)) }
+                }
+            }
+        }
+    }
+
+    /** Applies a loaded prompt preset to the current ingest session and bumps [IngestUiState.promptSession]. */
+    fun selectIngestPreset(presetId: String) {
+        val preset = _state.value.ingest.presets.firstOrNull { it.id == presetId } ?: return
+        _state.update {
+            it.copy(
+                ingest = it.ingest.copy(
+                    selectedPresetId = preset.id,
+                    promptPrefix = preset.promptPrefix,
+                    settingsSavedNotice = false,
+                    promptSession = ++ingestPromptSessions,
+                ),
+            )
+        }
+    }
+
+    /** Updates the editable prompt prefix for the current ingest session without bumping [IngestUiState.promptSession]. */
+    fun setIngestPromptPrefix(prefix: String) {
+        if (prefix == _state.value.ingest.promptPrefix) return
+        _state.update {
+            it.copy(
+                ingest = it.ingest.copy(
+                    promptPrefix = prefix,
+                    settingsSavedNotice = false,
+                ),
+            )
+        }
+    }
+
+    /** Selects the AI model option for the current ingest session (`auto` when blank). */
+    fun setIngestModel(modelId: String) {
+        val clean = modelId.ifBlank { "auto" }
+        if (clean == _state.value.ingest.selectedModel) return
+        _state.update {
+            it.copy(
+                ingest = it.ingest.copy(
+                    selectedModel = clean,
+                    settingsSavedNotice = false,
+                ),
+            )
+        }
+    }
+
+    /** Persists the current preset, prompt prefix, and model as gateway defaults (`PUT /ingest/settings`). */
+    fun saveIngestDefaults() {
+        val url = gateway ?: return
+        val cur = _state.value.ingest
+        if (cur.savingSettings) return
+        val mine = epoch
+        val seq = ++ingestSettingsSeq
+        ingestSettingsJob?.cancel()
+        val update = IngestSettingsUpdate(
+            defaultPresetId = cur.selectedPresetId,
+            defaultPromptPrefix = cur.promptPrefix,
+            defaultModel = cur.selectedModel,
+        )
+        _state.update {
+            it.copy(
+                ingest = it.ingest.copy(
+                    settingsLoading = false,
+                    savingSettings = true,
+                    settingsSavedNotice = false,
+                    error = null,
+                ),
+            )
+        }
+        ingestSettingsJob = viewModelScope.launch {
+            val result = api.updateIngestSettings(url, update)
+            if (mine != epoch || seq != ingestSettingsSeq) return@launch
+            when (result) {
+                is ApiResult.Success -> {
+                    val settings = result.value
+                    _state.update { s ->
+                        s.copy(
+                            ingest = s.ingest.copy(
+                                settingsLoaded = true,
+                                savingSettings = false,
+                                presets = settings.presets,
+                                availableModels = settings.availableModels,
+                                defaultPresetId = settings.defaultPresetId.ifBlank { cur.selectedPresetId },
+                                defaultPromptPrefix = settings.defaultPromptPrefix,
+                                defaultModel = settings.defaultModel.ifBlank { cur.selectedModel },
+                                settingsSavedNotice = true,
+                                error = null,
+                            ),
+                        )
+                    }
+                }
+                else -> failed(result) { why ->
+                    copy(ingest = ingest.copy(savingSettings = false, error = why ?: ""))
+                }
+            }
+        }
+    }
+
+    /** Creates and persists a new custom prompt preset, selecting it (and optionally setting it as default). */
+    fun createCustomIngestPreset(
+        name: String,
+        description: String,
+        promptPrefix: String,
+        setAsDefault: Boolean = false,
+    ) {
+        val url = gateway ?: return
+        val cleanName = name.trim()
+        val cleanPrefix = promptPrefix.trim()
+        if (cleanName.isEmpty() || cleanPrefix.isEmpty()) return
+        val cur = _state.value.ingest
+        if (cur.savingSettings) return
+        val mine = epoch
+        val seq = ++ingestSettingsSeq
+        ingestSettingsJob?.cancel()
+        val presetId = normalizeCustomPresetId(cleanName, cur.presets.mapTo(HashSet()) { it.id })
+        val nextCustom = cur.presets.filter { !it.builtIn } + IngestPromptPreset(
+            id = presetId,
+            name = cleanName,
+            description = description.trim(),
+            promptPrefix = cleanPrefix,
+            builtIn = false,
+        )
+        val update = IngestSettingsUpdate(
+            defaultPresetId = if (setAsDefault) presetId else null,
+            defaultPromptPrefix = if (setAsDefault) cleanPrefix else null,
+            customPresets = nextCustom,
+        )
+        _state.update {
+            it.copy(
+                ingest = it.ingest.copy(
+                    settingsLoading = false,
+                    savingSettings = true,
+                    settingsSavedNotice = false,
+                    error = null,
+                ),
+            )
+        }
+        ingestSettingsJob = viewModelScope.launch {
+            val result = api.updateIngestSettings(url, update)
+            if (mine != epoch || seq != ingestSettingsSeq) return@launch
+            when (result) {
+                is ApiResult.Success -> {
+                    var settings = result.value
+                    val created = settings.presets.firstOrNull { it.id == presetId }
+                        ?: settings.presets.lastOrNull { !it.builtIn && it.name == cleanName }
+                        ?: settings.presets.lastOrNull { !it.builtIn }
+                    if (setAsDefault && created != null && settings.defaultPresetId != created.id) {
+                        val defaultRes = api.updateIngestSettings(
+                            url,
+                            IngestSettingsUpdate(
+                                defaultPresetId = created.id,
+                                defaultPromptPrefix = created.promptPrefix,
+                            ),
+                        )
+                        if (mine != epoch || seq != ingestSettingsSeq) return@launch
+                        if (defaultRes is ApiResult.Success) {
+                            settings = defaultRes.value
+                        }
+                    }
+                    val resolvedId = created?.id ?: presetId
+                    val resolvedPrefix = created?.promptPrefix ?: cleanPrefix
+                    _state.update { s ->
+                        s.copy(
+                            ingest = s.ingest.copy(
+                                settingsLoaded = true,
+                                savingSettings = false,
+                                presets = settings.presets,
+                                availableModels = settings.availableModels,
+                                defaultPresetId = settings.defaultPresetId.ifBlank { s.ingest.defaultPresetId },
+                                defaultPromptPrefix = settings.defaultPromptPrefix,
+                                defaultModel = settings.defaultModel.ifBlank { s.ingest.defaultModel },
+                                selectedPresetId = resolvedId,
+                                promptPrefix = resolvedPrefix,
+                                settingsSavedNotice = setAsDefault,
+                                promptSession = ++ingestPromptSessions,
+                                error = null,
+                            ),
+                        )
+                    }
+                }
+                else -> failed(result) { why ->
+                    copy(ingest = ingest.copy(savingSettings = false, error = why ?: ""))
+                }
+            }
+        }
+    }
+
+    /** Deletes a custom prompt preset and falls back to a built-in preset if it was active or default. */
+    fun deleteCustomIngestPreset(presetId: String) {
+        val url = gateway ?: return
+        val cur = _state.value.ingest
+        if (cur.savingSettings) return
+        if (cur.presets.none { it.id == presetId && !it.builtIn }) return
+        val mine = epoch
+        val seq = ++ingestSettingsSeq
+        ingestSettingsJob?.cancel()
+        val remaining = cur.presets.filter { !it.builtIn && it.id != presetId }
+        val resetDefault = cur.defaultPresetId == presetId
+        val fallbackBuiltIn = cur.presets.firstOrNull { it.builtIn && it.id == "first-principles" }
+            ?: cur.presets.firstOrNull { it.builtIn }
+        val update = IngestSettingsUpdate(
+            defaultPresetId = if (resetDefault) (fallbackBuiltIn?.id ?: "first-principles") else cur.defaultPresetId,
+            defaultPromptPrefix = if (resetDefault) fallbackBuiltIn?.promptPrefix else null,
+            customPresets = remaining,
+        )
+        _state.update {
+            it.copy(
+                ingest = it.ingest.copy(
+                    settingsLoading = false,
+                    savingSettings = true,
+                    settingsSavedNotice = false,
+                    error = null,
+                ),
+            )
+        }
+        ingestSettingsJob = viewModelScope.launch {
+            val result = api.updateIngestSettings(url, update)
+            if (mine != epoch || seq != ingestSettingsSeq) return@launch
+            when (result) {
+                is ApiResult.Success -> {
+                    val settings = result.value
+                    val wasSelected = _state.value.ingest.selectedPresetId == presetId
+                    val fallback = settings.presets.firstOrNull { it.builtIn && it.id == settings.defaultPresetId }
+                        ?: settings.presets.firstOrNull { it.builtIn }
+                        ?: settings.presets.firstOrNull()
+                    _state.update { s ->
+                        val prev = s.ingest
+                        s.copy(
+                            ingest = prev.copy(
+                                settingsLoaded = true,
+                                savingSettings = false,
+                                presets = settings.presets,
+                                availableModels = settings.availableModels,
+                                defaultPresetId = settings.defaultPresetId.ifBlank { "first-principles" },
+                                defaultPromptPrefix = settings.defaultPromptPrefix,
+                                defaultModel = settings.defaultModel.ifBlank { prev.defaultModel },
+                                selectedPresetId = if (wasSelected) (fallback?.id ?: "first-principles") else prev.selectedPresetId,
+                                promptPrefix = if (wasSelected) (fallback?.promptPrefix ?: settings.defaultPromptPrefix) else prev.promptPrefix,
+                                promptSession = if (wasSelected) ++ingestPromptSessions else prev.promptSession,
+                                settingsSavedNotice = false,
+                                error = null,
+                            ),
+                        )
+                    }
+                }
+                else -> failed(result) { why ->
+                    copy(ingest = ingest.copy(savingSettings = false, error = why ?: ""))
+                }
+            }
+        }
     }
 
     fun setIngestContext(text: String) {
@@ -1158,6 +1480,8 @@ class KnowledgeViewModel(
             language = cur.language,
             crossCheck = cur.crossCheck,
             webSearch = cur.webSearch,
+            promptPrefix = cur.promptPrefix.takeIf { it.isNotBlank() || cur.settingsLoaded },
+            model = cur.selectedModel,
         )
         _state.update {
             it.copy(
@@ -1752,18 +2076,20 @@ class KnowledgeViewModel(
         _state.update { s ->
             s.copy(
                 draft = s.draft?.takeIf { it.original == null } ?: NoteDraft(session = ++sessions),
-                ingest = IngestUiState(
+                ingest = freshIngestState(
+                    s.ingest,
                     mode = CreateMode.Ingest,
-                    phase = IngestPhase.Analyzing,
                     language = cached?.language?.takeIf { it.isNotBlank() }?.let { IngestLanguage.of(it) } ?: s.ingest.language,
                     crossCheck = s.ingest.crossCheck,
                     webSearch = s.ingest.webSearch,
+                    session = ++ingestSessions,
+                ).copy(
+                    phase = IngestPhase.Analyzing,
                     jobId = cleanId,
                     step = cached?.step.orEmpty(),
                     progressCurrent = cached?.progressCurrent ?: 0,
                     progressTotal = cached?.progressTotal ?: 0,
                     error = null,
-                    session = ++ingestSessions,
                 ),
                 confirmDiscard = false,
                 titleMissing = false,
@@ -1829,7 +2155,8 @@ class KnowledgeViewModel(
             _state.update { s ->
                 s.copy(
                     ingestJobs = remaining,
-                    ingest = IngestUiState(
+                    ingest = freshIngestState(
+                        s.ingest,
                         mode = s.ingest.mode,
                         language = s.ingest.language,
                         crossCheck = s.ingest.crossCheck,
@@ -1868,7 +2195,7 @@ class KnowledgeViewModel(
             ?: cur.contextText.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
     }
 
-    /** Resets the ingest flow to a fresh Input session while keeping the selected language and options. */
+    /** Resets the ingest flow to a fresh Input session while keeping the selected language, options, and cached settings. */
     fun resetIngestForNew() {
         ingestSeq++
         ingestJob?.cancel()
@@ -1877,7 +2204,8 @@ class KnowledgeViewModel(
         _state.update { s ->
             val cur = s.ingest
             s.copy(
-                ingest = IngestUiState(
+                ingest = freshIngestState(
+                    cur,
                     mode = CreateMode.Ingest,
                     language = cur.language,
                     crossCheck = cur.crossCheck,
@@ -1887,6 +2215,34 @@ class KnowledgeViewModel(
             )
         }
     }
+
+    /** Creates a clean [IngestUiState] while preserving cached gateway settings and resetting active selections to defaults. */
+    private fun freshIngestState(
+        cur: IngestUiState,
+        mode: CreateMode = CreateMode.Manual,
+        language: IngestLanguage = IngestLanguage.Vi,
+        crossCheck: Boolean = true,
+        webSearch: Boolean = true,
+        session: Int = cur.session,
+    ): IngestUiState = IngestUiState(
+        mode = mode,
+        language = language,
+        crossCheck = crossCheck,
+        webSearch = webSearch,
+        session = session,
+        settingsLoaded = cur.settingsLoaded,
+        settingsLoading = cur.settingsLoading,
+        presets = cur.presets,
+        availableModels = cur.availableModels,
+        selectedPresetId = cur.defaultPresetId,
+        promptPrefix = cur.defaultPromptPrefix,
+        selectedModel = cur.defaultModel,
+        defaultPresetId = cur.defaultPresetId,
+        defaultPromptPrefix = cur.defaultPromptPrefix,
+        defaultModel = cur.defaultModel,
+        settingsSavedNotice = false,
+        promptSession = ++ingestPromptSessions,
+    )
 
     // --- delete
 
@@ -1954,7 +2310,12 @@ class KnowledgeViewModel(
                     deleting = false,
                     uploadingAsset = false,
                     enrich = it.enrich.copy(loading = false, synthesizing = false),
-                    ingest = it.ingest.copy(phase = nextIngestPhase, uploadingAttachment = false),
+                    ingest = it.ingest.copy(
+                        phase = nextIngestPhase,
+                        uploadingAttachment = false,
+                        settingsLoading = false,
+                        savingSettings = false,
+                    ),
                 )
             }
             else -> _state.update { it.show(result.errorMessage) }
@@ -1978,6 +2339,17 @@ internal fun normalizeTypeKey(raw: String): String {
     val folded = foldForAlphaSort(raw.trim())
     val slug = folded.replace(Regex("[^a-z0-9]+"), "-").trim('-')
     return slug.ifBlank { "custom-type" }
+}
+
+/** Normalizes a user-entered custom preset name into a unique `custom-...` kebab-case identifier. */
+internal fun normalizeCustomPresetId(name: String, existingIds: Set<String> = emptySet()): String {
+    val folded = foldForAlphaSort(name.trim())
+    val slug = folded.replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "preset" }
+    val base = if (slug.startsWith("custom-")) slug else "custom-$slug"
+    if (base !in existingIds) return base
+    var suffix = 2
+    while ("$base-$suffix" in existingIds) suffix++
+    return "$base-$suffix"
 }
 
 /** Ordered list of note type keys: built-in types first, then custom gateway types (deduplicated). */

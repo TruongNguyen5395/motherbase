@@ -277,6 +277,40 @@ class KnowledgeApi(private val client: HttpClient) {
         }
     }.map { lenientJson.decodeFromString<CitationsEnvelope>(it.bodyAsText()).citations }
 
+    /** Reads gateway-stored AI Ingest settings, prompt presets, and selectable models (`GET /ingest/settings`). */
+    suspend fun getIngestSettings(url: GatewayUrl): ApiResult<IngestSettings> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/ingest/settings"))
+    }.map { lenientJson.decodeFromString<IngestSettings>(it.bodyAsText()) }
+
+    /** Persists partial AI Ingest defaults and/or custom prompt presets (`PUT /ingest/settings`). */
+    suspend fun updateIngestSettings(url: GatewayUrl, update: IngestSettingsUpdate): ApiResult<IngestSettings> = apiCall {
+        client.put(url.resolve("api/plugins/$PLUGIN/ingest/settings")) {
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    update.defaultPresetId?.let { put("default_preset_id", it) }
+                    update.defaultPromptPrefix?.let { put("default_prompt_prefix", it) }
+                    update.defaultModel?.let { put("default_model", it) }
+                    update.customPresets?.let { presets ->
+                        put(
+                            "custom_presets",
+                            JsonArray(
+                                presets.map { preset ->
+                                    buildJsonObject {
+                                        put("id", preset.id)
+                                        put("name", preset.name)
+                                        put("description", preset.description)
+                                        put("prompt_prefix", preset.promptPrefix)
+                                    }
+                                },
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }.map { lenientJson.decodeFromString<IngestSettings>(it.bodyAsText()) }
+
     /** Starts Step 1 of 2-step AI Ingest (`POST /ingest/analyze`) and returns the initial job snapshot. */
     suspend fun startIngestAnalyze(url: GatewayUrl, request: IngestAnalyzeRequest): ApiResult<IngestJob> = apiCall {
         client.post(url.resolve("api/plugins/$PLUGIN/ingest/analyze")) {
@@ -289,6 +323,8 @@ class KnowledgeApi(private val client: HttpClient) {
                     put("language", request.language.key)
                     put("cross_check", request.crossCheck)
                     put("web_search", request.webSearch)
+                    request.promptPrefix?.let { put("prompt_prefix", it) }
+                    request.model?.takeIf { it.isNotBlank() }?.let { put("model", it) }
                 },
             )
         }

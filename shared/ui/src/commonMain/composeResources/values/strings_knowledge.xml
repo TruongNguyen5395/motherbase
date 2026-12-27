@@ -182,4 +182,18 @@
     <string name="knowledge_ingest_bg_open">Open</string>
     <string name="knowledge_ingest_bg_dismiss">Dismiss</string>
     <string name="knowledge_ingest_minimize_hint">Running in the background. You can leave this screen and return from the Knowledge banner.</string>
+    <string name="knowledge_ingest_model_label">Model</string>
+    <string name="knowledge_ingest_model_auto">Gateway default</string>
+    <string name="knowledge_ingest_preset_label">Extraction style &amp; prompt prefix</string>
+    <string name="knowledge_ingest_preset_customize">Customize prompt</string>
+    <string name="knowledge_ingest_preset_hide">Hide prompt</string>
+    <string name="knowledge_ingest_prompt_hint">Custom instructions prepended to Web Search, analysis, and note writing…</string>
+    <string name="knowledge_ingest_save_defaults">Save as default</string>
+    <string name="knowledge_ingest_defaults_saved">Saved as default</string>
+    <string name="knowledge_ingest_preset_new">New preset</string>
+    <string name="knowledge_ingest_preset_name_hint">Preset name (e.g. Marketing Audit)</string>
+    <string name="knowledge_ingest_preset_desc_hint">Short description (optional)</string>
+    <string name="knowledge_ingest_preset_create">Save preset</string>
+    <string name="knowledge_ingest_preset_delete">Delete preset</string>
+    <string name="knowledge_ingest_default_badge">Default</string>
 </resources>

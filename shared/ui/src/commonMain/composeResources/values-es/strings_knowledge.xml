@@ -182,4 +182,18 @@
     <string name="knowledge_ingest_bg_open">Abrir</string>
     <string name="knowledge_ingest_bg_dismiss">Descartar</string>
     <string name="knowledge_ingest_minimize_hint">Ejecutándose en segundo plano. Puedes salir de esta pantalla y volver desde el banner de Conocimiento.</string>
+    <string name="knowledge_ingest_model_label">Modelo</string>
+    <string name="knowledge_ingest_model_auto">Predeterminado del gateway</string>
+    <string name="knowledge_ingest_preset_label">Estilo de extracción y prefijo del prompt</string>
+    <string name="knowledge_ingest_preset_customize">Personalizar prompt</string>
+    <string name="knowledge_ingest_preset_hide">Ocultar prompt</string>
+    <string name="knowledge_ingest_prompt_hint">Instrucciones personalizadas añadidas antes de la búsqueda web, el análisis y la redacción de notas…</string>
+    <string name="knowledge_ingest_save_defaults">Guardar como predeterminado</string>
+    <string name="knowledge_ingest_defaults_saved">Guardado como predeterminado</string>
+    <string name="knowledge_ingest_preset_new">Nuevo preajuste</string>
+    <string name="knowledge_ingest_preset_name_hint">Nombre del preajuste (p. ej., Auditoría de marketing)</string>
+    <string name="knowledge_ingest_preset_desc_hint">Descripción breve (opcional)</string>
+    <string name="knowledge_ingest_preset_create">Guardar preajuste</string>
+    <string name="knowledge_ingest_preset_delete">Eliminar preajuste</string>
+    <string name="knowledge_ingest_default_badge">Predeterminado</string>
 </resources>

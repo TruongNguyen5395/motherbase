@@ -371,6 +371,43 @@ data class IngestJobSummary(
     val isFailed: Boolean get() = status == "failed"
 }
 
+/** A prompt prefix preset for 2-step AI Ingest (built-in or user-defined). */
+@Serializable
+data class IngestPromptPreset(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    @SerialName("prompt_prefix") val promptPrefix: String = "",
+    @SerialName("built_in") val builtIn: Boolean = false,
+)
+
+/** An available model option for 2-step AI Ingest (`auto` or a specific provider/model). */
+@Serializable
+data class IngestModelOption(
+    val id: String = "auto",
+    val label: String = "",
+    val provider: String = "",
+    val model: String = "",
+)
+
+/** Gateway-stored AI Ingest defaults, presets, and selectable models (`GET /ingest/settings`). */
+@Serializable
+data class IngestSettings(
+    @SerialName("default_preset_id") val defaultPresetId: String = "first-principles",
+    @SerialName("default_prompt_prefix") val defaultPromptPrefix: String = "",
+    @SerialName("default_model") val defaultModel: String = "auto",
+    val presets: List<IngestPromptPreset> = emptyList(),
+    @SerialName("available_models") val availableModels: List<IngestModelOption> = emptyList(),
+)
+
+/** Partial update payload for `PUT /ingest/settings`; null fields are omitted. */
+data class IngestSettingsUpdate(
+    val defaultPresetId: String? = null,
+    val defaultPromptPrefix: String? = null,
+    val defaultModel: String? = null,
+    val customPresets: List<IngestPromptPreset>? = null,
+)
+
 /** Request payload for Step 1 (`POST /ingest/analyze`). */
 data class IngestAnalyzeRequest(
     val context: String = "",
@@ -379,6 +416,8 @@ data class IngestAnalyzeRequest(
     val language: IngestLanguage = IngestLanguage.Vi,
     val crossCheck: Boolean = true,
     val webSearch: Boolean = true,
+    val promptPrefix: String? = null,
+    val model: String? = null,
 )
 
 /** User-approved new note item sent in [IngestCommitRequest]. */

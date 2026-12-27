@@ -525,6 +525,176 @@ class KnowledgeApiTest {
         assertEquals(listOf("slow url"), job.warnings)
         assertNull(job.plan)
         assertNull(job.result)
+        assertFalse("prompt_prefix" in sent)
+        assertFalse("model" in sent)
+    }
+
+    @Test
+    fun startIngestAnalyzeForwardsPromptPrefixAndModelWhenPresent() = runTest {
+        val bodies = mutableListOf<String>()
+        val api = api { req ->
+            bodies += req.body.toByteArray().decodeToString()
+            respond(
+                """{"job_id":"job-custom","status":"analyzing","step":"extracting","progress_current":0,"progress_total":3,"language":"en"}""",
+                HttpStatusCode.Accepted,
+                json,
+            )
+        }
+
+        api.startIngestAnalyze(
+            gateway,
+            IngestAnalyzeRequest(
+                context = "Protocol specification",
+                language = IngestLanguage.En,
+                promptPrefix = "Analyze from first principles.",
+                model = "anthropic/claude-sonnet-4",
+            ),
+        ).ok<IngestJob>()
+
+        val first = Json.parseToJsonElement(bodies[0]).jsonObject
+        assertEquals("Analyze from first principles.", first["prompt_prefix"]!!.jsonPrimitive.content)
+        assertEquals("anthropic/claude-sonnet-4", first["model"]!!.jsonPrimitive.content)
+
+        // Blank model is omitted; empty non-null promptPrefix is preserved so caller can clear server default.
+        api.startIngestAnalyze(
+            gateway,
+            IngestAnalyzeRequest(
+                context = "Another memo",
+                promptPrefix = "",
+                model = "   ",
+            ),
+        ).ok<IngestJob>()
+
+        val second = Json.parseToJsonElement(bodies[1]).jsonObject
+        assertEquals("", second["prompt_prefix"]!!.jsonPrimitive.content)
+        assertFalse("model" in second)
+    }
+
+    @Test
+    fun getAndUpdateIngestSettingsSendExpectedPayloads() = runTest {
+        val requests = mutableListOf<HttpRequestData>()
+        val putBodies = mutableListOf<String>()
+        val api = api { req ->
+            requests += req
+            when (req.method) {
+                HttpMethod.Get -> respond(
+                    """{
+                      "default_preset_id": "first-principles",
+                      "default_prompt_prefix": "Deconstruct assumptions first.",
+                      "default_model": "auto",
+                      "presets": [
+                        {
+                          "id": "first-principles",
+                          "name": "First Principles",
+                          "description": "Strip down to fundamentals",
+                          "prompt_prefix": "Deconstruct assumptions first.",
+                          "built_in": true
+                        },
+                        {
+                          "id": "custom-arch",
+                          "name": "Architecture",
+                          "description": "Focus on trade-offs",
+                          "prompt_prefix": "Highlight architecture trade-offs.",
+                          "built_in": false
+                        }
+                      ],
+                      "available_models": [
+                        {"id": "auto", "label": "Auto (Gateway default)", "provider": "", "model": ""},
+                        {"id": "anthropic/claude-sonnet-4", "label": "Claude Sonnet 4", "provider": "anthropic", "model": "claude-sonnet-4"}
+                      ]
+                    }""",
+                    HttpStatusCode.OK,
+                    json,
+                )
+                else -> {
+                    putBodies += req.body.toByteArray().decodeToString()
+                    respond(
+                        """{
+                          "default_preset_id": "custom-arch",
+                          "default_prompt_prefix": "Highlight architecture trade-offs.",
+                          "default_model": "anthropic/claude-sonnet-4",
+                          "presets": [
+                            {
+                              "id": "first-principles",
+                              "name": "First Principles",
+                              "description": "Strip down to fundamentals",
+                              "prompt_prefix": "Deconstruct assumptions first.",
+                              "built_in": true
+                            },
+                            {
+                              "id": "custom-arch",
+                              "name": "Architecture",
+                              "description": "Focus on trade-offs",
+                              "prompt_prefix": "Highlight architecture trade-offs.",
+                              "built_in": false
+                            }
+                          ],
+                          "available_models": [
+                            {"id": "auto", "label": "Auto (Gateway default)", "provider": "", "model": ""},
+                            {"id": "anthropic/claude-sonnet-4", "label": "Claude Sonnet 4", "provider": "anthropic", "model": "claude-sonnet-4"}
+                          ]
+                        }""",
+                        HttpStatusCode.OK,
+                        json,
+                    )
+                }
+            }
+        }
+
+        val loaded = api.getIngestSettings(gateway).ok<IngestSettings>()
+        assertEquals(HttpMethod.Get, requests[0].method)
+        assertEquals("$base/ingest/settings", requests[0].url.encodedPath)
+        assertEquals("first-principles", loaded.defaultPresetId)
+        assertEquals("Deconstruct assumptions first.", loaded.defaultPromptPrefix)
+        assertEquals("auto", loaded.defaultModel)
+        assertEquals(2, loaded.presets.size)
+        assertTrue(loaded.presets[0].builtIn)
+        assertFalse(loaded.presets[1].builtIn)
+        assertEquals("Architecture", loaded.presets[1].name)
+        assertEquals(listOf("auto", "anthropic/claude-sonnet-4"), loaded.availableModels.map { it.id })
+        assertEquals("anthropic", loaded.availableModels[1].provider)
+
+        // Partial update omits null fields
+        val updatedDefaults = api.updateIngestSettings(
+            gateway,
+            IngestSettingsUpdate(
+                defaultPresetId = "custom-arch",
+                defaultPromptPrefix = "Highlight architecture trade-offs.",
+                defaultModel = "anthropic/claude-sonnet-4",
+            ),
+        ).ok<IngestSettings>()
+        assertEquals(HttpMethod.Put, requests[1].method)
+        assertEquals("$base/ingest/settings", requests[1].url.encodedPath)
+        val defaultsPayload = Json.parseToJsonElement(putBodies[0]).jsonObject
+        assertEquals(setOf("default_preset_id", "default_prompt_prefix", "default_model"), defaultsPayload.keys)
+        assertEquals("custom-arch", defaultsPayload["default_preset_id"]!!.jsonPrimitive.content)
+        assertEquals("Highlight architecture trade-offs.", defaultsPayload["default_prompt_prefix"]!!.jsonPrimitive.content)
+        assertEquals("anthropic/claude-sonnet-4", defaultsPayload["default_model"]!!.jsonPrimitive.content)
+        assertEquals("custom-arch", updatedDefaults.defaultPresetId)
+
+        // Custom presets update serializes id, name, description, prompt_prefix only
+        api.updateIngestSettings(
+            gateway,
+            IngestSettingsUpdate(
+                customPresets = listOf(
+                    IngestPromptPreset(
+                        id = "custom-arch",
+                        name = "Architecture",
+                        description = "Focus on trade-offs",
+                        promptPrefix = "Highlight architecture trade-offs.",
+                        builtIn = false,
+                    ),
+                ),
+            ),
+        ).ok<IngestSettings>()
+        val presetsPayload = Json.parseToJsonElement(putBodies[1]).jsonObject
+        assertEquals(setOf("custom_presets"), presetsPayload.keys)
+        val sentPreset = presetsPayload["custom_presets"]!!.jsonArray.single().jsonObject
+        assertEquals(setOf("id", "name", "description", "prompt_prefix"), sentPreset.keys)
+        assertEquals("custom-arch", sentPreset["id"]!!.jsonPrimitive.content)
+        assertEquals("Architecture", sentPreset["name"]!!.jsonPrimitive.content)
+        assertEquals("Focus on trade-offs", sentPreset["description"]!!.jsonPrimitive.content)
+        assertEquals("Highlight architecture trade-offs.", sentPreset["prompt_prefix"]!!.jsonPrimitive.content)
     }
 
     @Test
