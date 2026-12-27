@@ -23,6 +23,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -66,6 +68,7 @@ class KnowledgeViewModelTest {
 
     /** A made-up gateway: a handful of notes, a log of what was asked, and gates to hold answers back. */
     private class Server(val json: io.ktor.http.Headers) {
+        val lock = Mutex()
         val notes = linkedMapOf(
             "deep-work" to Triple("Deep work", "concept", listOf("focus")),
             "morning-run" to Triple("Morning run", "experience", listOf("health", "focus")),
@@ -113,12 +116,16 @@ class KnowledgeViewModelTest {
                 val host = req.url.host.substringBefore('.')
                 val path = req.url.encodedPath.removePrefix("/api/plugins/motherbase-knowledge/")
                 val line = "${req.method.value} $host/$path?${req.url.encodedQuery}"
-                server.log += line
-                if (req.method != HttpMethod.Get) server.bodies += req.body.toByteArray().decodeToString()
+                val bodyText = if (req.method != HttpMethod.Get) req.body.toByteArray().decodeToString() else null
+                val matchingGates = server.lock.withLock {
+                    server.log += line
+                    if (bodyText != null) server.bodies += bodyText
+                    server.gates.filter { line.contains(it.first) }.map { it.second }
+                }
                 if (!server.pluginInstalled) return@MockEngine respond("""{"detail":"Not Found"}""", HttpStatusCode.NotFound, json)
                 if (server.fail) return@MockEngine respond("""{"detail":"database is locked"}""", HttpStatusCode.InternalServerError, json)
-                server.gates.filter { line.contains(it.first) }.forEach { it.second.await() }
-                reply(server, req, path)
+                matchingGates.forEach { it.await() }
+                server.lock.withLock { reply(server, req, path) }
             },
         )
         val api = KnowledgeApi(client)
