@@ -274,6 +274,90 @@ class KnowledgeApi(private val client: HttpClient) {
         }
     }.map { lenientJson.decodeFromString<CitationsEnvelope>(it.bodyAsText()).citations }
 
+    /** Starts Step 1 of 2-step AI Ingest (`POST /ingest/analyze`) and returns the initial job snapshot. */
+    suspend fun startIngestAnalyze(url: GatewayUrl, request: IngestAnalyzeRequest): ApiResult<IngestJob> = apiCall {
+        client.post(url.resolve("api/plugins/$PLUGIN/ingest/analyze")) {
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    put("context", request.context)
+                    put("urls", request.urls.toJson())
+                    put("asset_ids", JsonArray(request.assetIds.map { JsonPrimitive(it) }))
+                    put("language", request.language.key)
+                    put("cross_check", request.crossCheck)
+                    put("web_search", request.webSearch)
+                },
+            )
+        }
+    }.map { lenientJson.decodeFromString<IngestJob>(it.bodyAsText()) }
+
+    /** Polls the current state of an ingest job (`GET /ingest/jobs/{jobId}`). */
+    suspend fun getIngestJob(url: GatewayUrl, jobId: String): ApiResult<IngestJob> = apiCall {
+        client.get(url.resolve("api/plugins/$PLUGIN/ingest/jobs/${jobId.encodeURLPathPart()}"))
+    }.map { lenientJson.decodeFromString<IngestJob>(it.bodyAsText()) }
+
+    /** Starts Step 2 of 2-step AI Ingest (`POST /ingest/jobs/{jobId}/commit`) with user-approved candidates. */
+    suspend fun commitIngestJob(
+        url: GatewayUrl,
+        jobId: String,
+        request: IngestCommitRequest,
+    ): ApiResult<IngestJob> = apiCall {
+        client.post(url.resolve("api/plugins/$PLUGIN/ingest/jobs/${jobId.encodeURLPathPart()}/commit")) {
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    put("language", request.language.key)
+                    put(
+                        "creates",
+                        JsonArray(
+                            request.creates.map { item ->
+                                buildJsonObject {
+                                    put("id", item.id)
+                                    put("title", item.title)
+                                    put("type", item.type)
+                                    put("tags", item.tags.toJson())
+                                    put("provenance", item.provenance)
+                                    put("summary", item.summary)
+                                    put("has_mermaid", item.hasMermaid)
+                                }
+                            },
+                        ),
+                    )
+                    put(
+                        "updates",
+                        JsonArray(
+                            request.updates.map { item ->
+                                buildJsonObject {
+                                    put("id", item.id)
+                                    put("slug", item.slug)
+                                    put("change_summary", item.changeSummary)
+                                    put("has_contradiction", item.hasContradiction)
+                                    put("contradiction_detail", item.contradictionDetail)
+                                }
+                            },
+                        ),
+                    )
+                    put(
+                        "new_tags",
+                        JsonArray(
+                            request.newTags.map { tag ->
+                                buildJsonObject {
+                                    put("name", tag.name)
+                                    put("description", tag.description)
+                                }
+                            },
+                        ),
+                    )
+                },
+            )
+        }
+    }.map { lenientJson.decodeFromString<IngestJob>(it.bodyAsText()) }
+
+    /** Cancels a running or pending ingest job (`DELETE /ingest/jobs/{jobId}`). */
+    suspend fun cancelIngestJob(url: GatewayUrl, jobId: String): ApiResult<Unit> = apiCall {
+        client.delete(url.resolve("api/plugins/$PLUGIN/ingest/jobs/${jobId.encodeURLPathPart()}"))
+    }.map { }
+
     companion object {
         const val PLUGIN = "motherbase-knowledge"
         const val PAGE_SIZE = 50

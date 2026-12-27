@@ -24,6 +24,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -468,6 +469,276 @@ class KnowledgeApiTest {
         assertEquals(4, fullSent["limit"]!!.jsonPrimitive.content.toInt())
         assertEquals("## Related\n- [[flow]]", full.enrichmentMarkdown)
         assertEquals("hermes-synth", full.synthesizedBy)
+    }
+
+    @Test
+    fun ingestLanguageDefaultsToVietnameseOnUnknownOrNull() {
+        assertEquals(IngestLanguage.Vi, IngestLanguage.of("vi"))
+        assertEquals(IngestLanguage.En, IngestLanguage.of("en"))
+        assertEquals(IngestLanguage.Auto, IngestLanguage.of("auto"))
+        assertEquals(IngestLanguage.Vi, IngestLanguage.of("fr"))
+        assertEquals(IngestLanguage.Vi, IngestLanguage.of(null))
+    }
+
+    @Test
+    fun startIngestAnalyzeSendsPayloadAndParsesJob() = runTest {
+        var sentBody: String? = null
+        var seen: HttpRequestData? = null
+        val api = api { req ->
+            seen = req
+            sentBody = req.body.toByteArray().decodeToString()
+            respond(
+                """{"job_id":"job-123","status":"analyzing","step":"extracting","progress_current":1,"progress_total":4,"language":"vi","warnings":["slow url"]}""",
+                HttpStatusCode.Accepted,
+                json,
+            )
+        }
+
+        val job = api.startIngestAnalyze(
+            gateway,
+            IngestAnalyzeRequest(
+                context = "Notes about distributed consensus",
+                urls = listOf("https://example.com/raft"),
+                assetIds = listOf(11, 12),
+                language = IngestLanguage.Vi,
+                crossCheck = true,
+                webSearch = false,
+            ),
+        ).ok<IngestJob>()
+
+        assertEquals(HttpMethod.Post, seen!!.method)
+        assertEquals("$base/ingest/analyze", seen!!.url.encodedPath)
+        val sent = Json.parseToJsonElement(sentBody!!).jsonObject
+        assertEquals("Notes about distributed consensus", sent["context"]!!.jsonPrimitive.content)
+        assertEquals(listOf("https://example.com/raft"), sent["urls"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf(11, 12), sent["asset_ids"]!!.jsonArray.map { it.jsonPrimitive.content.toInt() })
+        assertEquals("vi", sent["language"]!!.jsonPrimitive.content)
+        assertTrue(sent["cross_check"]!!.jsonPrimitive.content.toBoolean())
+        assertFalse(sent["web_search"]!!.jsonPrimitive.content.toBoolean())
+
+        assertEquals("job-123", job.jobId)
+        assertEquals("analyzing", job.status)
+        assertEquals("extracting", job.step)
+        assertEquals(1, job.progressCurrent)
+        assertEquals(4, job.progressTotal)
+        assertEquals("vi", job.language)
+        assertEquals(listOf("slow url"), job.warnings)
+        assertNull(job.plan)
+        assertNull(job.result)
+    }
+
+    @Test
+    fun getIngestJobEncodesPathAndDecodesFullPlan() = runTest {
+        var seen: HttpRequestData? = null
+        val api = api { req ->
+            seen = req
+            respond(
+                """{
+                  "job_id": "job/a b",
+                  "status": "ready_for_review",
+                  "step": "plan_ready",
+                  "progress_current": 4,
+                  "progress_total": 4,
+                  "language": "vi",
+                  "warnings": ["trimmed pdf"],
+                  "plan": {
+                    "source_title": "Raft Paper Notes",
+                    "source_type": "article",
+                    "extracted_sources": [
+                      {"kind": "url", "label": "raft.pdf", "char_count": 12400, "url": "https://example.com/raft", "warning": null},
+                      {"kind": "asset", "label": "diagram.png", "char_count": 320, "asset_id": 7, "warning": "ocr partial"}
+                    ],
+                    "key_takeaways": ["Leader election prevents split brain"],
+                    "creates": [
+                      {
+                        "id": "c1",
+                        "title": "Raft Leader Election",
+                        "type": "concept",
+                        "tags": ["distributed-systems"],
+                        "new_tags": ["consensus"],
+                        "provenance": "source+web",
+                        "summary": "Randomized election timeouts break ties.",
+                        "has_mermaid": true,
+                        "quality_bar": {"compound": "yes", "depth": "high", "distinct": "yes", "signal": "strong"}
+                      }
+                    ],
+                    "updates": [
+                      {
+                        "id": "u1",
+                        "slug": "deep-work",
+                        "title": "Deep work",
+                        "change_summary": "Add distributed systems analogy",
+                        "has_contradiction": true,
+                        "contradiction_detail": "Existing note claims single-threaded focus only"
+                      }
+                    ],
+                    "pruned": [
+                      {
+                        "id": "p1",
+                        "title": "Minor Footnote",
+                        "type": "note",
+                        "reason": "Too trivial for standalone note",
+                        "failed_criterion": "depth",
+                        "tags": ["misc"]
+                      }
+                    ],
+                    "suggested_new_tags": [
+                      {"name": "consensus", "description": "Distributed agreement protocols"}
+                    ],
+                    "web_insights": [
+                      {
+                        "angle": "Production adoption",
+                        "summary": "Used in etcd and CockroachDB.",
+                        "citations": [{"title": "etcd docs", "url": "https://etcd.io"}]
+                      }
+                    ],
+                    "contradictions": ["Single-threaded vs replicated state"],
+                    "open_threads": ["Compare Raft with Multi-Paxos"]
+                  }
+                }""",
+                HttpStatusCode.OK,
+                json,
+            )
+        }
+
+        val job = api.getIngestJob(gateway, "job/a b").ok<IngestJob>()
+        assertEquals(HttpMethod.Get, seen!!.method)
+        assertEquals("$base/ingest/jobs/job%2Fa%20b", seen!!.url.encodedPath)
+        assertEquals("ready_for_review", job.status)
+        val plan = assertNotNull(job.plan)
+        assertEquals("Raft Paper Notes", plan.sourceTitle)
+        assertEquals("article", plan.sourceType)
+        assertEquals(2, plan.extractedSources.size)
+        assertEquals(12400, plan.extractedSources[0].charCount)
+        assertEquals(7, plan.extractedSources[1].assetId)
+        assertEquals("ocr partial", plan.extractedSources[1].warning)
+        assertEquals(listOf("Leader election prevents split brain"), plan.keyTakeaways)
+
+        val create = plan.creates.single()
+        assertEquals("c1", create.id)
+        assertEquals(listOf("distributed-systems"), create.tags)
+        assertEquals(listOf("consensus"), create.newTags)
+        assertTrue(create.hasMermaid)
+        assertTrue(create.selected)
+        assertEquals("high", create.qualityBar.depth)
+
+        val update = plan.updates.single()
+        assertEquals("u1", update.id)
+        assertEquals("deep-work", update.slug)
+        assertTrue(update.hasContradiction)
+        assertEquals("Existing note claims single-threaded focus only", update.contradictionDetail)
+        assertTrue(update.selected)
+
+        val pruned = plan.pruned.single()
+        assertEquals("p1", pruned.id)
+        assertEquals("depth", pruned.failedCriterion)
+        assertEquals(listOf("misc"), pruned.tags)
+
+        assertEquals("consensus", plan.suggestedNewTags.single().name)
+        assertEquals("etcd docs", plan.webInsights.single().citations.single().title)
+        assertEquals(listOf("Single-threaded vs replicated state"), plan.contradictions)
+        assertEquals(listOf("Compare Raft with Multi-Paxos"), plan.openThreads)
+    }
+
+    @Test
+    fun commitAndCancelIngestJobSendExpectedPayloadsAndMapErrors() = runTest {
+        val requests = mutableListOf<HttpRequestData>()
+        var commitBody: String? = null
+        val api = api { req ->
+            requests += req
+            when {
+                req.method == HttpMethod.Post && req.url.encodedPath.endsWith("/commit") -> {
+                    commitBody = req.body.toByteArray().decodeToString()
+                    respond(
+                        """{
+                          "job_id": "job 9",
+                          "status": "completed",
+                          "step": "done",
+                          "progress_current": 2,
+                          "progress_total": 2,
+                          "result": {
+                            "source_id": "src-9",
+                            "source_title": "Raft Paper Notes",
+                            "created_notes": [{"slug": "raft-leader-election", "title": "Raft Leader Election", "type": "concept", "tags": ["consensus"]}],
+                            "updated_notes": [{"slug": "deep-work", "title": "Deep work", "type": "concept", "tags": ["focus"]}],
+                            "created_tags": ["consensus"],
+                            "warnings": ["skipped duplicate link"]
+                          }
+                        }""",
+                        HttpStatusCode.OK,
+                        json,
+                    )
+                }
+                req.method == HttpMethod.Delete -> respond("""{"cancelled":true}""", HttpStatusCode.OK, json)
+                else -> respond("{}", HttpStatusCode.NotFound, json)
+            }
+        }
+
+        val committed = api.commitIngestJob(
+            gateway,
+            "job 9",
+            IngestCommitRequest(
+                language = IngestLanguage.En,
+                creates = listOf(
+                    IngestApprovedCreate(
+                        id = "c1",
+                        title = "Raft Leader Election",
+                        type = "concept",
+                        tags = listOf("consensus"),
+                        provenance = "source+web",
+                        summary = "Election overview",
+                        hasMermaid = true,
+                    ),
+                ),
+                updates = listOf(
+                    IngestApprovedUpdate(
+                        id = "u1",
+                        slug = "deep-work",
+                        changeSummary = "Add analogy",
+                        hasContradiction = true,
+                        contradictionDetail = "Clarify scope",
+                    ),
+                ),
+                newTags = listOf(IngestNewTagProposal("consensus", "Agreement protocols")),
+            ),
+        ).ok<IngestJob>()
+
+        assertEquals("$base/ingest/jobs/job%209/commit", requests[0].url.encodedPath)
+        val sent = Json.parseToJsonElement(commitBody!!).jsonObject
+        assertEquals("en", sent["language"]!!.jsonPrimitive.content)
+        val sentCreate = sent["creates"]!!.jsonArray.single().jsonObject
+        assertEquals("c1", sentCreate["id"]!!.jsonPrimitive.content)
+        assertTrue(sentCreate["has_mermaid"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(listOf("consensus"), sentCreate["tags"]!!.jsonArray.map { it.jsonPrimitive.content })
+        val sentUpdate = sent["updates"]!!.jsonArray.single().jsonObject
+        assertEquals("deep-work", sentUpdate["slug"]!!.jsonPrimitive.content)
+        assertEquals("Add analogy", sentUpdate["change_summary"]!!.jsonPrimitive.content)
+        assertTrue(sentUpdate["has_contradiction"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals("Clarify scope", sentUpdate["contradiction_detail"]!!.jsonPrimitive.content)
+        val sentTag = sent["new_tags"]!!.jsonArray.single().jsonObject
+        assertEquals("consensus", sentTag["name"]!!.jsonPrimitive.content)
+        assertEquals("Agreement protocols", sentTag["description"]!!.jsonPrimitive.content)
+
+        val result = assertNotNull(committed.result)
+        assertEquals("src-9", result.sourceId)
+        assertEquals(listOf("raft-leader-election"), result.createdNotes.map { it.slug })
+        assertEquals(listOf("deep-work"), result.updatedNotes.map { it.slug })
+        assertEquals(listOf("consensus"), result.createdTags)
+        assertEquals(listOf("skipped duplicate link"), result.warnings)
+
+        assertIs<ApiResult.Success<Unit>>(api.cancelIngestJob(gateway, "job 9"))
+        assertEquals(HttpMethod.Delete, requests[1].method)
+        assertEquals("$base/ingest/jobs/job%209", requests[1].url.encodedPath)
+
+        val missing = api { respond("""{"detail":"Not Found"}""", HttpStatusCode.NotFound, json) }
+        val failed404 = assertIs<ApiResult.Failed>(missing.startIngestAnalyze(gateway, IngestAnalyzeRequest(context = "hi")))
+        assertEquals(404, failed404.status)
+        assertTrue(failed404.isMissing)
+
+        val invalid = api { respond("""{"detail":"Provide context, urls, or assets"}""", HttpStatusCode.UnprocessableEntity, json) }
+        val failed422 = assertIs<ApiResult.Failed>(invalid.startIngestAnalyze(gateway, IngestAnalyzeRequest()))
+        assertEquals(422, failed422.status)
+        assertEquals("Provide context, urls, or assets", failed422.message)
     }
 }
 

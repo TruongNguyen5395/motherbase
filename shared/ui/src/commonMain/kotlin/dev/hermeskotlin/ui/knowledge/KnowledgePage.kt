@@ -71,6 +71,7 @@ import com.composeunstyled.UnstyledIcon
 import com.composeunstyled.theme.Theme
 import dev.hermeskotlin.core.gateway.GatewayUrl
 import dev.hermeskotlin.core.gateway.SavedGateway
+import dev.hermeskotlin.core.knowledge.IngestLanguage
 import dev.hermeskotlin.core.knowledge.KnowledgeApi
 import dev.hermeskotlin.core.knowledge.KnowledgeAvailability
 import dev.hermeskotlin.core.knowledge.KnowledgeTypeInfo
@@ -184,6 +185,24 @@ internal class KnowledgeActions(
     val graphTag: (String?) -> Unit = {},
     val loadLocalGraph: (slug: String) -> Unit = {},
     val localDepth: (Int) -> Unit = {},
+    val setCreateMode: (CreateMode) -> Unit = {},
+    val setIngestContext: (String) -> Unit = {},
+    val addIngestUrl: (String) -> Boolean = { false },
+    val removeIngestUrl: (String) -> Unit = {},
+    val uploadIngestAttachment: (ByteArray, String, String) -> Unit = { _, _, _ -> },
+    val removeIngestAttachment: (Int) -> Unit = {},
+    val setIngestLanguage: (IngestLanguage) -> Unit = {},
+    val setIngestCrossCheck: (Boolean) -> Unit = {},
+    val setIngestWebSearch: (Boolean) -> Unit = {},
+    val startIngestAnalyze: () -> Unit = {},
+    val toggleIngestCreate: (String) -> Unit = {},
+    val toggleIngestUpdate: (String) -> Unit = {},
+    val toggleIngestNewTag: (String) -> Unit = {},
+    val restorePrunedCandidate: (String) -> Unit = {},
+    val returnToIngestInput: () -> Unit = {},
+    val commitIngest: () -> Unit = {},
+    val cancelIngest: () -> Unit = {},
+    val resetIngestForNew: () -> Unit = {},
 )
 
 /**
@@ -270,6 +289,24 @@ internal fun KnowledgePage(
             graphTag = viewModel::setGraphTag,
             loadLocalGraph = { viewModel.loadLocalGraph(it) },
             localDepth = viewModel::setLocalDepth,
+            setCreateMode = viewModel::setCreateMode,
+            setIngestContext = viewModel::setIngestContext,
+            addIngestUrl = viewModel::addIngestUrl,
+            removeIngestUrl = viewModel::removeIngestUrl,
+            uploadIngestAttachment = viewModel::uploadIngestAttachment,
+            removeIngestAttachment = viewModel::removeIngestAttachment,
+            setIngestLanguage = viewModel::setIngestLanguage,
+            setIngestCrossCheck = viewModel::setIngestCrossCheck,
+            setIngestWebSearch = viewModel::setIngestWebSearch,
+            startIngestAnalyze = viewModel::startIngestAnalyze,
+            toggleIngestCreate = viewModel::toggleIngestCreate,
+            toggleIngestUpdate = viewModel::toggleIngestUpdate,
+            toggleIngestNewTag = viewModel::toggleIngestNewTag,
+            restorePrunedCandidate = viewModel::restorePrunedCandidate,
+            returnToIngestInput = viewModel::returnToIngestInput,
+            commitIngest = viewModel::commitIngest,
+            cancelIngest = viewModel::cancelIngest,
+            resetIngestForNew = viewModel::resetIngestForNew,
         )
     }
     // Hosts what a note's code fences can open: a mermaid diagram or an html / svg block in a preview.

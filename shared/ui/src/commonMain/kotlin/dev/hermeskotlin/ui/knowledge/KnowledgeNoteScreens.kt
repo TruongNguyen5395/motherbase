@@ -304,9 +304,23 @@ private fun NoteLinks(heading: String, notes: List<NoteSummary>, actions: Knowle
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NoteEditor(state: KnowledgeUiState, draft: NoteDraft, actions: KnowledgeActions, split: Boolean) {
-    val headline = stringResource(if (draft.original == null) Res.string.knowledge_new_title else Res.string.knowledge_edit_title)
+    val isNewNote = draft.original == null
+    val ingestActive = isNewNote && state.ingest.mode == CreateMode.Ingest
+    val headline = when {
+        !isNewNote -> stringResource(Res.string.knowledge_edit_title)
+        !ingestActive -> stringResource(Res.string.knowledge_new_title)
+        else -> stringResource(
+            when (state.ingest.phase) {
+                IngestPhase.Review -> Res.string.knowledge_ingest_review_title
+                IngestPhase.Done -> Res.string.knowledge_ingest_done_title
+                IngestPhase.Input, IngestPhase.Analyzing, IngestPhase.Committing -> Res.string.knowledge_ingest_title
+            },
+        )
+    }
     val saveButton: @Composable RowScope.() -> Unit = {
-        Button(stringResource(Res.string.app_save), onClick = actions.save, size = ButtonSize.Small, loading = state.saving)
+        if (!ingestActive) {
+            Button(stringResource(Res.string.app_save), onClick = actions.save, size = ButtonSize.Small, loading = state.saving)
+        }
     }
     Column(Modifier.fillMaxSize()) {
         if (split) {
@@ -318,6 +332,23 @@ internal fun NoteEditor(state: KnowledgeUiState, draft: NoteDraft, actions: Know
         } else {
             SubpageHeader(headline, onBack = actions.cancelEdit, actions = saveButton)
         }
+        if (isNewNote) {
+            val manualLabel = stringResource(Res.string.knowledge_mode_manual)
+            val ingestLabel = stringResource(Res.string.knowledge_mode_ingest)
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                SegmentedControl(
+                    options = CreateMode.entries,
+                    selected = state.ingest.mode,
+                    onSelect = actions.setCreateMode,
+                    optionLabel = { if (it == CreateMode.Manual) manualLabel else ingestLabel },
+                    optionIcon = { if (it == CreateMode.Manual) Lucide.Pencil else Lucide.Sparkles },
+                    enabled = state.ingest.phase != IngestPhase.Analyzing && state.ingest.phase != IngestPhase.Committing,
+                )
+            }
+        }
+        if (ingestActive) {
+            IngestWorkspace(state = state, actions = actions, split = split)
+        } else {
         // The text fields start from the draft each time an editor opens, and keep what is typed through a turn of the screen.
         key(draft.session) {
             val titleField = rememberTextFieldState(draft.title)
@@ -512,6 +543,7 @@ internal fun NoteEditor(state: KnowledgeUiState, draft: NoteDraft, actions: Know
                     EnrichPanel(state = state, bodyField = bodyField, actions = actions)
                 }
             }
+        }
         }
     }
 }
@@ -817,7 +849,7 @@ private fun EnrichPanel(
     }
 }
 
-private suspend fun readAttachmentBytes(att: OutgoingAttachment): ByteArray {
+internal suspend fun readAttachmentBytes(att: OutgoingAttachment): ByteArray {
     if (att.bytes.isNotEmpty() || att.source == null) return att.bytes
     val source = att.source ?: return ByteArray(0)
     return withContext(Dispatchers.Default) {

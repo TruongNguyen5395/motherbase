@@ -2,6 +2,7 @@ package dev.hermeskotlin.ui.knowledge
 
 import androidx.lifecycle.ViewModelStore
 import dev.hermeskotlin.core.gateway.SavedGateway
+import dev.hermeskotlin.core.knowledge.IngestLanguage
 import dev.hermeskotlin.core.knowledge.KnowledgeApi
 import dev.hermeskotlin.core.knowledge.KnowledgeAvailability
 import dev.hermeskotlin.core.knowledge.KnowledgeStore
@@ -30,6 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.AfterTest
@@ -80,6 +82,16 @@ class KnowledgeViewModelTest {
         /** Holds back every request whose log line contains [match], until the returned gate is completed. */
         fun hold(match: String): CompletableDeferred<Unit> = CompletableDeferred<Unit>().also { gates += match to it }
         var nextSlug = "new-note"
+        var nextAssetId = 42
+        var ingestUnsupported = false
+        var ingestAnalyzeStartJson: String =
+            """{"job_id":"job-1","status":"analyzing","step":"extracting","progress_current":1,"progress_total":3,"language":"vi"}"""
+        val ingestJobPolls = mutableListOf<String>()
+        var ingestLastJobJson: String = ingestAnalyzeStartJson
+        var ingestCommitStartJson: String =
+            """{"job_id":"job-1","status":"committing","step":"writing","progress_current":1,"progress_total":2,"language":"vi"}"""
+        var lastCommitBody: String? = null
+        val cancelledIngestJobs = mutableListOf<String>()
 
         fun summary(slug: String): String {
             val (title, type, tags) = notes.getValue(slug)
@@ -92,6 +104,7 @@ class KnowledgeViewModelTest {
     private fun harness(
         connected: kotlinx.coroutines.flow.Flow<Boolean> = kotlinx.coroutines.flow.emptyFlow(),
         server: Server = Server(json),
+        ingestPollIntervalMs: Long = 50L,
     ): Harness {
         val client = createHttpClient(
             MockEngine { req ->
@@ -108,7 +121,11 @@ class KnowledgeViewModelTest {
         )
         val api = KnowledgeApi(client)
         val store = KnowledgeStore(api)
-        return Harness(server, track(KnowledgeViewModel(api, store, connected, searchDebounceMs = 300)), store)
+        return Harness(
+            server,
+            track(KnowledgeViewModel(api, store, connected, searchDebounceMs = 300, ingestPollIntervalMs = ingestPollIntervalMs)),
+            store,
+        )
     }
 
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.reply(server: Server, req: HttpRequestData, path: String) = when {
@@ -128,10 +145,33 @@ class KnowledgeViewModelTest {
         }
         path == "assets" && req.method == HttpMethod.Post -> {
             val filename = req.url.parameters["filename"] ?: "file.bin"
+            val assetId = server.nextAssetId++
+            val isImg = !filename.endsWith(".pdf", ignoreCase = true)
+            val mime = if (isImg) "image/png" else "application/pdf"
             respond(
-                """{"asset_id":42,"mime":"image/png","filename":"$filename","size_bytes":4,"is_image":true,"markdown":"![$filename](kn-asset:42)"}""",
+                """{"asset_id":$assetId,"mime":"$mime","filename":"$filename","size_bytes":4,"is_image":$isImg,"markdown":"![$filename](kn-asset:$assetId)"}""",
                 HttpStatusCode.OK, json,
             )
+        }
+        path == "ingest/analyze" && req.method == HttpMethod.Post -> {
+            if (server.ingestUnsupported) respond("""{"detail":"Not Found"}""", HttpStatusCode.NotFound, json)
+            else respond(server.ingestAnalyzeStartJson, HttpStatusCode.Accepted, json)
+        }
+        path.startsWith("ingest/jobs/") && path.endsWith("/commit") && req.method == HttpMethod.Post -> {
+            server.lastCommitBody = server.bodies.last()
+            respond(server.ingestCommitStartJson, HttpStatusCode.Accepted, json)
+        }
+        path.startsWith("ingest/jobs/") && req.method == HttpMethod.Get -> {
+            val payload = if (server.ingestJobPolls.isNotEmpty()) {
+                server.ingestJobPolls.removeAt(0).also { server.ingestLastJobJson = it }
+            } else {
+                server.ingestLastJobJson
+            }
+            respond(payload, HttpStatusCode.OK, json)
+        }
+        path.startsWith("ingest/jobs/") && req.method == HttpMethod.Delete -> {
+            server.cancelledIngestJobs += path.removePrefix("ingest/jobs/")
+            respond("""{"cancelled":true}""", HttpStatusCode.OK, json)
         }
         path == "enrich" && req.method == HttpMethod.Post -> {
             val sent = Json.parseToJsonElement(server.bodies.last()).jsonObject
@@ -207,6 +247,17 @@ class KnowledgeViewModelTest {
 
     /** Gives a late answer, if one is coming, the time to arrive. */
     private suspend fun realDelay(ms: Long) = withContext(Dispatchers.Default) { delay(ms) }
+
+    /** Advances virtual time in steps while allowing MockEngine responses on Dispatchers.Default to settle. */
+    private suspend fun Harness.pollUntil(stepMs: Long = 50L, check: (KnowledgeUiState) -> Boolean): KnowledgeUiState {
+        repeat(40) {
+            if (check(vm.state.value)) return vm.state.value
+            delay(stepMs)
+            realDelay(20)
+            if (check(vm.state.value)) return vm.state.value
+        }
+        return until(check)
+    }
 
     private suspend fun Harness.ready(gateway: SavedGateway = gatewayA): KnowledgeUiState {
         vm.bind(gateway)
@@ -800,5 +851,284 @@ class KnowledgeViewModelTest {
         h.until { !it.uploadingAsset }
         val markdown = withContext(Dispatchers.Default) { withTimeout(5_000) { uploadedMarkdown.await() } }
         assertEquals("![diagram.png](kn-asset:42)", markdown)
+    }
+
+    // --- 2-step AI ingest
+
+    @Test
+    fun ingestDefaultsToVietnameseAndManagesUrlsAndAttachments() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate()
+        val initial = h.vm.state.value.ingest
+        assertEquals(CreateMode.Manual, initial.mode)
+        assertEquals(IngestLanguage.Vi, initial.language)
+        assertTrue(initial.crossCheck)
+        assertTrue(initial.webSearch)
+        assertFalse(initial.canAnalyze)
+
+        h.vm.setCreateMode(CreateMode.Ingest)
+        assertEquals(CreateMode.Ingest, h.vm.state.value.ingest.mode)
+
+        // URL validation, trimming, and deduplication
+        assertFalse(h.vm.addIngestUrl("ftp://example.com/file"))
+        assertFalse(h.vm.addIngestUrl("not-a-url"))
+        assertFalse(h.vm.addIngestUrl("https://"))
+        assertFalse(h.vm.addIngestUrl("https://example.com/with space"))
+        assertTrue(h.vm.addIngestUrl("  https://example.com/article  "))
+        assertFalse(h.vm.addIngestUrl("https://example.com/article"))
+        assertTrue(h.vm.addIngestUrl("http://example.com/notes"))
+        assertEquals(
+            listOf("https://example.com/article", "http://example.com/notes"),
+            h.vm.state.value.ingest.urls,
+        )
+        assertTrue(h.vm.state.value.ingest.canAnalyze)
+
+        h.vm.removeIngestUrl("http://example.com/notes")
+        assertEquals(listOf("https://example.com/article"), h.vm.state.value.ingest.urls)
+
+        // Attachment upload and removal
+        h.vm.uploadIngestAttachment(byteArrayOf(1, 2, 3, 4), "application/pdf", "paper.pdf")
+        val afterUpload = h.until { !it.ingest.uploadingAttachment && it.ingest.attachments.size == 1 }.ingest
+        assertEquals(42, afterUpload.attachments.single().assetId)
+        assertEquals("paper.pdf", afterUpload.attachments.single().filename)
+        assertFalse(afterUpload.attachments.single().isImage)
+
+        h.vm.removeIngestAttachment(42)
+        assertTrue(h.vm.state.value.ingest.attachments.isEmpty())
+    }
+
+    @Test
+    fun ingestFullAnalyzeReviewRestorePrunedAndCommitFlow() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate()
+        h.vm.setCreateMode(CreateMode.Ingest)
+        h.vm.setIngestContext("Notes on spaced repetition and memory retention")
+        assertTrue(h.vm.addIngestUrl("https://example.com/srs"))
+        h.vm.uploadIngestAttachment(byteArrayOf(1, 2, 3, 4), "image/png", "curve.png")
+        h.until { !it.ingest.uploadingAttachment && it.ingest.attachments.size == 1 }
+
+        val planJson = """{
+          "job_id": "job-1",
+          "status": "ready_for_review",
+          "step": "plan_ready",
+          "progress_current": 3,
+          "progress_total": 3,
+          "language": "vi",
+          "plan": {
+            "source_title": "Spaced Repetition Guide",
+            "source_type": "article",
+            "key_takeaways": ["Active recall compounds over time"],
+            "creates": [
+              {
+                "id": "c1",
+                "title": "Spaced Repetition",
+                "type": "concept",
+                "tags": ["focus", "memory-science"],
+                "new_tags": ["memory-science", "dropped-tag"],
+                "provenance": "source",
+                "summary": "Reviewing right before forgetting.",
+                "has_mermaid": true
+              },
+              {
+                "id": "c2",
+                "title": "Unselected Draft",
+                "type": "note",
+                "tags": ["focus"],
+                "summary": "Will be toggled off."
+              }
+            ],
+            "updates": [
+              {
+                "id": "u1",
+                "slug": "deep-work",
+                "title": "Deep work",
+                "change_summary": "Link study intervals",
+                "has_contradiction": false
+              },
+              {
+                "id": "u2",
+                "slug": "flow",
+                "title": "Flow",
+                "change_summary": "Skipped update"
+              }
+            ],
+            "pruned": [
+              {
+                "id": "p1",
+                "title": "Forgetting Curve",
+                "type": "concept",
+                "reason": "Overlap with main note",
+                "failed_criterion": "distinct",
+                "tags": ["focus"]
+              }
+            ],
+            "suggested_new_tags": [
+              {"name": "memory-science", "description": "Cognitive retention research"},
+              {"name": "dropped-tag", "description": "Unwanted tag"}
+            ]
+          }
+        }"""
+        val completedJson = """{
+          "job_id": "job-1",
+          "status": "completed",
+          "step": "done",
+          "progress_current": 3,
+          "progress_total": 3,
+          "result": {
+            "source_id": "src-99",
+            "source_title": "Spaced Repetition Guide",
+            "created_notes": [
+              {"slug": "spaced-repetition", "title": "Spaced Repetition", "type": "concept", "tags": ["focus", "memory-science"]},
+              {"slug": "forgetting-curve", "title": "Forgetting Curve", "type": "concept", "tags": ["focus"]}
+            ],
+            "updated_notes": [
+              {"slug": "deep-work", "title": "Deep work", "type": "concept", "tags": ["focus"]}
+            ],
+            "created_tags": ["memory-science"]
+          }
+        }"""
+
+        h.server.ingestJobPolls += """{"job_id":"job-1","status":"analyzing","step":"synthesizing","progress_current":2,"progress_total":3,"language":"vi"}"""
+        h.server.ingestJobPolls += planJson
+
+        h.vm.startIngestAnalyze()
+        val review = h.pollUntil { it.ingest.phase == IngestPhase.Review }.ingest
+        assertEquals("job-1", review.jobId)
+        assertEquals("Spaced Repetition Guide", review.plan?.sourceTitle)
+        assertEquals(2, review.selectedCreateCount)
+        assertEquals(2, review.selectedUpdateCount)
+        assertEquals(setOf("memory-science", "dropped-tag"), review.approvedNewTags)
+        assertEquals(1, review.pruned.size)
+
+        // Toggle off c2, u2, and dropped-tag; restore p1 from pruned
+        h.vm.toggleIngestCreate("c2")
+        h.vm.toggleIngestUpdate("u2")
+        h.vm.toggleIngestNewTag("dropped-tag")
+        h.vm.restorePrunedCandidate("p1")
+
+        val edited = h.vm.state.value.ingest
+        assertEquals(2, edited.selectedCreateCount) // c1 + restored p1
+        assertEquals(1, edited.selectedUpdateCount) // u1 only
+        assertTrue(edited.pruned.isEmpty())
+        assertEquals(setOf("memory-science"), edited.approvedNewTags)
+        assertTrue(edited.canCommit)
+
+        // Commit and poll to Done; verify list & tags reload
+        h.server.log.clear()
+        h.server.ingestJobPolls += completedJson
+        h.vm.commitIngest()
+        val done = h.pollUntil { it.ingest.phase == IngestPhase.Done }.ingest
+        assertEquals("src-99", done.result?.sourceId)
+        assertEquals(2, done.result?.createdNotes?.size)
+        assertEquals(listOf("memory-science"), done.result?.createdTags)
+
+        // Verify commit payload only includes selected creates/updates and filters out unapproved new tag
+        val commitSent = Json.parseToJsonElement(h.server.lastCommitBody!!).jsonObject
+        assertEquals("vi", commitSent["language"]!!.jsonPrimitive.content)
+        val sentCreates = commitSent["creates"]!!.jsonArray
+        assertEquals(listOf("c1", "p1"), sentCreates.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+        val c1Tags = sentCreates[0].jsonObject["tags"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("focus", "memory-science"), c1Tags)
+        val sentUpdates = commitSent["updates"]!!.jsonArray
+        assertEquals(listOf("u1"), sentUpdates.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+        val sentNewTags = commitSent["new_tags"]!!.jsonArray
+        assertEquals(listOf("memory-science"), sentNewTags.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+
+        // List & tags reloaded on completion
+        h.until { h.server.log.any { it.startsWith("GET a/notes?") } && h.server.log.any { it.startsWith("GET a/tags?") } }
+
+        // Done phase is not dirty, so cancelEdit closes without confirmation
+        assertFalse(h.vm.state.value.ingest.dirty)
+        h.vm.cancelEdit()
+        assertNull(h.vm.state.value.draft)
+        assertFalse(h.vm.state.value.confirmDiscard)
+    }
+
+    @Test
+    fun ingest404SetsUnsupportedOnGatewayAndReturnsToInput() = runTest {
+        val h = harness()
+        h.ready()
+        h.server.ingestUnsupported = true
+        h.vm.startCreate()
+        h.vm.setCreateMode(CreateMode.Ingest)
+        h.vm.setIngestContext("Some content")
+
+        h.vm.startIngestAnalyze()
+        val s = h.until { it.ingest.unsupportedOnGateway && it.ingest.phase == IngestPhase.Input }.ingest
+        assertTrue(s.unsupportedOnGateway)
+        assertNull(s.error)
+    }
+
+    @Test
+    fun cancellingDuringAnalyzingStopsPollingAndDeletesServerJob() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate()
+        h.vm.setCreateMode(CreateMode.Ingest)
+        h.vm.setIngestContext("Long document to analyze")
+
+        h.vm.startIngestAnalyze()
+        h.until { it.ingest.phase == IngestPhase.Analyzing && it.ingest.jobId == "job-1" }
+
+        h.vm.cancelIngest()
+        assertEquals(IngestPhase.Input, h.vm.state.value.ingest.phase)
+        assertNull(h.vm.state.value.ingest.jobId)
+        h.until { "job-1" in h.server.cancelledIngestJobs }
+    }
+
+    @Test
+    fun returnToIngestInputPreservesInputsAndDiscardPromptsWhenDirty() = runTest {
+        val h = harness()
+        h.ready()
+        h.vm.startCreate()
+        h.vm.setCreateMode(CreateMode.Ingest)
+        h.vm.setIngestContext("Architecture memo")
+        h.vm.addIngestUrl("https://example.com/arch")
+        h.vm.setIngestLanguage(IngestLanguage.En)
+        h.vm.setIngestCrossCheck(false)
+        h.vm.setIngestWebSearch(false)
+
+        h.server.ingestAnalyzeStartJson = """{
+          "job_id": "job-2",
+          "status": "ready_for_review",
+          "step": "plan_ready",
+          "plan": {"source_title": "Arch Memo", "creates": [{"id": "c1", "title": "Memo", "type": "note"}]}
+        }"""
+
+        h.vm.startIngestAnalyze()
+        h.until { it.ingest.phase == IngestPhase.Review }
+
+        h.vm.returnToIngestInput()
+        val backToInput = h.vm.state.value.ingest
+        assertEquals(IngestPhase.Input, backToInput.phase)
+        assertEquals("Architecture memo", backToInput.contextText)
+        assertEquals(listOf("https://example.com/arch"), backToInput.urls)
+        assertEquals(IngestLanguage.En, backToInput.language)
+        assertFalse(backToInput.crossCheck)
+        assertFalse(backToInput.webSearch)
+        assertNull(backToInput.plan)
+
+        // Dirty ingest input prompts confirmation on cancelEdit
+        assertTrue(backToInput.dirty)
+        h.vm.cancelEdit()
+        assertTrue(h.vm.state.value.confirmDiscard)
+        assertNotNull(h.vm.state.value.draft)
+
+        // Reset keeps mode and options while clearing content
+        h.vm.keepEditing()
+        h.vm.resetIngestForNew()
+        val fresh = h.vm.state.value.ingest
+        assertEquals(CreateMode.Ingest, fresh.mode)
+        assertEquals(IngestLanguage.En, fresh.language)
+        assertFalse(fresh.crossCheck)
+        assertFalse(fresh.webSearch)
+        assertEquals("", fresh.contextText)
+        assertTrue(fresh.urls.isEmpty())
+
+        h.vm.discardDraft()
+        assertNull(h.vm.state.value.draft)
+        assertEquals(CreateMode.Manual, h.vm.state.value.ingest.mode)
     }
 }
