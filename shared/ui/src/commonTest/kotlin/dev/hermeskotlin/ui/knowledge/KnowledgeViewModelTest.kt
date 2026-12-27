@@ -23,6 +23,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -80,6 +81,17 @@ class KnowledgeViewModelTest {
     private fun noteJson(slug: String, title: String, type: String = "note", tags: String = "[]", body: String = "Body of $title") =
         """{"slug":"$slug","title":"$title","type":"$type","status":"active","tags":$tags,"summary":"About $title.","created_at":"2026-11-01T08:00:00Z","updated_at":"2026-11-02T09:00:00Z","body":${Json.encodeToString(kotlinx.serialization.serializer<String>(), body)},"links":[]}"""
 
+    /** Lock-free snapshot list so test assertions can iterate while MockEngine appends on Dispatchers.Default. */
+    private class SnapshotList<T> : Iterable<T> {
+        private val items = MutableStateFlow<List<T>>(emptyList())
+        val size: Int get() = items.value.size
+        fun isEmpty(): Boolean = items.value.isEmpty()
+        fun clear() { items.value = emptyList() }
+        operator fun plusAssign(item: T) { items.update { it + item } }
+        override fun iterator(): Iterator<T> = items.value.iterator()
+        override fun toString(): String = items.value.toString()
+    }
+
     /** A made-up gateway: a handful of notes, a log of what was asked, and gates to hold answers back. */
     private class Server(val json: io.ktor.http.Headers) {
         val lock = Mutex()
@@ -90,8 +102,8 @@ class KnowledgeViewModelTest {
         )
         val noteSources = mutableMapOf("deep-work" to "src-42", "flow" to "src-42")
         val customTypes = mutableListOf<Pair<String, String>>()
-        val log = mutableListOf<String>()
-        val bodies = mutableListOf<String>()
+        val log = SnapshotList<String>()
+        val bodies = SnapshotList<String>()
         var pluginInstalled = true
         var fail = false
         val gates = mutableListOf<Pair<String, CompletableDeferred<Unit>>>()
@@ -109,7 +121,7 @@ class KnowledgeViewModelTest {
         var ingestCommitStartJson: String =
             """{"job_id":"job-1","status":"committing","step":"writing","progress_current":1,"progress_total":2,"language":"vi"}"""
         var lastCommitBody: String? = null
-        val cancelledIngestJobs = mutableListOf<String>()
+        val cancelledIngestJobs = SnapshotList<String>()
         var onIngestCancelled: CompletableDeferred<String>? = null
 
         fun summary(slug: String): String {
