@@ -77,15 +77,22 @@ class ChatSession(
     private var cwd: String? = null,
     /** The device's copy of the transcript, shown while the gateway can't be read. */
     private val cache: OfflineCache? = null,
-    /** `/btw` and `/bg` cards from when this chat was last open ([ChatHost] keeps them across a switch). */
+    /** `/bg` cards from when this chat was last open ([ChatHost] keeps them across a switch). */
     sideTasks: List<ChatMessage.Command> = emptyList(),
     /** For a new chat: what it tells the agent first, out of sight (see `putStartInstruction`); read when it's created. */
     private val startInstruction: () -> String? = { null },
+    /** `/btw` side questions from when this chat was last open ([ChatHost] keeps them across a switch). */
+    asides: List<AsideItem> = emptyList(),
 ) {
     private fun nowSeconds(): Double = clock.now().toEpochMilliseconds() / 1000.0
 
     private val _state = MutableStateFlow(
-        ChatState(storedSessionId = initialStoredId, title = initialTitle, messages = sideTasks.map(::reopenedSideTask)),
+        ChatState(
+            storedSessionId = initialStoredId,
+            title = initialTitle,
+            messages = sideTasks.map(::reopenedSideTask),
+            asides = asides.map(::reopenedAside),
+        ),
     )
     val state: StateFlow<ChatState> = _state.asStateFlow()
 
@@ -1147,14 +1154,54 @@ class ChatSession(
 
     /**
      * `/btw`: a side question answered from a snapshot of the chat without interrupting it
-     * (`prompt.btw`). The answer arrives later as `btw.complete` and fills in the same card.
+     * (`prompt.btw`). Kept in [ChatState.asides] (apart from [ChatState.messages]) so history reloads
+     * never push it to the bottom of the main timeline. The answer arrives as `btw.complete`.
      */
     suspend fun askAside(question: String) {
-        if (question.isBlank()) {
-            showCommandOutput("/btw", "Usage: /btw <question>. It's answered from a snapshot of this chat, without interrupting it.")
-            return
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return
+        var key = ""
+        _state.update { state ->
+            key = "btw-${state.keySeq}"
+            state.copy(
+                asides = state.asides + AsideItem(key = key, question = trimmed, running = true, timestamp = nowSeconds()),
+                keySeq = state.keySeq + 1,
+                error = null,
+            )
         }
-        startSideTask("/btw", "prompt.btw", question.trim(), "Couldn't ask the side question.")
+        val client = connectedClient() ?: return finishAside(key, NOT_CONNECTED, failed = true)
+        try {
+            val runtimeId = ensureAttached(client)
+            val taskId = (client.request("prompt.btw", buildJsonObject { put("session_id", runtimeId); put("text", trimmed) }) as? JsonObject).string("task_id")
+            if (taskId != null) {
+                _state.update { state ->
+                    // If `btw.complete` beat this RPC reply onto another entry with the same taskId, drop our stale placeholder.
+                    val alreadyAnswered = state.asides.any { it.key != key && it.taskId == taskId }
+                    val updated = if (alreadyAnswered) {
+                        state.asides.filterNot { it.key == key }
+                    } else {
+                        state.asides.map { if (it.key == key && it.taskId == null) it.copy(taskId = taskId) else it }
+                    }
+                    state.copy(asides = updated)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            finishAside(key, e.message ?: "Couldn't ask the side question.", failed = true)
+        }
+    }
+
+    private fun finishAside(key: String, answer: String, failed: Boolean = false) = _state.update { state ->
+        state.copy(
+            asides = state.asides.map {
+                if (it.key == key) {
+                    it.copy(answer = answer.replace(ANSI_ESCAPE, "").trimEnd(), running = false, failed = failed)
+                } else {
+                    it
+                }
+            },
+        )
     }
 
     /**
@@ -2584,6 +2631,16 @@ private fun reopenedSideTask(card: ChatMessage.Command): ChatMessage.Command = c
     key = "task-${card.taskId}",
     output = if (card.running && !card.isBackground) "Its answer may have come while another chat was open." else card.output,
     running = card.running && card.isBackground,
+)
+
+/**
+ * A `/btw` aside brought back into its reopened chat, keyed apart from this session's fresh keys.
+ * A `/btw` answer that arrived while another chat was open is lost because the gateway does not persist it.
+ */
+private fun reopenedAside(item: AsideItem): AsideItem = item.copy(
+    key = item.taskId?.let { "aside-$it" } ?: item.key,
+    answer = if (item.running) "Its answer may have come while another chat was open." else item.answer,
+    running = false,
 )
 
 /** How [ChatSession.stopAndSubmit] went: the send's [outcome], and the queued prompts the stop dropped, to give back. */

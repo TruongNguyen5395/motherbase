@@ -150,6 +150,9 @@ sealed interface ChatRequest {
     /** A chat opened to type in: the composer takes the keyboard. */
     data object FocusComposer : ChatRequest
 
+    /** `/btw`: opens the right sidebar directly to the BTW tab. */
+    data object OpenAside : ChatRequest
+
     /** [profile] null is the gateway's launch profile. */
     data class SwitchProfile(val profile: String?) : ChatRequest
 }
@@ -1032,6 +1035,16 @@ class ChatViewModel(
         composer.setTextAndPlaceCursorAtEnd("/btw About “$quote” in ${source.label}: ")
     }
 
+    override fun askAside(question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return
+        val chat = host.session.value ?: return
+        viewModelScope.launch {
+            _requests.trySend(ChatRequest.OpenAside)
+            chat.askAside(trimmed)
+        }
+    }
+
     /** Shows [message], already in words (a picker's or a share's own), over the composer. */
     fun showAttachmentError(message: String) = showNotice(ComposerNotice.Said(message))
 
@@ -1212,7 +1225,10 @@ class ChatViewModel(
                 SlashRoute.Help -> chat.showCommandOutput("/help", helpText(catalog()))
                 SlashRoute.Compress -> chat.compress(arg)
                 SlashRoute.Status -> chat.status()
-                SlashRoute.Aside -> chat.askAside(arg)
+                SlashRoute.Aside -> {
+                    _requests.trySend(ChatRequest.OpenAside)
+                    if (arg.isNotBlank()) chat.askAside(arg)
+                }
                 SlashRoute.Background -> chat.runInBackground(arg)
                 SlashRoute.Steer -> if (arg.isEmpty()) {
                     chat.showCommandOutput("/steer", getString(Res.string.chat_cmd_steer_usage))

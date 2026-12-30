@@ -630,6 +630,10 @@ fun ChatScreen(
     val artifacts = remember(state.messages, openedFiles.size) {
         extractChatArtifacts(state.messages, openedFiles.toList())
     }
+    val sidebarScopeKey = Triple(target.gateway.gatewayUrl, target.profile, target.storedSessionId)
+    var sidebarTab by remember(sidebarScopeKey) { mutableStateOf(RightSidebarTab.Files) }
+    var jumpToMessage by remember(sidebarScopeKey) { mutableStateOf<Pair<String, Int>?>(null) }
+    var jumpNonce by remember { mutableIntStateOf(0) }
     val trackedProposalIds = remember(state.messages, inspectedProposalId, mobileReviewProposalId) {
         buildList {
             state.messages.forEach { msg ->
@@ -756,6 +760,17 @@ fun ChatScreen(
                 ChatRequest.StartCall -> if (hasVoice) startVoiceChat(true) else notice = noDesktopVoice
                 ChatRequest.StartDictation -> if (hasVoice) toggleDictation() else notice = noDesktopDictation
                 ChatRequest.FocusComposer -> focusComposer++
+                ChatRequest.OpenAside -> {
+                    previewing = null
+                    railExpanded = false
+                    taskRailOpen = false
+                    inspectedProposalId = null
+                    inspectedNoteSlug = null
+                    if (screenOpenForChat && screenInRail) botScreen.requestClose()
+                    screenInRail = false
+                    sidebarTab = RightSidebarTab.Aside
+                    railScope.launch { rightRail.open() }
+                }
             }
         }
     }
@@ -1072,6 +1087,7 @@ fun ChatScreen(
         onDismissOtherChat = onDismissOtherChat,
         onNextChat = onNextChat?.let { next -> { if (!next()) notice = nothingWaiting } },
         focusComposer = focusComposer,
+        jumpToMessage = jumpToMessage,
         keysEnabled = keysEnabled && !dialogOpen,
         attachmentPicker = attachmentPicker.takeIf { isDesktop },
         rightRailState = rightRail,
@@ -1133,12 +1149,24 @@ fun ChatScreen(
         rail = {
             val current = previewing
             val showHistory: @Composable () -> Unit = {
-                ArtifactHistoryPanel(
-                    artifacts = artifacts,
-                    onOpenFile = openPreviewFile,
-                    onOpenImage = openArtifactImage,
-                    onClose = { railScope.launch { rightRail.close() } },
-                )
+                key(sidebarScopeKey) {
+                    ArtifactHistoryPanel(
+                        artifacts = artifacts,
+                        onOpenFile = openPreviewFile,
+                        onOpenImage = openArtifactImage,
+                        onClose = { railScope.launch { rightRail.close() } },
+                        asides = state.asides,
+                        selectedTab = sidebarTab,
+                        onSelectTab = { sidebarTab = it },
+                        onJumpToMessage = { key ->
+                            jumpToMessage = key to ++jumpNonce
+                            if (!rightRail.docked) railScope.launch { rightRail.close() }
+                        },
+                        onAskAside = if (!target.readOnly) { question -> viewModel.askAside(question) } else null,
+                        canAskAside = connected && !target.readOnly,
+                        olderMessages = state.olderMessages,
+                    )
+                }
             }
             val railProposalId = inspectedProposalId
             val railNoteSlug = inspectedNoteSlug
@@ -1427,6 +1455,8 @@ internal fun ChatView(
     onNextChat: (() -> Unit)? = null,
     /** Goes up each time the composer should take the keyboard (a chat opened to type in). */
     focusComposer: Int = 0,
+    /** Scrolls the conversation to the message with [Pair.first] key whenever the nonce advances. */
+    jumpToMessage: Pair<String, Int>? = null,
     /** The desktop's keys reach the chat; off while something covers it. */
     keysEnabled: Boolean = true,
     /** Takes files dropped on the chat and pasted into it (the desktop's). */
@@ -1557,6 +1587,14 @@ internal fun ChatView(
             val found = foundKey.takeIf { findOpen && match >= 0 }
             LaunchedEffect(found) {
                 val index = listed.indexOfFirst { it.key == found }
+                if (index >= 0) {
+                    composerFold.onNavigate()
+                    composerFold.list?.animateScrollToItem(index)
+                }
+            }
+            LaunchedEffect(jumpToMessage) {
+                val key = jumpToMessage?.first ?: return@LaunchedEffect
+                val index = listed.indexOfFirst { it.key == key }
                 if (index >= 0) {
                     composerFold.onNavigate()
                     composerFold.list?.animateScrollToItem(index)

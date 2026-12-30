@@ -9,19 +9,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.platform.testTag
 import com.composeunstyled.theme.ColorScheme
+import dev.hermeskotlin.core.chat.AsideItem
 import dev.hermeskotlin.core.chat.AttachmentKind
 import dev.hermeskotlin.core.chat.ChatArtifacts
+import dev.hermeskotlin.core.chat.ChatLinkArtifact
+import dev.hermeskotlin.core.chat.LinkSender
 import dev.hermeskotlin.core.chat.ModifiedFileArtifact
 import dev.hermeskotlin.core.chat.ReferencedFileArtifact
 import dev.hermeskotlin.core.chat.ShownAttachment
@@ -161,5 +167,75 @@ class ArtifactSidebarAndPdfTest {
         waitForIdle()
         assertTrue(railState.isOpen)
         onNodeWithTag("right-drawer").assertIsDisplayed()
+    }
+
+    @Test
+    fun sidebarLinksTabFiltersAndJumpsToMessageAndHidesEmptyBtwTabUntilOpened() = runDesktopComposeUiTest(width = 420, height = 640) {
+        val jumped = mutableListOf<String>()
+        val asked = mutableListOf<String>()
+        var asides by mutableStateOf<List<AsideItem>>(emptyList())
+        val artifacts = ChatArtifacts(
+            links = listOf(
+                ChatLinkArtifact(
+                    url = "https://docs.example.com/guide",
+                    label = "Deployment Guide",
+                    host = "docs.example.com",
+                    sender = LinkSender.Assistant,
+                    messageKey = "msg-2",
+                ),
+                ChatLinkArtifact(
+                    url = "http://localhost:3000/wip",
+                    label = null,
+                    host = "localhost:3000",
+                    sender = LinkSender.User,
+                    messageKey = "msg-1",
+                ),
+            ),
+        )
+        setContent {
+            HermesTheme(ColorScheme.Dark) {
+                ProvideAppWords {
+                    ArtifactHistoryPanel(
+                        artifacts = artifacts,
+                        onOpenFile = {},
+                        onOpenImage = {},
+                        onClose = {},
+                        asides = asides,
+                        onJumpToMessage = { jumped += it },
+                        onAskAside = { q ->
+                            asked += q
+                            asides = asides + AsideItem("btw-1", q, "Use **script mode** first.", running = false)
+                        },
+                    )
+                }
+            }
+        }
+        waitForIdle()
+        // BTW tab is hidden while there are no side questions.
+        onNodeWithText("BTW").assertDoesNotExist()
+
+        // Switch to Links tab, inspect items, and jump to a message.
+        onNodeWithText("Links").performClick()
+        waitForIdle()
+        onNodeWithText("Deployment Guide").assertIsDisplayed()
+        onNodeWithText("localhost:3000").assertIsDisplayed()
+        onNode(hasSetTextAction()).performTextInput("localhost")
+        waitForIdle()
+        onNodeWithText("Deployment Guide").assertDoesNotExist()
+        onNodeWithText("localhost:3000").assertIsDisplayed()
+        onNodeWithContentDescription("Jump to message").performClick()
+        assertEquals(listOf("msg-1"), jumped)
+
+        // Open BTW tab on demand from header button and submit a side question directly.
+        onNodeWithContentDescription("Ask a /btw side question").performClick()
+        waitForIdle()
+        onNodeWithText("BTW").assertIsDisplayed()
+        onNode(hasSetTextAction()).performTextInput("Can we run parallel agents?")
+        waitForIdle()
+        onNodeWithContentDescription("Ask side question").performClick()
+        waitForIdle()
+        assertEquals(listOf("Can we run parallel agents?"), asked)
+        onNodeWithText("Can we run parallel agents?").assertIsDisplayed()
+        onNodeWithText("Use script mode first.", substring = true).assertIsDisplayed()
     }
 }

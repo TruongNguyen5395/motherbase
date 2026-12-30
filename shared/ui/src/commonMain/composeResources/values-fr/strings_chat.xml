@@ -608,4 +608,26 @@
 
     <string name="chat_cron_readonly_banner">Transcription d’exécution planifiée — lecture seule.</string>
     <string name="chat_cron_readonly_new_chat">Nouvelle discussion</string>
+
+    <string name="chat_sidebar_tab_files">Fichiers</string>
+    <string name="chat_sidebar_tab_links">Liens</string>
+    <string name="chat_sidebar_tab_btw">BTW</string>
+    <string name="chat_sidebar_links_empty_title">Aucun lien</string>
+    <string name="chat_sidebar_links_empty_body">Les liens web partagés par vous ou l’agent dans cette discussion apparaîtront ici.</string>
+    <string name="chat_sidebar_links_search">Filtrer les liens…</string>
+    <string name="chat_sidebar_links_no_match">Aucun lien ne correspond au filtre</string>
+    <string name="chat_sidebar_links_older_note">Liens issus des messages chargés</string>
+    <string name="chat_sidebar_links_sender_you">Vous</string>
+    <string name="chat_sidebar_links_sender_agent">Agent</string>
+    <string name="chat_sidebar_links_jump">Aller au message</string>
+    <string name="chat_sidebar_btw_open">Poser une question /btw</string>
+    <string name="chat_sidebar_btw_empty_title">Aucune question /btw</string>
+    <string name="chat_sidebar_btw_empty_body">Posez une question rapide sur cette discussion sans interrompre le fil principal.</string>
+    <string name="chat_sidebar_btw_search">Filtrer /btw…</string>
+    <string name="chat_sidebar_btw_no_match">Aucune question ne correspond au filtre</string>
+    <string name="chat_sidebar_btw_placeholder">Poser une question rapide…</string>
+    <string name="chat_sidebar_btw_thinking">Réflexion…</string>
+    <string name="chat_sidebar_btw_send">Envoyer la question</string>
+    <string name="chat_sidebar_btw_copy">Copier la réponse</string>
+    <string name="chat_sidebar_clear_filter">Effacer le filtre</string>
 </resources>

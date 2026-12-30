@@ -608,4 +608,26 @@
 
     <string name="chat_cron_readonly_banner">Registro de execução agendada — somente leitura.</string>
     <string name="chat_cron_readonly_new_chat">Novo chat</string>
+
+    <string name="chat_sidebar_tab_files">Arquivos</string>
+    <string name="chat_sidebar_tab_links">Links</string>
+    <string name="chat_sidebar_tab_btw">BTW</string>
+    <string name="chat_sidebar_links_empty_title">Nenhum link ainda</string>
+    <string name="chat_sidebar_links_empty_body">Os links web compartilhados por você ou pelo agente neste chat aparecerão aqui.</string>
+    <string name="chat_sidebar_links_search">Filtrar links…</string>
+    <string name="chat_sidebar_links_no_match">Nenhum link corresponde ao filtro</string>
+    <string name="chat_sidebar_links_older_note">Exibindo links das mensagens carregadas</string>
+    <string name="chat_sidebar_links_sender_you">Você</string>
+    <string name="chat_sidebar_links_sender_agent">Agente</string>
+    <string name="chat_sidebar_links_jump">Ir para a mensagem</string>
+    <string name="chat_sidebar_btw_open">Fazer uma pergunta /btw</string>
+    <string name="chat_sidebar_btw_empty_title">Nenhuma pergunta /btw ainda</string>
+    <string name="chat_sidebar_btw_empty_body">Faça uma pergunta rápida sobre este chat sem interromper a conversa principal.</string>
+    <string name="chat_sidebar_btw_search">Filtrar /btw…</string>
+    <string name="chat_sidebar_btw_no_match">Nenhuma pergunta corresponde ao filtro</string>
+    <string name="chat_sidebar_btw_placeholder">Faça uma pergunta rápida…</string>
+    <string name="chat_sidebar_btw_thinking">Pensando…</string>
+    <string name="chat_sidebar_btw_send">Enviar pergunta</string>
+    <string name="chat_sidebar_btw_copy">Copiar resposta</string>
+    <string name="chat_sidebar_clear_filter">Limpar filtro</string>
 </resources>

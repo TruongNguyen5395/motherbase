@@ -155,10 +155,24 @@ sealed interface ChatMessage {
         val output: String = "",
         val running: Boolean = true,
         val failed: Boolean = false,
-        /** The side task answering a `/btw` or `/bg`, whose `btw.complete` / `background.complete` fills [output] in. */
+        /** The side task answering a `/bg`, whose `background.complete` fills [output] in. */
         val taskId: String? = null,
     ) : ChatMessage
 }
+
+/**
+ * One `/btw` side question and its answer, kept per chat for the app session (never written to the
+ * gateway transcript or interleaved into [ChatState.messages]).
+ */
+data class AsideItem(
+    val key: String,
+    val question: String,
+    val answer: String = "",
+    val running: Boolean = true,
+    val failed: Boolean = false,
+    val taskId: String? = null,
+    val timestamp: Double? = null,
+)
 
 sealed interface Attachment {
     /** Nothing live yet: a new chat (created on first send) or waiting for the socket. */
@@ -229,6 +243,8 @@ data class ChatState(
     val correctedReplyKey: String? = null,
     /** The session's goal, loop and heartbeat, null when it has none (`session.control.update`). */
     val control: SessionControl? = null,
+    /** `/btw` side questions asked in this chat, oldest first, kept apart from the main transcript. */
+    val asides: List<AsideItem> = emptyList(),
     /** Source of unique keys for messages created on this device. */
     val keySeq: Int = 0,
 ) {

@@ -2218,18 +2218,74 @@ class ChatSessionTest {
     }
 
     @Test
-    fun aSideQuestionIsAnsweredIntoItsOwnCard() = runTest {
+    fun aSideQuestionIsAnsweredIntoAsidesWithoutPollutingMainMessages() = runTest {
         val (chat, transport) = newChat(backgroundScope, mapOf("prompt.btw" to """{"task_id":"t1"}"""))
 
         chat.askAside("what was the file?")
 
         assertEquals("what was the file?", transport.sent.value.first { it.isCall("prompt.btw") }.param("text"))
-        chat.state.first { (it.messages.singleOrNull() as? ChatMessage.Command)?.taskId == "t1" }
+        chat.state.first { it.asides.singleOrNull()?.taskId == "t1" }
         transport.push(event("btw.complete", "rt9", """{"task_id":"t1","question":"what was the file?","text":"notes.txt"}"""))
-        val card = chat.state.first { (it.messages.single() as ChatMessage.Command).output.isNotEmpty() }.messages.single() as ChatMessage.Command
-        assertEquals("/btw what was the file?", card.command)
-        assertEquals("notes.txt", card.output)
-        assertFalse(card.running)
+        val aside = chat.state.first { it.asides.single().answer.isNotEmpty() }.asides.single()
+        assertEquals("what was the file?", aside.question)
+        assertEquals("notes.txt", aside.answer)
+        assertFalse(aside.running)
+        assertFalse(aside.failed)
+        assertTrue(chat.state.value.messages.isEmpty())
+    }
+
+    @Test
+    fun aSideQuestionNeverAppendsToMainMessagesOnHistoryReload() = runTest {
+        val (connection, transport) = setup(
+            backgroundScope,
+            mapOf(
+                "session.resume" to """{"session_id":"rt1","running":false,"info":{}}""",
+                "prompt.btw" to """{"task_id":"btw_1"}""",
+            ),
+        )
+        connection.state.first { it is ConnectionState.Connected }
+        val chat = ChatSession(url, "stored-1", "Greeting", connection, SessionsApi(client()), backgroundScope)
+        chat.start()
+        chat.state.first { it.historyLoaded }
+        val initialCount = chat.state.value.messages.size
+
+        chat.askAside("quick check")
+        chat.state.first { it.asides.singleOrNull()?.taskId == "btw_1" }
+        transport.push(event("btw.complete", "rt1", """{"task_id":"btw_1","question":"quick check","text":"All clear."}"""))
+        chat.state.first { it.asides.single().answer == "All clear." }
+
+        // Even after a subsequent turn/history reload, main messages contain zero /btw cards.
+        transport.push(event("message.complete", "rt1", """{"status":"complete","text":"Main reply"}"""))
+        chat.state.first { it.messages.size >= initialCount }
+        assertTrue(chat.state.value.messages.none { it is ChatMessage.Command && it.command.startsWith("/btw") })
+        assertEquals("All clear.", chat.state.value.asides.single().answer)
+    }
+
+    @Test
+    fun theHostKeepsAsidesAcrossAChatSwitchButNotASignOut() = runTest {
+        val (connection, transport) = setup(
+            backgroundScope,
+            mapOf(
+                "session.resume" to """{"session_id":"rt1","running":false,"info":{}}""",
+                "prompt.btw" to """{"task_id":"btw_host"}""",
+            ),
+        )
+        connection.state.first { it is ConnectionState.Connected }
+        val host = ChatHost(connection, SessionsApi(client()), backgroundScope)
+        val first = host.open(url, "stored-1", "Greeting")
+        first.state.first { it.historyLoaded }
+        first.askAside("remember this?")
+        first.state.first { it.asides.singleOrNull()?.taskId == "btw_host" }
+        transport.push(event("btw.complete", "rt1", """{"task_id":"btw_host","question":"remember this?","text":"Yes."}"""))
+        first.state.first { it.asides.single().answer == "Yes." }
+
+        host.open(url, null, null)
+        val backState = host.open(url, "stored-1", "Greeting").state.first { it.historyLoaded }
+        assertEquals("Yes.", backState.asides.single().answer)
+        assertTrue(backState.messages.none { it is ChatMessage.Command })
+
+        host.close()
+        assertTrue(host.open(url, "stored-1", "Greeting").state.first { it.historyLoaded }.asides.isEmpty())
     }
 
     @Test

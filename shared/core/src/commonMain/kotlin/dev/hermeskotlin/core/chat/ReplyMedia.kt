@@ -143,8 +143,25 @@ private val MARKDOWN_FILE_LINK = Regex(
     """(?<!!)\[[^\]\n]*]\(\s*(?:<([^<>\r\n]+)>|((?=[^\s\)>])[^\(\)\s<>]*(?:\([^\(\)\s]*\)[^\(\)\s<>]*)*))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)""",
 )
 
+/** Inline Markdown link capturing its label and destination, excluding `!` images. */
+private val MARKDOWN_WEB_LINK = Regex(
+    """(?<!!)\[([^\]\n]*)\]\(\s*(?:<([^<>\r\n]+)>|((?=[^\s\)>])[^\(\)\s<>]*(?:\([^\(\)\s]*\)[^\(\)\s<>]*)*))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)""",
+)
+
 /** Angle-bracketed autolink pointing to a local file URI, absolute path, or `~/` path. */
 private val FILE_AUTOLINK = Regex("""<((?:file://|/|~/)[^<>\s]+)>""")
+
+/** Angle-bracketed web autolink (`<https://...>`). */
+private val WEB_AUTOLINK = Regex("""<(https?://[^<>\s]+)>""", RegexOption.IGNORE_CASE)
+
+/** Standalone `http(s)://` URL in prose; excludes code masks and surrounding delimiters. */
+private val BARE_WEB_URL = Regex("""https?://[^\s<>\[`"']+""", RegexOption.IGNORE_CASE)
+
+/** One `http(s)://` web link extracted from a chat message outside code blocks and images. */
+internal data class ExtractedWebLink(
+    val url: String,
+    val label: String? = null,
+)
 
 /**
  * [text] with each bare `file://` URI outside code made a Markdown autolink (`<file:///x>`), so a tap
@@ -214,6 +231,86 @@ private fun isLikelyGatewayFile(file: GatewayFile, rawDest: String): Boolean {
     if (file.path.endsWith("/") || file.path == "/" || file.path == "~/" || file.path.endsWith(":/")) return false
     if (rawDest.startsWith("file://", ignoreCase = true)) return true
     return file.extension.isNotEmpty() || file.name.lowercase() in GatewayFileKind.CODE_NAMES
+}
+
+/**
+ * Extracts all distinct `http://` and `https://` web links written outside code blocks and Markdown images
+ * in [text], preserving first-mention order. Unlike [dev.hermeskotlin.core.media.replyWebLinks], this has no
+ * per-message cap and retains internal/private hosts (e.g. localhost, LAN, staging URLs) for sidebar lookup.
+ */
+internal fun extractWebLinks(text: String): List<ExtractedWebLink> {
+    if (text.isBlank() || (!text.contains("http://", ignoreCase = true) && !text.contains("https://", ignoreCase = true))) {
+        return emptyList()
+    }
+    val normalized = text.replace("\r\n", "\n")
+    val masked = maskCode(normalized)
+    val consumed = mutableListOf<IntRange>()
+    val candidates = mutableListOf<Pair<Int, ExtractedWebLink>>()
+
+    fun isConsumed(range: IntRange): Boolean = consumed.any { range.first <= it.last && range.last >= it.first }
+
+    if ("![" in masked) {
+        MARKDOWN_IMAGE.findAll(masked).forEach { consumed += it.range }
+    }
+
+    if ("](" in masked) {
+        MARKDOWN_WEB_LINK.findAll(masked).forEach { match ->
+            if (isConsumed(match.range)) return@forEach
+            val destRange = match.groups[2]?.range ?: match.groups[3]?.range ?: return@forEach
+            val rawUrl = normalized.substring(destRange.first, destRange.last + 1)
+            val url = cleanWebUrl(rawUrl, isBare = false) ?: return@forEach
+            consumed += match.range
+            val labelRange = match.groups[1]?.range
+            val rawLabel = labelRange?.let { normalized.substring(it.first, it.last + 1).trim() }.orEmpty()
+            val label = rawLabel.takeIf { it.isNotEmpty() && !it.equals(url, ignoreCase = true) }
+            candidates += match.range.first to ExtractedWebLink(url = url, label = label)
+        }
+    }
+
+    if ('<' in masked) {
+        WEB_AUTOLINK.findAll(masked).forEach { match ->
+            if (isConsumed(match.range)) return@forEach
+            val destRange = match.groups[1]?.range ?: return@forEach
+            val url = cleanWebUrl(normalized.substring(destRange.first, destRange.last + 1), isBare = false) ?: return@forEach
+            consumed += match.range
+            candidates += match.range.first to ExtractedWebLink(url = url)
+        }
+    }
+
+    BARE_WEB_URL.findAll(masked).forEach { match ->
+        if (isConsumed(match.range)) return@forEach
+        val url = cleanWebUrl(normalized.substring(match.range.first, match.range.last + 1), isBare = true) ?: return@forEach
+        candidates += match.range.first to ExtractedWebLink(url = url)
+    }
+
+    val seen = LinkedHashMap<String, ExtractedWebLink>()
+    candidates.sortedBy { it.first }.forEach { (_, link) ->
+        val existing = seen[link.url]
+        if (existing == null) {
+            seen[link.url] = link
+        } else if (existing.label == null && link.label != null) {
+            seen[link.url] = existing.copy(label = link.label)
+        }
+    }
+    return seen.values.toList()
+}
+
+private fun cleanWebUrl(raw: String, isBare: Boolean): String? {
+    var url = raw.trim().removeSurrounding("<", ">").trim()
+    if (isBare) {
+        while (url.isNotEmpty()) {
+            val last = url.last()
+            when {
+                last in ".,;:!?'\"\u201d\u2019]}" -> url = url.dropLast(1)
+                last == ')' && url.count { it == ')' } > url.count { it == '(' } -> url = url.dropLast(1)
+                else -> break
+            }
+        }
+    }
+    if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) return null
+    val afterScheme = url.substringAfter("://", "")
+    if (afterScheme.isEmpty() || afterScheme.startsWith("/") || afterScheme.first().isWhitespace()) return null
+    return url
 }
 
 /**

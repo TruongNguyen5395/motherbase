@@ -65,8 +65,11 @@ class ChatHost(
     private var profile: String? = null
     private var sessionScope: CoroutineScope? = null
 
-    /** Each closed chat's `/btw` and `/bg` cards, by gateway, profile and stored id, to show again when it reopens. */
+    /** Each closed chat's `/bg` cards, by gateway, profile and stored id, to show again when it reopens. */
     private val sideTasks = mutableMapOf<Triple<GatewayUrl, String?, String>, List<ChatMessage.Command>>()
+
+    /** Each closed chat's `/btw` side questions, by gateway, profile and stored id, kept in memory across chat switches. */
+    private val stashedAsides = mutableMapOf<Triple<GatewayUrl, String?, String>, List<AsideItem>>()
 
     /**
      * The session for [storedSessionId] on [gateway] and [profile]: the open one when it is already that
@@ -86,8 +89,24 @@ class ChatHost(
         this.gateway = gateway
         this.profile = profile
         sessionScope = childScope
-        val cards = storedSessionId?.let { sideTasks.remove(Triple(gateway, profile, it)) }.orEmpty()
-        return ChatSession(gateway, storedSessionId, title, connection, sessions, childScope, profile, risks, cwd = cwd, cache = cache, sideTasks = cards, startInstruction = startInstruction)
+        val cacheKey = storedSessionId?.let { Triple(gateway, profile, it) }
+        val cards = cacheKey?.let { sideTasks.remove(it) }.orEmpty()
+        val asides = cacheKey?.let { stashedAsides.remove(it) }.orEmpty()
+        return ChatSession(
+            gateway,
+            storedSessionId,
+            title,
+            connection,
+            sessions,
+            childScope,
+            profile,
+            risks,
+            cwd = cwd,
+            cache = cache,
+            sideTasks = cards,
+            startInstruction = startInstruction,
+            asides = asides,
+        )
             .also { it.start() }
             .also { _session.value = it }
     }
@@ -95,20 +114,38 @@ class ChatHost(
     /** Drops the open chat, e.g. on sign-out, and the side-task cards kept for others: they belonged to that account. */
     fun close() {
         sideTasks.clear()
+        stashedAsides.clear()
         closeOpen()
     }
 
-    /** Keeps the open chat's side-task cards for when it reopens; the oldest chat's go past [KEPT_CHATS]. */
+    /** Keeps the open chat's side-task cards and `/btw` asides for when it reopens; the oldest chat's go past [KEPT_CHATS]. */
     private fun stashSideTasks() {
         val openGateway = gateway ?: return
         val state = _session.value?.state?.value ?: return
         val storedId = state.storedSessionId ?: return
+        val cacheKey = Triple(openGateway, profile, storedId)
         // A quick answer can beat the task id onto its card and add a second one; keep the answered card.
         val cards = state.messages.filterIsInstance<ChatMessage.Command>().filter { it.taskId != null }
             .groupBy { it.taskId }.values.map { same -> same.firstOrNull { !it.running } ?: same.first() }
-        if (cards.isEmpty()) return
-        sideTasks[Triple(openGateway, profile, storedId)] = cards
-        if (sideTasks.size > KEPT_CHATS) sideTasks.remove(sideTasks.keys.first())
+        if (cards.isNotEmpty()) {
+            sideTasks[cacheKey] = cards
+            if (sideTasks.size > KEPT_CHATS) sideTasks.remove(sideTasks.keys.first())
+        }
+        val asides = buildList {
+            val seenTaskIds = mutableSetOf<String>()
+            state.asides.forEach { item ->
+                val id = item.taskId
+                if (id == null) {
+                    add(item)
+                } else if (seenTaskIds.add(id)) {
+                    add(state.asides.firstOrNull { it.taskId == id && !it.running } ?: item)
+                }
+            }
+        }
+        if (asides.isNotEmpty()) {
+            stashedAsides[cacheKey] = asides
+            if (stashedAsides.size > KEPT_CHATS) stashedAsides.remove(stashedAsides.keys.first())
+        }
     }
 
     private fun closeOpen() {

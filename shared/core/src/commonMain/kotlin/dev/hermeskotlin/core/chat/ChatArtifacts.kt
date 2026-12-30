@@ -1,12 +1,29 @@
 package dev.hermeskotlin.core.chat
 
 import dev.hermeskotlin.core.media.GatewayFile
+import io.ktor.http.Url
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+
+/** Who shared a web link in the conversation. */
+enum class LinkSender { User, Assistant }
+
+/** A web URL (`http://` or `https://`) shared in chat messages, listed in the right sidebar's Links tab. */
+data class ChatLinkArtifact(
+    val url: String,
+    /** Markdown link text when distinct from [url], or null for bare/autolinked URLs. */
+    val label: String?,
+    /** Display host (with non-default port when present, e.g. `localhost:3000`). */
+    val host: String,
+    val sender: LinkSender,
+    /** Key of the newest [ChatMessage] containing this link, for jumping back to its context. */
+    val messageKey: String,
+    val timestamp: Double? = null,
+)
 
 /** A file created or modified by the agent via a file tool in this chat. */
 data class ModifiedFileArtifact(
@@ -34,13 +51,16 @@ data class ReferencedFileArtifact(
     val line: Int? = null,
 )
 
-/** Per-conversation artifact history shown in the right sidebar. */
+/** Per-conversation artifact and link history shown in the right sidebar. */
 data class ChatArtifacts(
     val modifiedFiles: List<ModifiedFileArtifact> = emptyList(),
     val uploads: List<UploadArtifact> = emptyList(),
     val referencedFiles: List<ReferencedFileArtifact> = emptyList(),
+    val links: List<ChatLinkArtifact> = emptyList(),
 ) {
-    val isEmpty: Boolean get() = modifiedFiles.isEmpty() && uploads.isEmpty() && referencedFiles.isEmpty()
+    val fileCount: Int get() = modifiedFiles.size + uploads.size + referencedFiles.size
+    val hasFiles: Boolean get() = modifiedFiles.isNotEmpty() || uploads.isNotEmpty() || referencedFiles.isNotEmpty()
+    val isEmpty: Boolean get() = !hasFiles && links.isEmpty()
 }
 
 private val FILE_EDIT_TOOLS = setOf("write_file", "patch", "edit_file", "append_file")
@@ -190,9 +210,49 @@ fun extractChatArtifacts(
         }
     }
 
+    val linkIndexByUrl = HashMap<String, Int>()
+    val links = mutableListOf<ChatLinkArtifact>()
+    messages.asReversed().forEach { message ->
+        val (text, sender, timestamp) = when (message) {
+            is ChatMessage.Assistant -> Triple(message.text, LinkSender.Assistant, message.timestamp)
+            is ChatMessage.User -> Triple(message.text, LinkSender.User, message.timestamp)
+            else -> return@forEach
+        }
+        extractWebLinks(text).forEach { extracted ->
+            val existingIdx = linkIndexByUrl[extracted.url]
+            if (existingIdx == null) {
+                linkIndexByUrl[extracted.url] = links.size
+                links += ChatLinkArtifact(
+                    url = extracted.url,
+                    label = extracted.label,
+                    host = extractLinkHost(extracted.url),
+                    sender = sender,
+                    messageKey = message.key,
+                    timestamp = timestamp,
+                )
+            } else if (links[existingIdx].label == null && extracted.label != null) {
+                // Keep the newest message's sender/messageKey, but adopt a descriptive Markdown label from earlier.
+                links[existingIdx] = links[existingIdx].copy(label = extracted.label)
+            }
+        }
+    }
+
     return ChatArtifacts(
         modifiedFiles = modified,
         uploads = uploads,
         referencedFiles = extraOpened + fromMessages,
+        links = links,
     )
+}
+
+private fun extractLinkHost(url: String): String {
+    val parsed = runCatching { Url(url) }.getOrNull()
+    if (parsed != null && parsed.host.isNotBlank()) {
+        return if (parsed.port != parsed.protocol.defaultPort) {
+            "${parsed.host}:${parsed.port}"
+        } else {
+            parsed.host
+        }
+    }
+    return url.substringAfter("://", url).substringBefore('/').substringBefore('?').substringBefore('#')
 }

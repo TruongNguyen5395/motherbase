@@ -1,5 +1,6 @@
 package dev.hermeskotlin.ui.chat
 
+import dev.hermeskotlin.core.chat.AsideItem
 import dev.hermeskotlin.core.chat.ChatMessage
 import dev.hermeskotlin.core.chat.ChatState
 import kotlin.test.Test
@@ -36,7 +37,10 @@ class CanChangeChatTest {
 
     @Test
     fun aSideQuestionStillRunningDoesNotBlock() {
-        val asking = stored.copy(messages = stored.messages + ChatMessage.Command("c1", "/btw", taskId = "t1"))
+        val asking = stored.copy(
+            messages = stored.messages + ChatMessage.Command("c1", "/bg", taskId = "t1"),
+            asides = listOf(AsideItem("btw-1", "quick question", running = true, taskId = "b1")),
+        )
         assertTrue(asking.canChangeChat(connected = true))
     }
 }

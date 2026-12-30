@@ -591,4 +591,26 @@
 
     <string name="chat_cron_readonly_banner">定时运行记录 — 只读。</string>
     <string name="chat_cron_readonly_new_chat">新对话</string>
+
+    <string name="chat_sidebar_tab_files">文件</string>
+    <string name="chat_sidebar_tab_links">链接</string>
+    <string name="chat_sidebar_tab_btw">BTW</string>
+    <string name="chat_sidebar_links_empty_title">暂无链接</string>
+    <string name="chat_sidebar_links_empty_body">你或代理在此对话中发送的网页链接会显示在这里。</string>
+    <string name="chat_sidebar_links_search">筛选链接…</string>
+    <string name="chat_sidebar_links_no_match">没有匹配的链接</string>
+    <string name="chat_sidebar_links_older_note">仅显示已加载消息中的链接</string>
+    <string name="chat_sidebar_links_sender_you">你</string>
+    <string name="chat_sidebar_links_sender_agent">代理</string>
+    <string name="chat_sidebar_links_jump">跳转到消息</string>
+    <string name="chat_sidebar_btw_open">发起 /btw 旁白提问</string>
+    <string name="chat_sidebar_btw_empty_title">暂无旁白提问</string>
+    <string name="chat_sidebar_btw_empty_body">在不打断主对话的情况下，围绕当前聊天快速提问。</string>
+    <string name="chat_sidebar_btw_search">筛选 /btw…</string>
+    <string name="chat_sidebar_btw_no_match">没有匹配的旁白提问</string>
+    <string name="chat_sidebar_btw_placeholder">快速问一个旁白问题…</string>
+    <string name="chat_sidebar_btw_thinking">思考中…</string>
+    <string name="chat_sidebar_btw_send">发送旁白提问</string>
+    <string name="chat_sidebar_btw_copy">复制回答</string>
+    <string name="chat_sidebar_clear_filter">清除筛选</string>
 </resources>

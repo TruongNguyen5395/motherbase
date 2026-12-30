@@ -126,7 +126,7 @@ fun ChatState.reduce(event: GatewayEvent, now: Double? = null): ChatState {
         "error" -> copy(error = payload.string("message")).withoutAgentNotices()
         "session.title" -> copy(title = payload.string("title") ?: title)
         "session.info" -> withInfo(payload).copy(title = payload.string("title")?.takeIf { it.isNotBlank() } ?: title)
-        "btw.complete" -> answerSideTask(payload, "/btw")
+        "btw.complete" -> answerAside(payload, now)
         "background.complete" -> answerSideTask(payload, "/bg")
         "todo.updated" -> withTodos(TodoList.parse(payload))
         // Pushed on every mutation, our own actions included; an empty snapshot is a clear, one without a snapshot nothing.
@@ -170,7 +170,66 @@ internal fun ChatState.withControl(next: SessionControl?): ChatState {
 }
 
 /**
- * A side task's answer (`btw.complete` for `/btw`, `background.complete` for `/bg`): fills the card that
+ * A `/btw` side question's answer (`btw.complete`): fills the matching [AsideItem] in [ChatState.asides]
+ * without touching [ChatState.messages]. Falls back to matching an in-flight item whose `taskId` has not
+ * landed yet (fast-answer race), or appends a new entry when started from another client.
+ */
+private fun ChatState.answerAside(payload: JsonObject?, now: Double?): ChatState {
+    val text = payload.string("text")?.trim()?.takeIf { it.isNotEmpty() } ?: return this
+    return answerAside(
+        taskId = payload.string("task_id"),
+        text = text,
+        failed = text.startsWith(SIDE_TASK_ERROR),
+        asked = payload.string("question"),
+        now = now,
+    )
+}
+
+internal fun ChatState.answerAside(
+    taskId: String?,
+    text: String,
+    failed: Boolean = false,
+    asked: String? = null,
+    now: Double? = null,
+): ChatState {
+    val cleanQuestion = asked?.trim().orEmpty()
+    val byTaskId = if (taskId != null) asides.indexOfFirst { it.taskId == taskId } else -1
+    val index = when {
+        byTaskId >= 0 -> byTaskId
+        cleanQuestion.isNotEmpty() -> asides.indexOfLast { it.running && it.taskId == null && it.question == cleanQuestion }
+            .takeIf { it >= 0 }
+            ?: asides.indexOfLast { it.running && it.taskId == null }.takeIf { idx ->
+                idx >= 0 && asides.count { it.running && it.taskId == null } == 1
+            } ?: -1
+        else -> asides.indexOfLast { it.running && it.taskId == null }.takeIf { idx ->
+            idx >= 0 && asides.count { it.running && it.taskId == null } == 1
+        } ?: -1
+    }
+    if (index >= 0) {
+        val current = asides[index]
+        val updated = current.copy(
+            question = current.question.ifBlank { cleanQuestion },
+            answer = text,
+            running = false,
+            failed = failed,
+            taskId = taskId ?: current.taskId,
+        )
+        return copy(asides = asides.toMutableList().apply { set(index, updated) })
+    }
+    val item = AsideItem(
+        key = "btw-$keySeq",
+        question = cleanQuestion,
+        answer = text,
+        running = false,
+        failed = failed,
+        taskId = taskId,
+        timestamp = now,
+    )
+    return copy(asides = asides + item, keySeq = keySeq + 1)
+}
+
+/**
+ * A side task's answer (`background.complete` for `/bg`): fills the card that
  * started it, or adds one under [command] when it was started from another client. The gateway reports a
  * task that crashed as `error: <why>` in the same text.
  */

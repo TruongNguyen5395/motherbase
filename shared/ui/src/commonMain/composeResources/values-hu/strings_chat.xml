@@ -608,4 +608,26 @@
 
     <string name="chat_cron_readonly_banner">Ütemezett futtatás naplója — csak olvasható.</string>
     <string name="chat_cron_readonly_new_chat">Új csevegés</string>
+
+    <string name="chat_sidebar_tab_files">Fájlok</string>
+    <string name="chat_sidebar_tab_links">Linkek</string>
+    <string name="chat_sidebar_tab_btw">BTW</string>
+    <string name="chat_sidebar_links_empty_title">Még nincsenek linkek</string>
+    <string name="chat_sidebar_links_empty_body">Az általad vagy az ügynök által ebben a csevegésben megosztott webes linkek itt jelennek meg.</string>
+    <string name="chat_sidebar_links_search">Linkek szűrése…</string>
+    <string name="chat_sidebar_links_no_match">Nincs a szűrőnek megfelelő link</string>
+    <string name="chat_sidebar_links_older_note">A betöltött üzenetek linkjei láthatók</string>
+    <string name="chat_sidebar_links_sender_you">Te</string>
+    <string name="chat_sidebar_links_sender_agent">Ügynök</string>
+    <string name="chat_sidebar_links_jump">Ugrás az üzenethez</string>
+    <string name="chat_sidebar_btw_open">/btw mellékkérdés feltevése</string>
+    <string name="chat_sidebar_btw_empty_title">Még nincsenek mellékkérdések</string>
+    <string name="chat_sidebar_btw_empty_body">Tegyél fel egy gyors kérdést erről a csevegésről a fő szál megszakítása nélkül.</string>
+    <string name="chat_sidebar_btw_search">/btw szűrése…</string>
+    <string name="chat_sidebar_btw_no_match">Nincs a szűrőnek megfelelő mellékkérdés</string>
+    <string name="chat_sidebar_btw_placeholder">Tegyél fel egy mellékkérdést…</string>
+    <string name="chat_sidebar_btw_thinking">Gondolkodik…</string>
+    <string name="chat_sidebar_btw_send">Mellékkérdés küldése</string>
+    <string name="chat_sidebar_btw_copy">Válasz másolása</string>
+    <string name="chat_sidebar_clear_filter">Szűrő törlése</string>
 </resources>

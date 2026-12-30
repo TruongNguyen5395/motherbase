@@ -73,6 +73,9 @@ interface ChatActions {
     /** Starts a `/btw` side question about the selection in the composer. */
     fun askAside(source: CommentSource, anchor: SelectionAnchor)
 
+    /** Asks a `/btw` side question directly (e.g. from the right sidebar's BTW tab). */
+    fun askAside(question: String) {}
+
     fun answer(request: InputRequest, result: JsonObject)
 
     fun pickSuggestion(suggestion: SlashSuggestion)

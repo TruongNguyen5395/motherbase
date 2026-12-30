@@ -608,4 +608,26 @@
 
     <string name="chat_cron_readonly_banner">Protokoll eines geplanten Laufs – schreibgeschützt.</string>
     <string name="chat_cron_readonly_new_chat">Neuer Chat</string>
+
+    <string name="chat_sidebar_tab_files">Dateien</string>
+    <string name="chat_sidebar_tab_links">Links</string>
+    <string name="chat_sidebar_tab_btw">BTW</string>
+    <string name="chat_sidebar_links_empty_title">Noch keine Links</string>
+    <string name="chat_sidebar_links_empty_body">Weblinks, die du oder der Agent in diesem Chat teilen, erscheinen hier.</string>
+    <string name="chat_sidebar_links_search">Links filtern…</string>
+    <string name="chat_sidebar_links_no_match">Keine passenden Links</string>
+    <string name="chat_sidebar_links_older_note">Zeigt Links aus geladenen Nachrichten</string>
+    <string name="chat_sidebar_links_sender_you">Du</string>
+    <string name="chat_sidebar_links_sender_agent">Agent</string>
+    <string name="chat_sidebar_links_jump">Zur Nachricht springen</string>
+    <string name="chat_sidebar_btw_open">/btw-Nebenfrage stellen</string>
+    <string name="chat_sidebar_btw_empty_title">Noch keine Nebenfragen</string>
+    <string name="chat_sidebar_btw_empty_body">Stelle eine schnelle Frage zu diesem Chat, ohne den Hauptverlauf zu unterbrechen.</string>
+    <string name="chat_sidebar_btw_search">/btw filtern…</string>
+    <string name="chat_sidebar_btw_no_match">Keine passenden Nebenfragen</string>
+    <string name="chat_sidebar_btw_placeholder">Nebenfrage stellen…</string>
+    <string name="chat_sidebar_btw_thinking">Denkt nach…</string>
+    <string name="chat_sidebar_btw_send">Nebenfrage senden</string>
+    <string name="chat_sidebar_btw_copy">Antwort kopieren</string>
+    <string name="chat_sidebar_clear_filter">Filter löschen</string>
 </resources>
