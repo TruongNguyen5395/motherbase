@@ -1194,7 +1194,8 @@ class ChatSession(
 
     private fun asideErrorMessage(e: Exception): String {
         val raw = e.message?.trim().orEmpty()
-        val code = raw.substringBefore(':').substringBefore('(').trim()
+        val reason = (e as? RpcException)?.reason?.trim()?.takeIf { it.isNotEmpty() }
+        val code = reason ?: raw.substringBefore(':').substringBefore('(').trim()
         return when {
             code == "permission_denied" && !raw.contains("resume", ignoreCase = true) ->
                 "/btw is only supported on chats started in MotherBase (local sessions), not external channel chats such as Telegram or Zalo."
