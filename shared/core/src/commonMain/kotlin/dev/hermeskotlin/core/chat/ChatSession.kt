@@ -1188,7 +1188,24 @@ class ChatSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            finishAside(key, e.message ?: "Couldn't ask the side question.", failed = true)
+            finishAside(key, asideErrorMessage(e), failed = true)
+        }
+    }
+
+    private fun asideErrorMessage(e: Exception): String {
+        val raw = e.message?.trim().orEmpty()
+        val code = raw.substringBefore(':').substringBefore('(').trim()
+        return when {
+            code == "permission_denied" && !raw.contains("resume", ignoreCase = true) ->
+                "/btw is only supported on chats started in MotherBase (local sessions), not external channel chats such as Telegram or Zalo."
+            code == "permission_denied" ->
+                "The session isn't subscribed yet. Reopen or reconnect the chat and try again."
+            code == "profile_mismatch" ->
+                "The gateway refused /btw because this chat belongs to another profile."
+            code == "not_found" ->
+                "This chat is no longer active on the gateway."
+            raw.isNotEmpty() -> raw
+            else -> "Couldn't ask the side question."
         }
     }
 

@@ -1038,7 +1038,7 @@ class ChatViewModel(
     override fun askAside(question: String) {
         val trimmed = question.trim()
         if (trimmed.isEmpty()) return
-        val chat = host.session.value ?: return
+        val chat = session.value ?: return
         viewModelScope.launch {
             _requests.trySend(ChatRequest.OpenAside)
             chat.askAside(trimmed)

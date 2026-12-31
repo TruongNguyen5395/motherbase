@@ -2235,6 +2235,19 @@ class ChatSessionTest {
     }
 
     @Test
+    fun aSideQuestionPermissionDeniedShowsClearExternalChannelExplanation() = runTest {
+        val (chat, _) = newChat(backgroundScope, mapOf("prompt.btw" to "error:4003:permission_denied"))
+
+        chat.askAside("can we tweak this?")
+
+        val aside = chat.state.value.asides.single()
+        assertTrue(aside.failed)
+        assertFalse(aside.running)
+        assertTrue(aside.answer.contains("local sessions", ignoreCase = true))
+        assertTrue(chat.state.value.messages.isEmpty())
+    }
+
+    @Test
     fun aSideQuestionNeverAppendsToMainMessagesOnHistoryReload() = runTest {
         val (connection, transport) = setup(
             backgroundScope,
