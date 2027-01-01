@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.composables.icons.lucide.Archive
 import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronDown
@@ -124,7 +125,6 @@ import dev.hermeskotlin.core.pet.PetApi
 import dev.hermeskotlin.core.pet.PetSprite
 import dev.hermeskotlin.core.pet.PetState
 import dev.hermeskotlin.core.pet.petStateOf
-import dev.hermeskotlin.core.projects.Project
 import dev.hermeskotlin.core.rooms.Room
 import dev.hermeskotlin.core.settings.AppSettings
 import dev.hermeskotlin.core.settings.SettingsStore
@@ -143,6 +143,7 @@ import dev.hermeskotlin.core.voice.AudioApi
 import dev.hermeskotlin.core.voice.DeviceDictation
 import dev.hermeskotlin.core.voice.SpeechPlayer
 import dev.hermeskotlin.core.voice.VoiceRecorder
+import dev.hermeskotlin.designsystem.LocalDesktopLayout
 import dev.hermeskotlin.designsystem.accent
 import dev.hermeskotlin.designsystem.accentSoft
 import dev.hermeskotlin.designsystem.accentText
@@ -271,7 +272,34 @@ internal data class TasksBoardActions(
     val onSelectTask: (String?) -> Unit = {},
     val onSelectChannel: (Int) -> Unit = {},
     val onRefreshChannel: () -> Unit = {},
-    val onCreateProject: (name: String, hermesProjectId: String?, workspaceCwd: String?, defaultBots: List<String>) -> Unit = { _, _, _, _ -> },
+    val onCreateProject: (
+        name: String,
+        description: String?,
+        dueDate: String?,
+        color: String?,
+        hermesProjectId: String?,
+        workspaceCwd: String?,
+        defaultBots: List<String>,
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    val onUpdateProject: (
+        projectId: String,
+        name: String,
+        description: String?,
+        dueDate: String?,
+        color: String?,
+        hermesProjectId: String?,
+        workspaceCwd: String?,
+        defaultBots: List<String>,
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    val onArchiveProject: (String) -> Unit = {},
+    val onUnarchiveProject: (String) -> Unit = {},
+    val onDeleteProject: (String) -> Unit = {},
+    val onLoadArchivedProjects: () -> Unit = {},
+    val onSetBotFilter: (String?) -> Unit = {},
+    val onSetRoadmapScale: (PortfolioTimeScale) -> Unit = {},
+    val onSetLandingScale: (PortfolioTimeScale) -> Unit = {},
+    val onSetLandingGroup: (LandingMatrixGroup) -> Unit = {},
+    val onToggleLandingCompact: () -> Unit = {},
     val onCreateTask: (title: String, description: String?, projectId: String?, priority: String, assignedBots: List<String>) -> Unit = { _, _, _, _, _ -> },
     val onAssignProject: (taskId: String, projectId: String?) -> Unit = { _, _ -> },
     val onUpdateStatus: (taskId: String, status: String) -> Unit = { _, _ -> },
@@ -476,7 +504,38 @@ internal fun TasksPage(
             onSelectTask = viewModel::selectTask,
             onSelectChannel = viewModel::selectChannel,
             onRefreshChannel = viewModel::refreshActiveChannel,
-            onCreateProject = viewModel::createProject,
+            onCreateProject = { name, description, dueDate, color, hermesProjectId, workspaceCwd, defaultBots ->
+                viewModel.createProject(
+                    name = name,
+                    hermesProjectId = hermesProjectId,
+                    workspaceCwd = workspaceCwd,
+                    defaultBots = defaultBots,
+                    description = description,
+                    dueDate = dueDate,
+                    color = color,
+                )
+            },
+            onUpdateProject = { projectId, name, description, dueDate, color, hermesProjectId, workspaceCwd, defaultBots ->
+                viewModel.updateProject(
+                    projectId = projectId,
+                    name = name,
+                    hermesProjectId = hermesProjectId,
+                    workspaceCwd = workspaceCwd,
+                    defaultBots = defaultBots,
+                    description = description,
+                    dueDate = dueDate,
+                    color = color,
+                )
+            },
+            onArchiveProject = viewModel::archiveProject,
+            onUnarchiveProject = viewModel::unarchiveProject,
+            onDeleteProject = viewModel::deleteProject,
+            onLoadArchivedProjects = viewModel::loadArchivedProjects,
+            onSetBotFilter = viewModel::setBotFilter,
+            onSetRoadmapScale = viewModel::setRoadmapScale,
+            onSetLandingScale = viewModel::setLandingScale,
+            onSetLandingGroup = viewModel::setLandingGroup,
+            onToggleLandingCompact = viewModel::toggleLandingCompact,
             onCreateTask = viewModel::createTask,
             onAssignProject = viewModel::assignProject,
             onUpdateStatus = viewModel::updateTaskStatus,
@@ -598,7 +657,12 @@ internal fun TasksBoardContent(
     var railTrigger by remember { mutableIntStateOf(0) }
     var setupDialogOpen by remember { mutableStateOf(false) }
     var newProjectOpen by remember { mutableStateOf(false) }
+    var editingProject by remember { mutableStateOf<TaskProject?>(null) }
+    var archivingProject by remember { mutableStateOf<TaskProject?>(null) }
+    var deletingProject by remember { mutableStateOf<TaskProject?>(null) }
+    var archivedDialogOpen by remember { mutableStateOf(false) }
     var newTaskOpen by remember { mutableStateOf(false) }
+    var newTaskInitialProjectId by remember { mutableStateOf<String?>(null) }
     var pickSessionFor by remember { mutableStateOf<PickChannelTarget?>(null) }
     var pickRoomFor by remember { mutableStateOf<PickChannelTarget?>(null) }
     var modelsOpen by remember { mutableStateOf(false) }
@@ -811,15 +875,28 @@ internal fun TasksBoardContent(
                         )
                     }
                     if (configured) {
+                        ArchivedProjectsHeaderButton(
+                            count = state.archivedProjectCount,
+                            onClick = {
+                                archivedDialogOpen = true
+                                actions.onLoadArchivedProjects()
+                            },
+                        )
                         IconButton(
                             Lucide.Plus,
                             contentDescription = stringResource(Res.string.tasks_new_task),
-                            onClick = { newTaskOpen = true },
+                            onClick = {
+                                newTaskInitialProjectId = state.focusedProjectId?.takeUnless { it == UNASSIGNED_PROJECT_BUCKET_ID }
+                                newTaskOpen = true
+                            },
                         )
                         IconButton(
                             Lucide.FolderPlus,
                             contentDescription = stringResource(Res.string.tasks_new_project),
-                            onClick = { newProjectOpen = true },
+                            onClick = {
+                                editingProject = null
+                                newProjectOpen = true
+                            },
                         )
                     }
                     IconButton(
@@ -842,6 +919,7 @@ internal fun TasksBoardContent(
                     onSetBoardViewMode = actions.onSetBoardViewMode,
                     onToggleIncludeDone = actions.onToggleIncludeDone,
                     onToggleUnreadOnly = actions.onToggleUnreadOnly,
+                    onSetBotFilter = actions.onSetBotFilter,
                     onFocusProject = actions.onFocusProject,
                     onSetFocusGrouping = actions.onSetFocusGrouping,
                 )
@@ -895,11 +973,25 @@ internal fun TasksBoardContent(
                     else -> BoardScrollGrid(
                         state = state,
                         onSelectTask = selectAndOpen,
-                        onNewTask = { newTaskOpen = true },
+                        onNewTask = { proj ->
+                            newTaskInitialProjectId = proj?.id
+                            newTaskOpen = true
+                        },
                         onFocusProject = actions.onFocusProject,
                         onToggleProjectExpanded = actions.onToggleProjectExpanded,
                         onToggleWorkstreamCollapsed = actions.onToggleWorkstreamCollapsed,
                         onUpdateTaskMatrix = actions.onUpdateTaskMatrix,
+                        onUpdateStatus = actions.onUpdateStatus,
+                        onEditProject = { proj ->
+                            newProjectOpen = false
+                            editingProject = proj
+                        },
+                        onArchiveProject = { proj -> archivingProject = proj },
+                        onDeleteProject = { proj -> deletingProject = proj },
+                        onSetRoadmapScale = actions.onSetRoadmapScale,
+                        onSetLandingScale = actions.onSetLandingScale,
+                        onSetLandingGroup = actions.onSetLandingGroup,
+                        onToggleLandingCompact = actions.onToggleLandingCompact,
                     )
                 }
 
@@ -941,14 +1033,80 @@ internal fun TasksBoardContent(
         )
     }
 
-    if (newProjectOpen) {
-        NewProjectDialog(
+    if (newProjectOpen || editingProject != null) {
+        val targetEdit = editingProject
+        ProjectFormDialog(
+            editing = targetEdit,
             hermesProjects = state.hermesProjects,
             bots = state.bots,
-            onDismiss = { newProjectOpen = false },
-            onCreate = { name, hermesId, cwd, defaultBots ->
-                actions.onCreateProject(name, hermesId, cwd, defaultBots)
+            onDismiss = {
                 newProjectOpen = false
+                editingProject = null
+            },
+            onSubmit = { name, description, dueDate, color, hermesId, cwd, defaultBots ->
+                if (targetEdit != null) {
+                    actions.onUpdateProject(
+                        targetEdit.id,
+                        name,
+                        description,
+                        dueDate,
+                        color,
+                        hermesId,
+                        cwd,
+                        defaultBots,
+                    )
+                } else {
+                    actions.onCreateProject(
+                        name,
+                        description,
+                        dueDate,
+                        color,
+                        hermesId,
+                        cwd,
+                        defaultBots,
+                    )
+                }
+                newProjectOpen = false
+                editingProject = null
+            },
+        )
+    }
+
+    archivingProject?.let { proj ->
+        val liveOpen = state.tasks.count { it.projectId == proj.id && it.status != Task.STATUS_DONE }
+        val openTaskCount = proj.taskStats?.open?.coerceAtLeast(liveOpen) ?: liveOpen
+        ArchiveProjectConfirmDialog(
+            project = proj,
+            openTaskCount = openTaskCount,
+            onDismiss = { archivingProject = null },
+            onConfirm = {
+                actions.onArchiveProject(proj.id)
+                archivingProject = null
+            },
+        )
+    }
+
+    if (archivedDialogOpen) {
+        ArchivedProjectsDialog(
+            archivedProjects = state.archivedProjects,
+            loading = state.archivedProjectsLoading,
+            error = state.archivedProjectsError,
+            onRetry = actions.onLoadArchivedProjects,
+            onRestore = { proj -> actions.onUnarchiveProject(proj.id) },
+            onRequestDelete = { proj -> deletingProject = proj },
+            onDismiss = { archivedDialogOpen = false },
+        )
+    }
+
+    deletingProject?.let { proj ->
+        val totalTaskCount = proj.taskStats?.total ?: state.tasks.count { it.projectId == proj.id }
+        DeleteProjectConfirmDialog(
+            project = proj,
+            totalTaskCount = totalTaskCount,
+            onDismiss = { deletingProject = null },
+            onConfirm = {
+                actions.onDeleteProject(proj.id)
+                deletingProject = null
             },
         )
     }
@@ -957,10 +1115,15 @@ internal fun TasksBoardContent(
         NewTaskDialog(
             projects = state.projects,
             bots = state.bots,
-            onDismiss = { newTaskOpen = false },
+            initialProjectId = newTaskInitialProjectId,
+            onDismiss = {
+                newTaskOpen = false
+                newTaskInitialProjectId = null
+            },
             onCreate = { title, desc, projectId, priority, assigned ->
                 actions.onCreateTask(title, desc, projectId, priority, assigned)
                 newTaskOpen = false
+                newTaskInitialProjectId = null
             },
         )
     }
@@ -1037,6 +1200,48 @@ internal fun TasksBoardContent(
     }
 }
 
+@Composable
+private fun ArchivedProjectsHeaderButton(
+    count: Int,
+    onClick: () -> Unit,
+) {
+    val desktop = LocalDesktopLayout.current
+    val archivedDesc = stringResource(Res.string.tasks_project_archived_button)
+    val shape = RoundedCornerShape(if (desktop) 8.dp else Theme[radii][radiusMedium])
+    Row(
+        Modifier
+            .testTag("board_archived_projects_button")
+            .heightIn(min = if (desktop) 32.dp else 36.dp)
+            .clip(shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .handCursor()
+            .semantics { contentDescription = archivedDesc }
+            .padding(horizontal = if (count > 0) 8.dp else 7.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        UnstyledIcon(
+            Lucide.Archive,
+            contentDescription = null,
+            tint = Theme[colors][textSecondary],
+            modifier = Modifier.size(if (desktop) 17.dp else 18.dp),
+        )
+        if (count > 0) {
+            Text(
+                count.toString(),
+                style = Theme[typography][code].copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                color = Theme[colors][textSecondary],
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Theme[colors][surface2])
+                    .border(1.dp, Theme[colors][stroke], CircleShape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BoardControlsBar(
@@ -1045,14 +1250,19 @@ private fun BoardControlsBar(
     onSetBoardViewMode: (TasksBoardViewMode) -> Unit,
     onToggleIncludeDone: () -> Unit,
     onToggleUnreadOnly: () -> Unit,
+    onSetBotFilter: (String?) -> Unit,
     onFocusProject: (String?) -> Unit,
     onSetFocusGrouping: (TaskFocusGrouping) -> Unit,
 ) {
     val buckets = remember(state.projects, state.tasks, state.todayEpochDay, state.replyBadges) {
         buildProjectBuckets(state.projects, state.tasks, state.todayEpochDay, state.replyBadges)
     }
+    val visibleBots = remember(state.bots) {
+        state.bots.filterNot { it.meta.hidden }
+    }
     val unassignedLabel = stringResource(Res.string.tasks_unassigned_project)
     val isCompletedMode = state.boardViewMode == TasksBoardViewMode.COMPLETED
+    var botMenuOpen by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxWidth().padding(bottom = 4.dp),
@@ -1064,7 +1274,7 @@ private fun BoardControlsBar(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!isCompletedMode) {
+            if (!isCompletedMode && (state.boardViewMode == TasksBoardViewMode.PROJECTS || state.focusedProjectId != null)) {
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(Theme[radii][radiusMedium]))
@@ -1091,6 +1301,24 @@ private fun BoardControlsBar(
                     selected = state.boardViewMode == TasksBoardViewMode.PROJECTS,
                     onClick = { onSetBoardViewMode(TasksBoardViewMode.PROJECTS) },
                     modifier = Modifier.testTag("board_view_projects"),
+                )
+                Chip(
+                    text = stringResource(Res.string.tasks_view_tree),
+                    selected = state.boardViewMode == TasksBoardViewMode.TREE,
+                    onClick = { onSetBoardViewMode(TasksBoardViewMode.TREE) },
+                    modifier = Modifier.testTag("board_view_tree"),
+                )
+                Chip(
+                    text = stringResource(Res.string.tasks_view_roadmap),
+                    selected = state.boardViewMode == TasksBoardViewMode.ROADMAP,
+                    onClick = { onSetBoardViewMode(TasksBoardViewMode.ROADMAP) },
+                    modifier = Modifier.testTag("board_view_roadmap"),
+                )
+                Chip(
+                    text = stringResource(Res.string.tasks_view_landing),
+                    selected = state.boardViewMode == TasksBoardViewMode.LANDING,
+                    onClick = { onSetBoardViewMode(TasksBoardViewMode.LANDING) },
+                    modifier = Modifier.testTag("board_view_landing"),
                 )
                 Chip(
                     text = stringResource(Res.string.tasks_view_matrix),
@@ -1124,6 +1352,56 @@ private fun BoardControlsBar(
             }
 
             if (!isCompletedMode) {
+                if (state.bots.isNotEmpty()) {
+                    val botFilterLabel = when (val filter = state.botFilter?.trim()?.takeIf { it.isNotEmpty() }) {
+                        null -> stringResource(Res.string.tasks_filter_all_bots)
+                        UNASSIGNED_BOT_LANE_KEY -> stringResource(Res.string.tasks_filter_no_bot)
+                        else -> "@${filter.removePrefix("@")}"
+                    }
+                    DropdownMenu(
+                        expanded = botMenuOpen,
+                        onExpandedChange = { botMenuOpen = it },
+                        items = {
+                            MenuChoice(
+                                text = stringResource(Res.string.tasks_filter_all_bots),
+                                icon = Lucide.Bot,
+                                selected = state.botFilter == null,
+                                onClick = {
+                                    botMenuOpen = false
+                                    onSetBotFilter(null)
+                                },
+                            )
+                            MenuChoice(
+                                text = stringResource(Res.string.tasks_filter_no_bot),
+                                icon = Lucide.Bot,
+                                selected = state.botFilter == UNASSIGNED_BOT_LANE_KEY,
+                                onClick = {
+                                    botMenuOpen = false
+                                    onSetBotFilter(UNASSIGNED_BOT_LANE_KEY)
+                                },
+                            )
+                            visibleBots.forEach { bot ->
+                                MenuChoice(
+                                    text = "@${bot.name}",
+                                    icon = Lucide.Bot,
+                                    selected = state.botFilter?.removePrefix("@").equals(bot.name, ignoreCase = true),
+                                    onClick = {
+                                        botMenuOpen = false
+                                        onSetBotFilter(bot.name)
+                                    },
+                                )
+                            }
+                        },
+                    ) {
+                        Chip(
+                            text = botFilterLabel,
+                            selected = state.botFilter != null,
+                            onClick = { botMenuOpen = true },
+                            modifier = Modifier.testTag("board_filter_bot"),
+                        )
+                    }
+                }
+
                 Chip(
                     text = stringResource(Res.string.tasks_filter_unread),
                     count = state.unreadCount.takeIf { it > 0 },
@@ -1521,26 +1799,43 @@ private fun CompletedTaskCard(
 private fun BoardScrollGrid(
     state: TasksUiState,
     onSelectTask: (String?) -> Unit,
-    onNewTask: () -> Unit,
+    onNewTask: (TaskProject?) -> Unit,
     onFocusProject: (String?) -> Unit,
     onToggleProjectExpanded: (String) -> Unit,
     onToggleWorkstreamCollapsed: (String) -> Unit,
     onUpdateTaskMatrix: (taskId: String, impact: MatrixLevel, urgency: MatrixLevel) -> Unit,
+    onUpdateStatus: (taskId: String, status: String) -> Unit,
+    onEditProject: (TaskProject) -> Unit,
+    onArchiveProject: (TaskProject) -> Unit,
+    onDeleteProject: (TaskProject) -> Unit,
+    onSetRoadmapScale: (PortfolioTimeScale) -> Unit,
+    onSetLandingScale: (PortfolioTimeScale) -> Unit,
+    onSetLandingGroup: (LandingMatrixGroup) -> Unit,
+    onToggleLandingCompact: () -> Unit,
 ) {
     val unassignedLabel = stringResource(Res.string.tasks_unassigned_project)
     val standaloneLabel = stringResource(Res.string.tasks_standalone_group)
     val replyBadges = state.replyBadges
     val runningTaskIds = state.runningTaskIds
-    val visibleTasks = remember(state.tasks, state.unreadOnly, replyBadges) {
-        if (state.unreadOnly) {
-            state.tasks.filter { (replyBadges[it.id] ?: TaskReplyBadge.NONE) != TaskReplyBadge.NONE }
-        } else {
-            state.tasks
+    val activeBotFilter = state.botFilter?.trim()?.takeIf { it.isNotEmpty() }
+    val visibleTasks = remember(state.tasks, state.unreadOnly, activeBotFilter, replyBadges) {
+        state.tasks.filter { task ->
+            val unreadOk = !state.unreadOnly || (replyBadges[task.id] ?: TaskReplyBadge.NONE) != TaskReplyBadge.NONE
+            val botOk = when (activeBotFilter) {
+                null -> true
+                UNASSIGNED_BOT_LANE_KEY -> task.assignedBots.isEmpty()
+                else -> {
+                    val clean = activeBotFilter.removePrefix("@")
+                    task.assignedBots.any { it.trim().removePrefix("@").equals(clean, ignoreCase = true) }
+                }
+            }
+            unreadOk && botOk
         }
     }
-    val allBuckets = remember(state.projects, visibleTasks, state.todayEpochDay, replyBadges, state.unreadOnly) {
+    val hasTaskFilter = state.unreadOnly || activeBotFilter != null
+    val allBuckets = remember(state.projects, visibleTasks, state.todayEpochDay, replyBadges, hasTaskFilter) {
         val raw = buildProjectBuckets(state.projects, visibleTasks, state.todayEpochDay, replyBadges)
-        if (state.unreadOnly) raw.filter { it.tasks.isNotEmpty() } else raw
+        if (hasTaskFilter) raw.filter { it.tasks.isNotEmpty() } else raw
     }
     val projectById = remember(state.projects) {
         state.projects.associateBy { it.id }
@@ -1554,7 +1849,7 @@ private fun BoardScrollGrid(
         if (focusedBucket != null) {
             buildAttentionSplit(focusedBucket.tasks, state.todayEpochDay, replyBadges)
         } else {
-            state.attentionSplit
+            buildAttentionSplit(visibleTasks, state.todayEpochDay, replyBadges)
         }
     }
 
@@ -1566,7 +1861,7 @@ private fun BoardScrollGrid(
             action = {
                 Button(
                     text = stringResource(Res.string.tasks_new_task),
-                    onClick = onNewTask,
+                    onClick = { onNewTask(null) },
                     leadingIcon = Lucide.Plus,
                 )
             },
@@ -1586,12 +1881,13 @@ private fun BoardScrollGrid(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = if (maxWidth >= BENTO_TWO_COL_THRESHOLD) 2 else 1
         val kanbanWide = maxWidth >= KANBAN_THREE_COL_THRESHOLD
+        val portfolioWide = maxWidth >= 760.dp
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (state.showPriorityStrip && !state.unreadOnly) {
+            if (state.showPriorityStrip && !state.unreadOnly && (focusedBucket != null || state.boardViewMode == TasksBoardViewMode.PROJECTS)) {
                 item(key = "attention-strip") {
                     AttentionStripSection(
                         split = stripSplit,
@@ -1612,8 +1908,13 @@ private fun BoardScrollGrid(
                     FocusedProjectHeader(
                         project = focusedBucket.project,
                         projectLabel = focusedBucket.project?.name ?: unassignedLabel,
-                        taskCount = focusedBucket.tasks.size,
+                        tasks = focusedBucket.tasks,
+                        todayEpochDay = state.todayEpochDay,
                         onClearFocus = { onFocusProject(null) },
+                        onAddTask = { proj -> onNewTask(proj) },
+                        onEditProject = onEditProject,
+                        onArchiveProject = onArchiveProject,
+                        onDeleteProject = onDeleteProject,
                     )
                 }
 
@@ -1682,6 +1983,61 @@ private fun BoardScrollGrid(
                         )
                     }
                 }
+            } else if (state.boardViewMode == TasksBoardViewMode.TREE) {
+                item(key = "board-tree") {
+                    TasksProjectTreeView(
+                        buckets = allBuckets,
+                        unassignedLabel = unassignedLabel,
+                        todayEpochDay = state.todayEpochDay,
+                        replyBadges = replyBadges,
+                        selectedTaskId = state.selectedTaskId,
+                        busyTaskIds = state.busyTaskIds,
+                        runningTaskIds = runningTaskIds,
+                        wideLayout = portfolioWide,
+                        onSelectTask = onSelectTask,
+                        onFocusProject = onFocusProject,
+                        onUpdateStatus = onUpdateStatus,
+                        onEditProject = onEditProject,
+                        onAddTaskToProject = { proj -> onNewTask(proj) },
+                        onArchiveProject = onArchiveProject,
+                        onDeleteProject = onDeleteProject,
+                    )
+                }
+            } else if (state.boardViewMode == TasksBoardViewMode.ROADMAP) {
+                item(key = "board-roadmap") {
+                    TasksRoadmapView(
+                        buckets = allBuckets,
+                        unassignedLabel = unassignedLabel,
+                        todayEpochDay = state.todayEpochDay,
+                        scale = state.roadmapScale,
+                        selectedTaskId = state.selectedTaskId,
+                        wideLayout = portfolioWide,
+                        onSetScale = onSetRoadmapScale,
+                        onSelectTask = onSelectTask,
+                        onFocusProject = onFocusProject,
+                    )
+                }
+            } else if (state.boardViewMode == TasksBoardViewMode.LANDING) {
+                item(key = "board-landing") {
+                    TasksLandingMatrixView(
+                        tasks = visibleTasks,
+                        projects = state.projects,
+                        unassignedProjectLabel = unassignedLabel,
+                        todayEpochDay = state.todayEpochDay,
+                        scale = state.landingScale,
+                        group = state.landingGroup,
+                        compact = state.landingCompact,
+                        replyBadges = replyBadges,
+                        selectedTaskId = state.selectedTaskId,
+                        busyTaskIds = state.busyTaskIds,
+                        runningTaskIds = runningTaskIds,
+                        wideLayout = portfolioWide,
+                        onSetScale = onSetLandingScale,
+                        onSetGroup = onSetLandingGroup,
+                        onToggleCompact = onToggleLandingCompact,
+                        onSelectTask = onSelectTask,
+                    )
+                }
             } else if (state.boardViewMode == TasksBoardViewMode.MATRIX) {
                 item(key = "board-matrix") {
                     TasksEisenhowerMatrixBoard(
@@ -1699,54 +2055,99 @@ private fun BoardScrollGrid(
                         onUpdateTaskMatrix = onUpdateTaskMatrix,
                     )
                 }
-            } else if (columns == 2) {
-                val (leftBuckets, rightBuckets) = distributeBentoMasonry(
-                    buckets = allBuckets,
-                    expandedProjectIds = state.expandedProjectIds,
-                    previewLimit = DEFAULT_PROJECT_PREVIEW_LIMIT,
-                )
-                item(key = "bento-masonry") {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        BentoColumnStack(
-                            buckets = leftBuckets,
-                            state = state,
-                            unassignedLabel = unassignedLabel,
-                            onSelectTask = onSelectTask,
-                            onToggleProjectExpanded = onToggleProjectExpanded,
-                            onFocusProject = onFocusProject,
-                            modifier = Modifier.weight(1f),
+            } else {
+                val activeBuckets = allBuckets.filter { it.tasks.isNotEmpty() || it.project == null }
+                val emptyProjectBuckets = allBuckets.filter { it.tasks.isEmpty() && it.project != null }
+
+                if (activeBuckets.isNotEmpty()) {
+                    if (columns == 2) {
+                        val (leftBuckets, rightBuckets) = distributeBentoMasonry(
+                            buckets = activeBuckets,
+                            expandedProjectIds = state.expandedProjectIds,
+                            previewLimit = DEFAULT_PROJECT_PREVIEW_LIMIT,
                         )
-                        BentoColumnStack(
-                            buckets = rightBuckets,
-                            state = state,
-                            unassignedLabel = unassignedLabel,
-                            onSelectTask = onSelectTask,
-                            onToggleProjectExpanded = onToggleProjectExpanded,
+                        item(key = "bento-masonry") {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                BentoColumnStack(
+                                    buckets = leftBuckets,
+                                    state = state,
+                                    unassignedLabel = unassignedLabel,
+                                    onSelectTask = onSelectTask,
+                                    onToggleProjectExpanded = onToggleProjectExpanded,
+                                    onFocusProject = onFocusProject,
+                                    onEditProject = onEditProject,
+                                    onAddTaskToProject = { proj -> onNewTask(proj) },
+                                    onArchiveProject = onArchiveProject,
+                                    onDeleteProject = onDeleteProject,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                BentoColumnStack(
+                                    buckets = rightBuckets,
+                                    state = state,
+                                    unassignedLabel = unassignedLabel,
+                                    onSelectTask = onSelectTask,
+                                    onToggleProjectExpanded = onToggleProjectExpanded,
+                                    onFocusProject = onFocusProject,
+                                    onEditProject = onEditProject,
+                                    onAddTaskToProject = { proj -> onNewTask(proj) },
+                                    onArchiveProject = onArchiveProject,
+                                    onDeleteProject = onDeleteProject,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    } else {
+                        items(activeBuckets.size, key = { idx -> activeBuckets[idx].key }) { idx ->
+                            val bucket = activeBuckets[idx]
+                            ProjectBentoCard(
+                                bucket = bucket,
+                                projectLabel = bucket.project?.name ?: unassignedLabel,
+                                todayEpochDay = state.todayEpochDay,
+                                replyBadges = replyBadges,
+                                expanded = bucket.key in state.expandedProjectIds,
+                                selectedTaskId = state.selectedTaskId,
+                                busyTaskIds = state.busyTaskIds,
+                                runningTaskIds = runningTaskIds,
+                                onSelectTask = onSelectTask,
+                                onToggleExpand = { onToggleProjectExpanded(bucket.key) },
+                                onFocusProject = { onFocusProject(bucket.key) },
+                                onEditProject = onEditProject,
+                                onAddTaskToProject = { proj -> onNewTask(proj) },
+                                onArchiveProject = onArchiveProject,
+                                onDeleteProject = onDeleteProject,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+
+                if (emptyProjectBuckets.isNotEmpty()) {
+                    item(key = "empty-projects-section") {
+                        EmptyProjectsCompactSection(
+                            buckets = emptyProjectBuckets,
+                            todayEpochDay = state.todayEpochDay,
+                            twoColumns = columns == 2,
                             onFocusProject = onFocusProject,
-                            modifier = Modifier.weight(1f),
+                            onEditProject = onEditProject,
+                            onAddTaskToProject = { proj -> onNewTask(proj) },
+                            onArchiveProject = onArchiveProject,
+                            onDeleteProject = onDeleteProject,
                         )
                     }
                 }
-            } else {
-                items(allBuckets.size, key = { idx -> allBuckets[idx].key }) { idx ->
-                    val bucket = allBuckets[idx]
-                    ProjectBentoCard(
-                        bucket = bucket,
-                        projectLabel = bucket.project?.name ?: unassignedLabel,
-                        todayEpochDay = state.todayEpochDay,
-                        replyBadges = replyBadges,
-                        expanded = bucket.key in state.expandedProjectIds,
-                        selectedTaskId = state.selectedTaskId,
-                        busyTaskIds = state.busyTaskIds,
-                        runningTaskIds = runningTaskIds,
-                        onSelectTask = onSelectTask,
-                        onToggleExpand = { onToggleProjectExpanded(bucket.key) },
-                        onFocusProject = { onFocusProject(bucket.key) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+
+                if (activeBuckets.isEmpty() && emptyProjectBuckets.isEmpty()) {
+                    item(key = "filtered-empty") {
+                        Text(
+                            stringResource(Res.string.tasks_landing_empty),
+                            style = Theme[typography][bodySmall],
+                            color = Theme[colors][textSecondary],
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1899,6 +2300,10 @@ private fun BentoColumnStack(
     onSelectTask: (String?) -> Unit,
     onToggleProjectExpanded: (String) -> Unit,
     onFocusProject: (String?) -> Unit,
+    onEditProject: (TaskProject) -> Unit,
+    onAddTaskToProject: (TaskProject) -> Unit,
+    onArchiveProject: (TaskProject) -> Unit,
+    onDeleteProject: (TaskProject) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val replyBadges = state.replyBadges
@@ -1917,6 +2322,10 @@ private fun BentoColumnStack(
                 onSelectTask = onSelectTask,
                 onToggleExpand = { onToggleProjectExpanded(bucket.key) },
                 onFocusProject = { onFocusProject(bucket.key) },
+                onEditProject = onEditProject,
+                onAddTaskToProject = onAddTaskToProject,
+                onArchiveProject = onArchiveProject,
+                onDeleteProject = onDeleteProject,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -1924,20 +2333,182 @@ private fun BentoColumnStack(
 }
 
 @Composable
+private fun EmptyProjectsCompactSection(
+    buckets: List<ProjectBucket>,
+    todayEpochDay: Long,
+    twoColumns: Boolean,
+    onFocusProject: (String?) -> Unit,
+    onEditProject: (TaskProject) -> Unit,
+    onAddTaskToProject: (TaskProject) -> Unit,
+    onArchiveProject: (TaskProject) -> Unit,
+    onDeleteProject: (TaskProject) -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            stringResource(Res.string.tasks_project_empty_section, buckets.size),
+            style = Theme[typography][labelStyle].copy(fontWeight = FontWeight.SemiBold),
+            color = Theme[colors][textSecondary],
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
+        if (twoColumns && buckets.size > 1) {
+            buckets.chunked(2).forEach { pair ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    pair.forEach { bucket ->
+                        CompactEmptyProjectRow(
+                            bucket = bucket,
+                            todayEpochDay = todayEpochDay,
+                            onFocusProject = { onFocusProject(bucket.key) },
+                            onEditProject = onEditProject,
+                            onAddTaskToProject = onAddTaskToProject,
+                            onArchiveProject = onArchiveProject,
+                            onDeleteProject = onDeleteProject,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        } else {
+            buckets.forEach { bucket ->
+                CompactEmptyProjectRow(
+                    bucket = bucket,
+                    todayEpochDay = todayEpochDay,
+                    onFocusProject = { onFocusProject(bucket.key) },
+                    onEditProject = onEditProject,
+                    onAddTaskToProject = onAddTaskToProject,
+                    onArchiveProject = onArchiveProject,
+                    onDeleteProject = onDeleteProject,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactEmptyProjectRow(
+    bucket: ProjectBucket,
+    todayEpochDay: Long,
+    onFocusProject: () -> Unit,
+    onEditProject: (TaskProject) -> Unit,
+    onAddTaskToProject: (TaskProject) -> Unit,
+    onArchiveProject: (TaskProject) -> Unit,
+    onDeleteProject: (TaskProject) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val project = bucket.project ?: return
+    val progress = resolveProjectProgress(project, bucket.tasks, todayEpochDay)
+    val allDone = progress.total > 0 && progress.done == progress.total
+    val shape = RoundedCornerShape(Theme[radii][radiusMedium])
+    val addTaskDesc = stringResource(Res.string.tasks_project_add_task)
+
+    Row(
+        modifier
+            .testTag("empty_project_row_${project.id}")
+            .clip(shape)
+            .background(Theme[colors][surface])
+            .border(1.dp, Theme[colors][stroke], shape)
+            .clickable(role = Role.Button, onClick = onFocusProject)
+            .handCursor()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ProjectColorDot(colorHex = project.color, size = 9.dp)
+        Text(
+            project.name,
+            style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.SemiBold),
+            color = Theme[colors][textColor],
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (allDone) {
+            MiniBadge(
+                text = stringResource(Res.string.tasks_project_done_of, progress.done, progress.total),
+                backgroundColor = Theme[colors][successSoft],
+                contentColor = Theme[colors][success],
+            )
+            Button(
+                text = stringResource(Res.string.tasks_project_archive_short),
+                onClick = { onArchiveProject(project) },
+                variant = ButtonVariant.Outline,
+                size = ButtonSize.Small,
+                leadingIcon = Lucide.Archive,
+                modifier = Modifier.testTag("empty_project_archive_${project.id}"),
+            )
+        } else {
+            MiniBadge(
+                text = stringResource(Res.string.tasks_project_count, 0),
+                backgroundColor = Theme[colors][surface2],
+                contentColor = Theme[colors][textTertiary],
+            )
+        }
+        Box(
+            Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(Theme[radii][radiusSmall]))
+                .clickable(role = Role.Button) { onAddTaskToProject(project) }
+                .handCursor(),
+            contentAlignment = Alignment.Center,
+        ) {
+            UnstyledIcon(
+                Lucide.Plus,
+                contentDescription = addTaskDesc,
+                tint = Theme[colors][textSecondary],
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        ProjectActionsMenuButton(
+            project = project,
+            onEdit = { onEditProject(project) },
+            onAddTask = { onAddTaskToProject(project) },
+            onArchive = { onArchiveProject(project) },
+            onDelete = { onDeleteProject(project) },
+        )
+    }
+}
+
+@Composable
 private fun FocusedProjectHeader(
     project: TaskProject?,
     projectLabel: String,
-    taskCount: Int,
+    tasks: List<Task>,
+    todayEpochDay: Long,
     onClearFocus: () -> Unit,
+    onAddTask: (TaskProject) -> Unit,
+    onEditProject: (TaskProject) -> Unit,
+    onArchiveProject: (TaskProject) -> Unit,
+    onDeleteProject: (TaskProject) -> Unit,
 ) {
     val folderTint = Theme[colors][textTertiary]
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val progress = resolveProjectProgress(project, tasks, todayEpochDay)
+    val words = rememberTimeWords()
+    val projectDueEpochDay = parseDueEpochDay(project?.dueDate)
+    val projectDueOverdue = projectDueEpochDay != null && projectDueEpochDay < todayEpochDay && progress.percent < 100
+    val countText = if (progress.total > 0 && (progress.done > 0 || project?.taskStats != null)) {
+        "${progress.done}/${progress.total} · ${progress.percent}%"
+    } else {
+        stringResource(Res.string.tasks_project_count, tasks.size)
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            UnstyledIcon(Lucide.Folder, contentDescription = null, tint = folderTint, modifier = Modifier.size(16.dp))
+            if (project != null) {
+                ProjectColorDot(colorHex = project.color, size = 11.dp)
+            } else {
+                UnstyledIcon(Lucide.Folder, contentDescription = null, tint = folderTint, modifier = Modifier.size(16.dp))
+            }
             Text(
                 projectLabel,
                 style = Theme[typography][heading],
@@ -1947,23 +2518,83 @@ private fun FocusedProjectHeader(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                stringResource(Res.string.tasks_project_count, taskCount),
+                countText,
                 style = Theme[typography][code].copy(fontSize = 11.sp),
                 color = Theme[colors][textTertiary],
             )
+            if (project != null) {
+                IconButton(
+                    Lucide.Plus,
+                    contentDescription = stringResource(Res.string.tasks_project_add_task),
+                    onClick = { onAddTask(project) },
+                )
+                IconButton(
+                    Lucide.Pencil,
+                    contentDescription = stringResource(Res.string.tasks_project_edit),
+                    onClick = { onEditProject(project) },
+                )
+                IconButton(
+                    Lucide.Archive,
+                    contentDescription = stringResource(Res.string.tasks_project_archive),
+                    onClick = { onArchiveProject(project) },
+                )
+                ProjectActionsMenuButton(
+                    project = project,
+                    onEdit = { onEditProject(project) },
+                    onAddTask = { onAddTask(project) },
+                    onArchive = { onArchiveProject(project) },
+                    onDelete = { onDeleteProject(project) },
+                )
+            }
             IconButton(
                 Lucide.X,
-                contentDescription = stringResource(Res.string.tasks_all_projects, taskCount),
+                contentDescription = stringResource(Res.string.tasks_all_projects, tasks.size),
                 onClick = onClearFocus,
             )
         }
-        if (!project?.workspaceCwd.isNullOrBlank()) {
+        if (!project?.description.isNullOrBlank()) {
             Text(
-                project?.workspaceCwd.orEmpty(),
-                style = Theme[typography][code].copy(fontSize = 11.sp),
-                color = Theme[colors][textMuted],
-                maxLines = 1,
+                project?.description.orEmpty(),
+                style = Theme[typography][bodySmall],
+                color = Theme[colors][textSecondary],
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (projectDueEpochDay != null || !project?.workspaceCwd.isNullOrBlank()) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (projectDueEpochDay != null) {
+                    Text(
+                        stringResource(Res.string.tasks_project_target_date, formatShortDueLabel(projectDueEpochDay, words)),
+                        style = Theme[typography][caption].copy(
+                            fontWeight = if (projectDueOverdue) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (projectDueOverdue) Theme[colors][danger] else Theme[colors][textTertiary],
+                        maxLines = 1,
+                    )
+                }
+                if (!project?.workspaceCwd.isNullOrBlank()) {
+                    Text(
+                        project?.workspaceCwd.orEmpty(),
+                        style = Theme[typography][code].copy(fontSize = 11.sp),
+                        color = Theme[colors][textMuted],
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+        }
+        if (progress.total > 0) {
+            ProjectSegmentedProgressBar(
+                progress = progress,
+                height = 4.dp,
+                rounded = true,
+                modifier = Modifier.padding(top = 2.dp),
             )
         }
     }
@@ -2225,6 +2856,10 @@ private fun ProjectBentoCard(
     onSelectTask: (String?) -> Unit,
     onToggleExpand: () -> Unit,
     onFocusProject: () -> Unit,
+    onEditProject: (TaskProject) -> Unit = {},
+    onAddTaskToProject: (TaskProject) -> Unit = {},
+    onArchiveProject: (TaskProject) -> Unit = {},
+    onDeleteProject: (TaskProject) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val project = bucket.project
@@ -2233,8 +2868,18 @@ private fun ProjectBentoCard(
     val shown = if (expanded || hiddenCount == 0) tasks else tasks.take(DEFAULT_PROJECT_PREVIEW_LIMIT)
     val alertCount = tasks.count { isHighPriorityAttention(it, todayEpochDay) }
     val unreadCount = tasks.count { (replyBadges[it.id] ?: TaskReplyBadge.NONE) != TaskReplyBadge.NONE }
+    val progress = resolveProjectProgress(project, tasks, todayEpochDay)
+    val words = rememberTimeWords()
+    val projectDueEpochDay = parseDueEpochDay(project?.dueDate)
+    val projectDueOverdue = projectDueEpochDay != null && projectDueEpochDay < todayEpochDay && progress.percent < 100
+    val countText = if (progress.total > 0 && (progress.done > 0 || project?.taskStats != null)) {
+        "${progress.done}/${progress.total} · ${progress.percent}%"
+    } else {
+        stringResource(Res.string.tasks_project_count, tasks.size)
+    }
     val shape = RoundedCornerShape(Theme[radii][radiusLarge])
     val folderTint = Theme[colors][textTertiary]
+    val addTaskDesc = stringResource(Res.string.tasks_project_add_task)
 
     Column(
         modifier
@@ -2256,7 +2901,11 @@ private fun ProjectBentoCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                UnstyledIcon(Lucide.Folder, contentDescription = null, tint = folderTint, modifier = Modifier.size(15.dp))
+                if (project != null) {
+                    ProjectColorDot(colorHex = project.color, size = 9.dp)
+                } else {
+                    UnstyledIcon(Lucide.Folder, contentDescription = null, tint = folderTint, modifier = Modifier.size(15.dp))
+                }
                 Text(
                     projectLabel,
                     style = Theme[typography][body].copy(fontWeight = FontWeight.SemiBold),
@@ -2276,25 +2925,75 @@ private fun ProjectBentoCard(
                     )
                 }
                 Text(
-                    stringResource(Res.string.tasks_project_count, tasks.size),
+                    countText,
                     style = Theme[typography][code].copy(fontSize = 11.sp),
                     color = Theme[colors][textTertiary],
+                    maxLines = 1,
                 )
+                if (project != null) {
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(Theme[radii][radiusSmall]))
+                            .clickable(role = Role.Button) { onAddTaskToProject(project) }
+                            .handCursor(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        UnstyledIcon(
+                            Lucide.Plus,
+                            contentDescription = addTaskDesc,
+                            tint = Theme[colors][textSecondary],
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    ProjectActionsMenuButton(
+                        project = project,
+                        onEdit = { onEditProject(project) },
+                        onAddTask = { onAddTaskToProject(project) },
+                        onArchive = { onArchiveProject(project) },
+                        onDelete = { onDeleteProject(project) },
+                    )
+                }
             }
 
-            if (!project?.workspaceCwd.isNullOrBlank()) {
-                Text(
-                    project?.workspaceCwd.orEmpty(),
-                    style = Theme[typography][code].copy(fontSize = 11.sp),
-                    color = Theme[colors][textMuted],
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 23.dp),
-                )
+            if (projectDueEpochDay != null || !project?.workspaceCwd.isNullOrBlank()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = if (project != null) 17.dp else 23.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (projectDueEpochDay != null) {
+                        Text(
+                            stringResource(Res.string.tasks_project_target_date, formatShortDueLabel(projectDueEpochDay, words)),
+                            style = Theme[typography][caption].copy(
+                                fontSize = 11.sp,
+                                fontWeight = if (projectDueOverdue) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (projectDueOverdue) Theme[colors][danger] else Theme[colors][textTertiary],
+                            maxLines = 1,
+                        )
+                    }
+                    if (!project?.workspaceCwd.isNullOrBlank()) {
+                        Text(
+                            project?.workspaceCwd.orEmpty(),
+                            style = Theme[typography][code].copy(fontSize = 11.sp),
+                            color = Theme[colors][textMuted],
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
             }
         }
 
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Theme[colors][strokeStrong]))
+        if (progress.total > 0) {
+            ProjectSegmentedProgressBar(progress = progress, height = 3.dp)
+        } else {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Theme[colors][strokeStrong]))
+        }
 
         if (tasks.isEmpty()) {
             Text(
@@ -3874,95 +4573,18 @@ private fun CheckinRuleEditorDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun NewProjectDialog(
-    hermesProjects: List<Project>,
-    bots: List<Bot>,
-    onDismiss: () -> Unit,
-    onCreate: (name: String, hermesProjectId: String?, workspaceCwd: String?, defaultBots: List<String>) -> Unit,
-) {
-    val nameState = rememberTextFieldState("")
-    val folderState = rememberTextFieldState("")
-    var pickedHermesId by remember { mutableStateOf<String?>(null) }
-    val selectedBots = remember { mutableStateListOf<String>() }
-    val selectableHermes = remember(hermesProjects) { hermesProjects.filterNot { it.isNoProject || it.isAuto } }
-    val visibleBots = remember(bots) { bots.filterNot { it.meta.hidden } }
-
-    Dialog(
-        visible = true,
-        onDismissRequest = onDismiss,
-        title = stringResource(Res.string.tasks_new_project),
-        actions = {
-            Button(stringResource(Res.string.common_cancel), onClick = onDismiss, variant = ButtonVariant.Ghost)
-            Button(
-                stringResource(Res.string.rooms_create),
-                onClick = {
-                    onCreate(
-                        nameState.text.toString().trim(),
-                        pickedHermesId,
-                        folderState.text.toString().trim().ifEmpty { null },
-                        selectedBots.toList(),
-                    )
-                },
-                enabled = nameState.text.toString().isNotBlank(),
-            )
-        },
-    ) {
-        TextField(
-            state = nameState,
-            label = stringResource(Res.string.tasks_project_name),
-            autofocus = true,
-        )
-        TextField(
-            state = folderState,
-            label = stringResource(Res.string.tasks_project_folder),
-        )
-        if (selectableHermes.isNotEmpty()) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                selectableHermes.forEach { proj ->
-                    Chip(
-                        text = proj.label,
-                        selected = pickedHermesId == proj.id,
-                        onClick = {
-                            if (pickedHermesId == proj.id) {
-                                pickedHermesId = null
-                            } else {
-                                pickedHermesId = proj.id
-                                if (folderState.text.toString().isBlank() && !proj.path.isNullOrBlank()) {
-                                    folderState.setTextAndPlaceCursorAtEnd(proj.path.orEmpty())
-                                }
-                            }
-                        },
-                    )
-                }
-            }
-        }
-        if (visibleBots.isNotEmpty()) {
-            Text(stringResource(Res.string.tasks_project_bots), style = Theme[typography][labelStyle], color = Theme[colors][textSecondary])
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                visibleBots.forEach { bot ->
-                    val on = bot.name in selectedBots
-                    Chip(
-                        text = "@${bot.name}",
-                        selected = on,
-                        onClick = { if (on) selectedBots.remove(bot.name) else selectedBots.add(bot.name) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
 private fun NewTaskDialog(
     projects: List<TaskProject>,
     bots: List<Bot>,
+    initialProjectId: String? = null,
     onDismiss: () -> Unit,
     onCreate: (title: String, description: String?, projectId: String?, priority: String, assignedBots: List<String>) -> Unit,
 ) {
     val titleState = rememberTextFieldState("")
     val descState = rememberTextFieldState("")
-    var pickedProjectId by remember { mutableStateOf<String?>(projects.firstOrNull { !it.archived }?.id) }
+    var pickedProjectId by remember(initialProjectId) {
+        mutableStateOf(initialProjectId ?: projects.firstOrNull { !it.archived }?.id)
+    }
     var pickedPriority by remember { mutableStateOf("medium") }
     val selectedBots = remember { mutableStateListOf<String>() }
     val visibleBots = remember(bots) { bots.filterNot { it.meta.hidden } }

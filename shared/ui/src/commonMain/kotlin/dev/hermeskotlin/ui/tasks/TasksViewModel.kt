@@ -83,6 +83,7 @@ import dev.hermeskotlin.core.tasks.TaskChannel
 import dev.hermeskotlin.core.tasks.TaskContext
 import dev.hermeskotlin.core.tasks.TaskReplyStatus
 import dev.hermeskotlin.core.tasks.TweakDeltaInput
+import dev.hermeskotlin.core.tasks.UpdateProjectRequest
 import dev.hermeskotlin.core.tasks.UpdateTaskRequest
 import dev.hermeskotlin.core.tasks.UpsertContextRequest
 import dev.hermeskotlin.core.tasks.matrixSyncedPriority
@@ -229,6 +230,15 @@ data class TasksUiState(
     val deletedProposalIds: Set<String> = emptySet(),
     val busyProposalIds: Set<String> = emptySet(),
     val pendingProposalConflict: PendingProposalConflict? = null,
+    val archivedProjectCount: Int = 0,
+    val archivedProjects: List<TaskProject> = emptyList(),
+    val archivedProjectsLoading: Boolean = false,
+    val archivedProjectsError: String? = null,
+    val botFilter: String? = null,
+    val roadmapScale: PortfolioTimeScale = PortfolioTimeScale.MONTH,
+    val landingScale: PortfolioTimeScale = PortfolioTimeScale.MONTH,
+    val landingGroup: LandingMatrixGroup = LandingMatrixGroup.BOT,
+    val landingCompact: Boolean = false,
 ) {
     internal fun findTask(taskId: String): Task? =
         tasks.firstOrNull { it.id == taskId } ?: completedTasks.firstOrNull { it.id == taskId }
@@ -349,6 +359,7 @@ class TasksViewModel(
     private var refreshJob: Job? = null
     private var completedLoadJob: Job? = null
     private var completedQueryDebounceJob: Job? = null
+    private var archivedProjectsLoadJob: Job? = null
     private val channelMessagesCache = LinkedHashMap<String, List<ChannelChatLine>>()
     private val reconciledClosedTaskIds = HashSet<String>()
     private var fetchingBoard: Boolean = false
@@ -455,6 +466,7 @@ class TasksViewModel(
         roomSeenJob?.cancel()
         completedLoadJob?.cancel()
         completedQueryDebounceJob?.cancel()
+        archivedProjectsLoadJob?.cancel()
     }
 
     fun bind(gateway: SavedGateway) {
@@ -474,6 +486,7 @@ class TasksViewModel(
         roomSeenJob?.cancel()
         completedLoadJob?.cancel()
         completedQueryDebounceJob?.cancel()
+        archivedProjectsLoadJob?.cancel()
         channelMessagesCache.clear()
         reconciledClosedTaskIds.clear()
         activeRuntimeSessionId = null
@@ -500,6 +513,10 @@ class TasksViewModel(
                 waitingSessionIds = it.waitingSessionIds,
                 liveRunningSessionIds = latestAttentionRunningSessions,
                 gatewayConnected = connection.state.value is ConnectionState.Connected,
+                roadmapScale = it.roadmapScale,
+                landingScale = it.landingScale,
+                landingGroup = it.landingGroup,
+                landingCompact = it.landingCompact,
             )
         }
         if (roomSeenStore != null) {
@@ -585,7 +602,17 @@ class TasksViewModel(
                     _state.update { it.copy(config = cfg) }
                     dispatchStore?.syncCoordinator(gateway.gatewayUrl, cfg.coordinator)
                     if (!cfg.configured) {
-                        _state.update { it.copy(loading = false, projects = emptyList(), tasks = emptyList()) }
+                        _state.update {
+                            it.copy(
+                                loading = false,
+                                projects = emptyList(),
+                                tasks = emptyList(),
+                                archivedProjectCount = 0,
+                                archivedProjects = emptyList(),
+                                archivedProjectsLoading = false,
+                                archivedProjectsError = null,
+                            )
+                        }
                         dispatchStore?.clearGateway(gateway.gatewayUrl)
                         return@launch
                     }
@@ -679,6 +706,7 @@ class TasksViewModel(
                         error = null,
                         config = mergedConfig,
                         projects = board.projects,
+                        archivedProjectCount = board.archivedProjectCount,
                         tasks = board.tasks,
                         completedTasks = nextCompleted,
                         boardViewMode = if (resolvedFromCompleted) TasksBoardViewMode.COMPLETED else cur.boardViewMode,
@@ -956,6 +984,26 @@ class TasksViewModel(
             val next = if (groupKey in cur.collapsedWorkstreamKeys) cur.collapsedWorkstreamKeys - groupKey else cur.collapsedWorkstreamKeys + groupKey
             cur.copy(collapsedWorkstreamKeys = next)
         }
+    }
+
+    fun setBotFilter(bot: String?) {
+        _state.update { it.copy(botFilter = bot?.trim()?.ifEmpty { null }) }
+    }
+
+    fun setRoadmapScale(scale: PortfolioTimeScale) {
+        _state.update { it.copy(roadmapScale = scale) }
+    }
+
+    fun setLandingScale(scale: PortfolioTimeScale) {
+        _state.update { it.copy(landingScale = scale) }
+    }
+
+    fun setLandingGroup(group: LandingMatrixGroup) {
+        _state.update { it.copy(landingGroup = group) }
+    }
+
+    fun toggleLandingCompact() {
+        _state.update { it.copy(landingCompact = !it.landingCompact) }
     }
 
     fun selectTask(taskId: String?, preferredChannelId: String? = null) {
@@ -1961,7 +2009,15 @@ class TasksViewModel(
         }
     }
 
-    fun createProject(name: String, hermesProjectId: String?, workspaceCwd: String?, defaultBots: List<String>) {
+    fun createProject(
+        name: String,
+        hermesProjectId: String?,
+        workspaceCwd: String?,
+        defaultBots: List<String>,
+        description: String? = null,
+        dueDate: String? = null,
+        color: String? = null,
+    ) {
         val gateway = boundGateway ?: return
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
@@ -1973,17 +2029,231 @@ class TasksViewModel(
                     hermesProjectId = hermesProjectId?.trim()?.ifEmpty { null },
                     workspaceCwd = workspaceCwd?.trim()?.ifEmpty { null },
                     defaultBots = defaultBots,
+                    color = color?.trim()?.ifEmpty { null },
                     sort = _state.value.projects.size + 1,
+                    description = description?.trim()?.ifEmpty { null },
+                    dueDate = dueDate?.trim()?.ifEmpty { null },
                 ),
             )) {
                 is ApiResult.Success -> {
                     if (boundGateway != gateway) return@launch
                     _state.update { it.copy(projects = it.projects + res.value) }
                 }
-                is ApiResult.Failed -> _state.update { it.copy(actionFeedback = res.message) }
-                is ApiResult.Unavailable -> _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.Failed -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.Unavailable -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
                 is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited ->
-                    _state.update { it.copy(sessionExpired = true) }
+                    if (boundGateway == gateway) _state.update { it.copy(sessionExpired = true) }
+            }
+        }
+    }
+
+    fun updateProject(
+        projectId: String,
+        name: String,
+        hermesProjectId: String?,
+        workspaceCwd: String?,
+        defaultBots: List<String>,
+        description: String? = null,
+        dueDate: String? = null,
+        color: String? = null,
+    ) {
+        val gateway = boundGateway ?: return
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        viewModelScope.launch {
+            when (val res = tasksApi.updateProject(
+                gateway.gatewayUrl,
+                projectId,
+                UpdateProjectRequest(
+                    name = cleanName,
+                    hermesProjectId = hermesProjectId?.trim()?.ifEmpty { null },
+                    workspaceCwd = workspaceCwd?.trim()?.ifEmpty { null },
+                    defaultBots = defaultBots,
+                    color = color?.trim()?.ifEmpty { null },
+                    description = description?.trim()?.ifEmpty { null },
+                    dueDate = dueDate?.trim()?.ifEmpty { null },
+                ),
+            )) {
+                is ApiResult.Success -> {
+                    if (boundGateway != gateway) return@launch
+                    val updated = res.value
+                    _state.update { cur ->
+                        fun mergeProject(existing: TaskProject): TaskProject =
+                            if (existing.id == updated.id) {
+                                updated.copy(taskStats = updated.taskStats ?: existing.taskStats)
+                            } else {
+                                existing
+                            }
+                        cur.copy(
+                            projects = cur.projects.map(::mergeProject),
+                            archivedProjects = cur.archivedProjects.map(::mergeProject),
+                        )
+                    }
+                }
+                is ApiResult.Failed -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.Unavailable -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited ->
+                    if (boundGateway == gateway) _state.update { it.copy(sessionExpired = true) }
+            }
+        }
+    }
+
+    fun archiveProject(projectId: String) {
+        val gateway = boundGateway ?: return
+        viewModelScope.launch {
+            when (val res = tasksApi.archiveProject(gateway.gatewayUrl, projectId)) {
+                is ApiResult.Success -> {
+                    if (boundGateway != gateway) return@launch
+                    val archivedRaw = res.value
+                    var clearedSelection = false
+                    _state.update { cur ->
+                        val existing = cur.projects.firstOrNull { it.id == projectId }
+                            ?: cur.archivedProjects.firstOrNull { it.id == projectId }
+                        val archived = archivedRaw.copy(
+                            archived = true,
+                            taskStats = archivedRaw.taskStats ?: existing?.taskStats,
+                        )
+                        val wasAlreadyArchived = cur.archivedProjects.any { it.id == archived.id }
+                        val nextArchived = listOf(archived) + cur.archivedProjects.filterNot { it.id == archived.id }
+                        val nextArchivedCount = if (wasAlreadyArchived) {
+                            maxOf(cur.archivedProjectCount, nextArchived.size)
+                        } else {
+                            maxOf(cur.archivedProjectCount + 1, nextArchived.size)
+                        }
+                        val removedTaskIds = cur.tasks.filter { it.projectId == projectId }.mapTo(HashSet()) { it.id }
+                        val clearSelected = cur.selectedTaskId != null && cur.selectedTaskId in removedTaskIds
+                        if (clearSelected) clearedSelection = true
+                        cur.copy(
+                            projects = cur.projects.filterNot { it.id == projectId },
+                            tasks = cur.tasks.filterNot { it.projectId == projectId },
+                            archivedProjects = nextArchived,
+                            archivedProjectCount = nextArchivedCount,
+                            focusedProjectId = if (cur.focusedProjectId == projectId) null else cur.focusedProjectId,
+                            selectedTaskId = if (clearSelected) null else cur.selectedTaskId,
+                            channelMessages = if (clearSelected) emptyList() else cur.channelMessages,
+                            channelChatState = if (clearSelected) ChatState() else cur.channelChatState,
+                        )
+                    }
+                    if (clearedSelection) {
+                        activeRuntimeSessionId = null
+                        activeRuntimeChannelId = null
+                    }
+                    refreshBoardSilently(gateway)
+                }
+                is ApiResult.Failed -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.Unavailable -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited ->
+                    if (boundGateway == gateway) _state.update { it.copy(sessionExpired = true) }
+            }
+        }
+    }
+
+    fun unarchiveProject(projectId: String) {
+        val gateway = boundGateway ?: return
+        viewModelScope.launch {
+            when (val res = tasksApi.updateProject(
+                gateway.gatewayUrl,
+                projectId,
+                UpdateProjectRequest(archived = false),
+            )) {
+                is ApiResult.Success -> {
+                    if (boundGateway != gateway) return@launch
+                    val restoredRaw = res.value
+                    _state.update { cur ->
+                        val existing = cur.archivedProjects.firstOrNull { it.id == projectId }
+                            ?: cur.projects.firstOrNull { it.id == projectId }
+                        val restored = restoredRaw.copy(
+                            archived = false,
+                            taskStats = restoredRaw.taskStats ?: existing?.taskStats,
+                        )
+                        val nextArchived = cur.archivedProjects.filterNot { it.id == projectId }
+                        val nextProjects = (cur.projects.filterNot { it.id == restored.id } + restored)
+                            .sortedWith(compareBy<TaskProject> { it.sort }.thenBy { it.name.lowercase() })
+                        cur.copy(
+                            projects = nextProjects,
+                            archivedProjects = nextArchived,
+                            archivedProjectCount = (cur.archivedProjectCount - 1).coerceAtLeast(0),
+                        )
+                    }
+                    refreshBoardSilently(gateway)
+                }
+                is ApiResult.Failed -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.Unavailable -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited ->
+                    if (boundGateway == gateway) _state.update { it.copy(sessionExpired = true) }
+            }
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        val gateway = boundGateway ?: return
+        viewModelScope.launch {
+            when (val res = tasksApi.deleteProject(gateway.gatewayUrl, projectId)) {
+                is ApiResult.Success -> {
+                    if (boundGateway != gateway) return@launch
+                    _state.update { cur ->
+                        val wasArchived = cur.archivedProjects.any { it.id == projectId }
+                        val nextArchived = cur.archivedProjects.filterNot { it.id == projectId }
+                        val nextArchivedCount = if (wasArchived) {
+                            (cur.archivedProjectCount - 1).coerceAtLeast(nextArchived.size)
+                        } else {
+                            cur.archivedProjectCount
+                        }
+                        val unlinkedTasks = cur.tasks.map { task ->
+                            if (task.projectId == projectId) {
+                                task.copy(context = task.context?.copy(projectId = null))
+                            } else {
+                                task
+                            }
+                        }
+                        cur.copy(
+                            projects = cur.projects.filterNot { it.id == projectId },
+                            archivedProjects = nextArchived,
+                            archivedProjectCount = nextArchivedCount,
+                            tasks = unlinkedTasks,
+                            focusedProjectId = if (cur.focusedProjectId == projectId) null else cur.focusedProjectId,
+                        )
+                    }
+                    refreshBoardSilently(gateway)
+                }
+                is ApiResult.Failed -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.Unavailable -> if (boundGateway == gateway) _state.update { it.copy(actionFeedback = res.message) }
+                is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited ->
+                    if (boundGateway == gateway) _state.update { it.copy(sessionExpired = true) }
+            }
+        }
+    }
+
+    fun loadArchivedProjects() {
+        val gateway = boundGateway ?: return
+        archivedProjectsLoadJob?.cancel()
+        _state.update { it.copy(archivedProjectsLoading = true, archivedProjectsError = null) }
+        archivedProjectsLoadJob = viewModelScope.launch {
+            val res = tasksApi.listProjects(gateway.gatewayUrl, includeArchived = true)
+            if (boundGateway != gateway) return@launch
+            when (res) {
+                is ApiResult.Success -> {
+                    val archived = res.value.filter { it.archived }
+                    _state.update {
+                        it.copy(
+                            archivedProjects = archived,
+                            archivedProjectCount = archived.size,
+                            archivedProjectsLoading = false,
+                            archivedProjectsError = null,
+                        )
+                    }
+                }
+                is ApiResult.SessionExpired, ApiResult.InvalidCredentials, ApiResult.RateLimited -> {
+                    _state.update { it.copy(archivedProjectsLoading = false, sessionExpired = true) }
+                }
+                is ApiResult.Failed, is ApiResult.Unavailable -> {
+                    _state.update {
+                        it.copy(
+                            archivedProjectsLoading = false,
+                            archivedProjectsError = res.errorMessage,
+                        )
+                    }
+                }
             }
         }
     }
@@ -3476,6 +3746,7 @@ class TasksViewModel(
             }
             cur.copy(
                 projects = board.projects,
+                archivedProjectCount = board.archivedProjectCount,
                 tasks = board.tasks,
                 todayEpochDay = currentLocalEpochDay(),
                 localReadAtByTaskId = keptLocalRead,

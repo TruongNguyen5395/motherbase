@@ -2932,4 +2932,367 @@ class TasksViewModelTest {
             h.connection.stop()
         }
     }
+
+    @Test
+    fun updateProjectUpdatesProjectFieldsAndPreservesTaskStats() = runTest(dispatcher) {
+        val boardWithStats = """
+            {
+              "configured": true,
+              "archived_project_count": 2,
+              "projects": [
+                {
+                  "id":"proj-1",
+                  "name":"Homelab",
+                  "workspace_cwd":"/srv/homelab",
+                  "default_bots":["ops"],
+                  "sort":1,
+                  "archived":false,
+                  "task_stats":{"total":5,"done":2,"open":3,"in_progress":1,"todo":2,"blocked":0}
+                }
+              ],
+              "tasks": []
+            }
+        """.trimIndent()
+        val h = buildHarness(
+            httpRespond = { rec ->
+                when {
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
+                        HttpStatusCode.OK to boardWithStats
+                    rec.method == HttpMethod.Patch && rec.path == "/api/plugins/motherbase-tasks/projects/proj-1" ->
+                        HttpStatusCode.OK to """
+                            {
+                              "project": {
+                                "id":"proj-1",
+                                "name":"Homelab v2",
+                                "hermes_project_id":"hp-1",
+                                "workspace_cwd":"/srv/v2",
+                                "default_bots":["ops","coder"],
+                                "description":"Infra refresh",
+                                "due_date":"2026-12-31",
+                                "color":"#3B82F6",
+                                "sort":1,
+                                "archived":false
+                              }
+                            }
+                        """.trimIndent()
+                    else -> HttpStatusCode.NotFound to "{}"
+                }
+            },
+        )
+        try {
+            h.vm.bind(gateway)
+            val loaded = withTimeout(5_000) { h.vm.state.first { !it.loading && it.projects.isNotEmpty() } }
+            assertEquals(2, loaded.archivedProjectCount)
+
+            h.vm.updateProject(
+                projectId = "proj-1",
+                name = "  Homelab v2 ",
+                hermesProjectId = "hp-1",
+                workspaceCwd = "/srv/v2",
+                defaultBots = listOf("ops", "coder"),
+                description = "Infra refresh",
+                dueDate = "2026-12-31",
+                color = "#3B82F6",
+            )
+            val updated = withTimeout(5_000) {
+                h.vm.state.first { st -> st.projects.singleOrNull()?.name == "Homelab v2" }
+            }
+            val proj = updated.projects.single()
+            assertEquals("Homelab v2", proj.name)
+            assertEquals("hp-1", proj.hermesProjectId)
+            assertEquals("/srv/v2", proj.workspaceCwd)
+            assertEquals(listOf("ops", "coder"), proj.defaultBots)
+            assertEquals("Infra refresh", proj.description)
+            assertEquals("2026-12-31", proj.dueDate)
+            assertEquals("#3B82F6", proj.color)
+            assertEquals(5, proj.taskStats?.total)
+            assertEquals(2, proj.taskStats?.done)
+
+            val patchReq = h.httpCalls.firstOrNull {
+                it.method == HttpMethod.Patch && it.path == "/api/plugins/motherbase-tasks/projects/proj-1"
+            }
+            assertNotNull(patchReq)
+            assertTrue(patchReq.body.orEmpty().contains("Infra refresh"))
+            assertTrue(patchReq.body.orEmpty().contains("2026-12-31"))
+            assertTrue(patchReq.body.orEmpty().contains("#3B82F6"))
+        } finally {
+            h.connection.stop()
+        }
+    }
+
+    @Test
+    fun archiveProjectRemovesProjectAndTasksClearsFocusAndUpdatesArchivedState() = runTest(dispatcher) {
+        var archived = false
+        val activeBoard = """
+            {
+              "configured": true,
+              "archived_project_count": 0,
+              "projects": [
+                {"id":"proj-1","name":"Homelab","sort":1,"archived":false}
+              ],
+              "tasks": [
+                {
+                  "id":"t2",
+                  "title":"Rotate TLS certificates",
+                  "status":"in_progress",
+                  "priority":"medium",
+                  "context":{"id":"ctx-2","task_id":"t2","project_id":"proj-1","agent_state":"idle"}
+                }
+              ]
+            }
+        """.trimIndent()
+        val archivedBoard = """{"configured":true,"archived_project_count":1,"projects":[],"tasks":[]}"""
+        val h = buildHarness(
+            httpRespond = { rec ->
+                when {
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
+                        HttpStatusCode.OK to (if (archived) archivedBoard else activeBoard)
+                    rec.method == HttpMethod.Delete &&
+                        rec.path == "/api/plugins/motherbase-tasks/projects/proj-1" &&
+                        rec.query["hard"] == null -> {
+                        archived = true
+                        HttpStatusCode.OK to """
+                            {
+                              "project": {
+                                "id":"proj-1",
+                                "name":"Homelab",
+                                "sort":1,
+                                "archived":true,
+                                "archived_at":"2026-12-01T00:00:00Z"
+                              }
+                            }
+                        """.trimIndent()
+                    }
+                    else -> HttpStatusCode.NotFound to "{}"
+                }
+            },
+        )
+        try {
+            h.vm.bind(gateway)
+            withTimeout(5_000) { h.vm.state.first { !it.loading && it.tasks.size == 1 } }
+            h.vm.focusProject("proj-1")
+            h.vm.selectTask("t2")
+            assertEquals("proj-1", h.vm.state.value.focusedProjectId)
+            assertEquals("t2", h.vm.state.value.selectedTaskId)
+
+            h.vm.archiveProject("proj-1")
+            val settled = withTimeout(5_000) {
+                h.vm.state.first { it.projects.isEmpty() && it.archivedProjectCount == 1 }
+            }
+            assertTrue(settled.projects.isEmpty())
+            assertTrue(settled.tasks.isEmpty())
+            assertNull(settled.focusedProjectId)
+            assertNull(settled.selectedTaskId)
+            assertEquals(1, settled.archivedProjectCount)
+            assertEquals(listOf("proj-1"), settled.archivedProjects.map { it.id })
+            assertTrue(settled.archivedProjects.single().archived)
+
+            val deleteReq = h.httpCalls.firstOrNull {
+                it.method == HttpMethod.Delete && it.path == "/api/plugins/motherbase-tasks/projects/proj-1"
+            }
+            assertNotNull(deleteReq)
+            assertNull(deleteReq.query["hard"])
+        } finally {
+            h.connection.stop()
+        }
+    }
+
+    @Test
+    fun loadArchivedProjectsAndUnarchiveRestoresProjectAndTasks() = runTest(dispatcher) {
+        var restored = false
+        val beforeBoard = """
+            {
+              "configured": true,
+              "archived_project_count": 1,
+              "projects": [
+                {"id":"proj-1","name":"Homelab","sort":1,"archived":false}
+              ],
+              "tasks": [
+                {"id":"t1","title":"Active task","status":"todo","context":{"task_id":"t1","project_id":"proj-1"}}
+              ]
+            }
+        """.trimIndent()
+        val afterBoard = """
+            {
+              "configured": true,
+              "archived_project_count": 0,
+              "projects": [
+                {"id":"proj-1","name":"Homelab","sort":1,"archived":false},
+                {"id":"proj-arch","name":"Legacy Ops","sort":2,"archived":false}
+              ],
+              "tasks": [
+                {"id":"t1","title":"Active task","status":"todo","context":{"task_id":"t1","project_id":"proj-1"}},
+                {"id":"t-arch","title":"Restored task","status":"todo","context":{"task_id":"t-arch","project_id":"proj-arch"}}
+              ]
+            }
+        """.trimIndent()
+        val h = buildHarness(
+            httpRespond = { rec ->
+                when {
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
+                        HttpStatusCode.OK to (if (restored) afterBoard else beforeBoard)
+                    rec.method == HttpMethod.Get && rec.path == "/api/plugins/motherbase-tasks/projects" ->
+                        HttpStatusCode.OK to """
+                            {
+                              "projects": [
+                                {"id":"proj-1","name":"Homelab","sort":1,"archived":false},
+                                {"id":"proj-arch","name":"Legacy Ops","sort":2,"archived":true,"archived_at":"2026-11-20T00:00:00Z"}
+                              ]
+                            }
+                        """.trimIndent()
+                    rec.method == HttpMethod.Patch && rec.path == "/api/plugins/motherbase-tasks/projects/proj-arch" -> {
+                        restored = true
+                        HttpStatusCode.OK to """
+                            {
+                              "project": {"id":"proj-arch","name":"Legacy Ops","sort":2,"archived":false}
+                            }
+                        """.trimIndent()
+                    }
+                    else -> HttpStatusCode.NotFound to "{}"
+                }
+            },
+        )
+        try {
+            h.vm.bind(gateway)
+            withTimeout(5_000) { h.vm.state.first { !it.loading && it.projects.size == 1 } }
+
+            h.vm.loadArchivedProjects()
+            val withArchived = withTimeout(5_000) {
+                h.vm.state.first { !it.archivedProjectsLoading && it.archivedProjects.size == 1 }
+            }
+            assertEquals(listOf("proj-arch"), withArchived.archivedProjects.map { it.id })
+            assertEquals(1, withArchived.archivedProjectCount)
+            assertNull(withArchived.archivedProjectsError)
+            val listReq = h.httpCalls.firstOrNull {
+                it.method == HttpMethod.Get && it.path == "/api/plugins/motherbase-tasks/projects"
+            }
+            assertNotNull(listReq)
+            assertEquals("true", listReq.query["include_archived"])
+
+            h.vm.unarchiveProject("proj-arch")
+            val afterRestore = withTimeout(5_000) {
+                h.vm.state.first { st ->
+                    st.projects.any { it.id == "proj-arch" } && st.tasks.any { it.id == "t-arch" }
+                }
+            }
+            assertTrue(afterRestore.archivedProjects.isEmpty())
+            assertEquals(0, afterRestore.archivedProjectCount)
+            assertEquals(listOf("proj-1", "proj-arch"), afterRestore.projects.map { it.id })
+            assertTrue(afterRestore.tasks.any { it.id == "t-arch" })
+            val patchReq = h.httpCalls.firstOrNull {
+                it.method == HttpMethod.Patch && it.path == "/api/plugins/motherbase-tasks/projects/proj-arch"
+            }
+            assertNotNull(patchReq)
+            assertTrue(patchReq.body.orEmpty().contains(""""archived":false"""))
+        } finally {
+            h.connection.stop()
+        }
+    }
+
+    @Test
+    fun deleteProjectHardDeletesRemovesProjectAndUnlinksTasks() = runTest(dispatcher) {
+        var deleted = false
+        val beforeBoard = """
+            {
+              "configured": true,
+              "archived_project_count": 0,
+              "projects": [
+                {"id":"proj-1","name":"Homelab","sort":1,"archived":false}
+              ],
+              "tasks": [
+                {"id":"t1","title":"Keep me unassigned","status":"todo","context":{"task_id":"t1","project_id":"proj-1"}}
+              ]
+            }
+        """.trimIndent()
+        val afterBoard = """
+            {
+              "configured": true,
+              "archived_project_count": 0,
+              "projects": [],
+              "tasks": [
+                {"id":"t1","title":"Keep me unassigned","status":"todo","context":{"task_id":"t1","project_id":null}}
+              ]
+            }
+        """.trimIndent()
+        val h = buildHarness(
+            httpRespond = { rec ->
+                when {
+                    rec.path == "/api/plugins/motherbase-tasks/config" ->
+                        HttpStatusCode.OK to """{"configured":true}"""
+                    rec.path == "/api/plugins/motherbase-tasks/board" ->
+                        HttpStatusCode.OK to (if (deleted) afterBoard else beforeBoard)
+                    rec.method == HttpMethod.Delete &&
+                        rec.path == "/api/plugins/motherbase-tasks/projects/proj-1" &&
+                        rec.query["hard"] == "true" -> {
+                        deleted = true
+                        HttpStatusCode.OK to """{"deleted":true,"id":"proj-1","unlinked_tasks":1}"""
+                    }
+                    else -> HttpStatusCode.NotFound to "{}"
+                }
+            },
+        )
+        try {
+            h.vm.bind(gateway)
+            withTimeout(5_000) { h.vm.state.first { !it.loading && it.projects.size == 1 } }
+            h.vm.focusProject("proj-1")
+            assertEquals("proj-1", h.vm.state.value.tasks.single().projectId)
+
+            h.vm.deleteProject("proj-1")
+            val settled = withTimeout(5_000) {
+                h.vm.state.first { it.projects.isEmpty() && it.tasks.singleOrNull()?.projectId == null }
+            }
+            assertNull(settled.focusedProjectId)
+            assertTrue(settled.projects.isEmpty())
+            assertEquals("t1", settled.tasks.single().id)
+            assertNull(settled.tasks.single().projectId)
+
+            val deleteReq = h.httpCalls.firstOrNull {
+                it.method == HttpMethod.Delete && it.path == "/api/plugins/motherbase-tasks/projects/proj-1"
+            }
+            assertNotNull(deleteReq)
+            assertEquals("true", deleteReq.query["hard"])
+        } finally {
+            h.connection.stop()
+        }
+    }
+
+    @Test
+    fun portfolioAndBotFilterSettersUpdateUiState() = runTest(dispatcher) {
+        val h = buildHarness(httpRespond = { HttpStatusCode.OK to "{}" })
+        try {
+            val initial = h.vm.state.value
+            assertNull(initial.botFilter)
+            assertEquals(PortfolioTimeScale.MONTH, initial.roadmapScale)
+            assertEquals(PortfolioTimeScale.MONTH, initial.landingScale)
+            assertEquals(LandingMatrixGroup.BOT, initial.landingGroup)
+            assertFalse(initial.landingCompact)
+
+            h.vm.setBotFilter("  ops  ")
+            assertEquals("ops", h.vm.state.value.botFilter)
+            h.vm.setBotFilter("   ")
+            assertNull(h.vm.state.value.botFilter)
+
+            h.vm.setRoadmapScale(PortfolioTimeScale.QUARTER)
+            assertEquals(PortfolioTimeScale.QUARTER, h.vm.state.value.roadmapScale)
+
+            h.vm.setLandingScale(PortfolioTimeScale.WEEK)
+            assertEquals(PortfolioTimeScale.WEEK, h.vm.state.value.landingScale)
+
+            h.vm.setLandingGroup(LandingMatrixGroup.PROJECT)
+            assertEquals(LandingMatrixGroup.PROJECT, h.vm.state.value.landingGroup)
+
+            h.vm.toggleLandingCompact()
+            assertTrue(h.vm.state.value.landingCompact)
+            h.vm.toggleLandingCompact()
+            assertFalse(h.vm.state.value.landingCompact)
+        } finally {
+            h.connection.stop()
+        }
+    }
 }

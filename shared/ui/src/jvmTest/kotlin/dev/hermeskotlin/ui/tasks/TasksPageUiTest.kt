@@ -6,6 +6,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -42,6 +44,7 @@ import dev.hermeskotlin.core.tasks.DispatchCheckinSchedule
 import dev.hermeskotlin.core.tasks.MatrixLevel
 import dev.hermeskotlin.core.tasks.PlanAction
 import dev.hermeskotlin.core.tasks.PlanParam
+import dev.hermeskotlin.core.tasks.ProjectTaskStats
 import dev.hermeskotlin.core.tasks.StagedPlan
 import dev.hermeskotlin.core.tasks.TaskChannel
 import dev.hermeskotlin.core.tasks.TaskContext
@@ -1411,5 +1414,243 @@ class TasksPageUiTest {
         onNodeWithTag("confirm_close_task_button").assertIsDisplayed().performClick()
         waitForIdle()
         assertEquals("t-open-ui", confirmedCloseId)
+    }
+
+    @Test
+    fun projectCrudArchiveDeleteAndRestoreDialogsWorkEndToEnd() = runDesktopComposeUiTest(width = 1280, height = 800) {
+        val today = epochDayFromCivilIso("2026-11-18")!!
+        val activeProj = TaskProject(
+            id = "p-ops",
+            name = "Ops Core",
+            color = "#3B82F6",
+            sort = 1,
+            taskStats = ProjectTaskStats(total = 3, done = 1, open = 2),
+        )
+        val archivedProj = TaskProject(
+            id = "p-old",
+            name = "Legacy Migration",
+            color = "#10B981",
+            archived = true,
+            archivedAt = "2026-11-10T09:00:00Z",
+            taskStats = ProjectTaskStats(total = 4, done = 4, open = 0),
+        )
+        val task = Task(
+            id = "t-ops-1",
+            title = "Rotate TLS certs",
+            status = Task.STATUS_IN_PROGRESS,
+            context = TaskContext(taskId = "t-ops-1", projectId = "p-ops"),
+        )
+        var updatedCall: Pair<String, String>? = null
+        var archivedId: String? = null
+        var deletedId: String? = null
+        var restoredId: String? = null
+        var loadedArchivedCount = 0
+
+        val state = TasksUiState(
+            config = TasksConfigStatus(configured = true),
+            projects = listOf(activeProj),
+            tasks = listOf(task),
+            archivedProjectCount = 1,
+            archivedProjects = listOf(archivedProj),
+            todayEpochDay = today,
+            showPriorityStrip = false,
+        )
+
+        setContent {
+            HermesTheme(ColorScheme.Dark) {
+                CompositionLocalProvider(LocalDesktopLayout provides true) {
+                    ProvideAppWords {
+                        TasksBoardContent(
+                            state = state,
+                            actions = TasksBoardActions(
+                                onUpdateProject = { id, name, _, _, _, _, _, _ -> updatedCall = id to name },
+                                onArchiveProject = { archivedId = it },
+                                onDeleteProject = { deletedId = it },
+                                onUnarchiveProject = { restoredId = it },
+                                onLoadArchivedProjects = { loadedArchivedCount++ },
+                            ),
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        // 1. Edit project via overflow menu opens ProjectFormDialog and submits onUpdateProject.
+        onNodeWithTag("project_menu_p-ops").assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithText("Edit project").assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithTag("project_form_dialog").assertIsDisplayed()
+        onNodeWithTag("project_form_submit").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals("p-ops" to "Ops Core", updatedCall)
+
+        // 2. Archive project opens ArchiveProjectConfirmDialog and invokes onArchiveProject.
+        onNodeWithTag("project_menu_p-ops").performClick()
+        waitForIdle()
+        onNodeWithText("Archive project").assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithText("Archive “Ops Core”?").assertIsDisplayed()
+        onNodeWithTag("archive_project_confirm").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals("p-ops", archivedId)
+
+        // 3. Delete project requires typing exact project name before confirming.
+        onNodeWithTag("project_menu_p-ops").performClick()
+        waitForIdle()
+        onNodeWithText("Delete permanently").assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithText("Delete “Ops Core” permanently?").assertIsDisplayed()
+        onNodeWithTag("delete_project_confirm").assertIsNotEnabled()
+        onNode(hasSetTextAction()).performTextInput("Ops Core")
+        waitForIdle()
+        onNodeWithTag("delete_project_confirm").assertIsEnabled().performClick()
+        waitForIdle()
+        assertEquals("p-ops", deletedId)
+
+        // 4. Archived button loads & opens ArchivedProjectsDialog; Restore invokes onUnarchiveProject.
+        onNodeWithTag("board_archived_projects_button").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals(1, loadedArchivedCount)
+        onNodeWithText("Archived projects").assertIsDisplayed()
+        onNodeWithText("Legacy Migration").assertIsDisplayed()
+        onNodeWithTag("restore_project_p-old").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals("p-old", restoredId)
+    }
+
+    @Test
+    fun upgradedBentoShowsProgressRatioAndCompactEmptyProjectArchiveStrip() = runDesktopComposeUiTest(width = 1280, height = 800) {
+        val today = epochDayFromCivilIso("2026-11-18")!!
+        val activeProj = TaskProject(
+            id = "p-active",
+            name = "Active Delivery",
+            color = "#3B82F6",
+            sort = 1,
+            taskStats = ProjectTaskStats(total = 5, done = 3, open = 2),
+        )
+        val doneProj = TaskProject(
+            id = "p-done",
+            name = "Completed Q4",
+            color = "#10B981",
+            sort = 2,
+            taskStats = ProjectTaskStats(total = 4, done = 4, open = 0),
+        )
+        val openTask = Task(
+            id = "t-act-1",
+            title = "Finalize release notes",
+            status = Task.STATUS_IN_PROGRESS,
+            context = TaskContext(taskId = "t-act-1", projectId = "p-active"),
+        )
+        var archivedId: String? = null
+        val state = TasksUiState(
+            config = TasksConfigStatus(configured = true),
+            projects = listOf(activeProj, doneProj),
+            tasks = listOf(openTask),
+            todayEpochDay = today,
+            showPriorityStrip = false,
+        )
+
+        setContent {
+            HermesTheme(ColorScheme.Dark) {
+                CompositionLocalProvider(LocalDesktopLayout provides true) {
+                    ProvideAppWords {
+                        TasksBoardContent(
+                            state = state,
+                            actions = TasksBoardActions(
+                                onArchiveProject = { archivedId = it },
+                            ),
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithText("3/5 · 60%").assertIsDisplayed()
+        onNodeWithText("No open tasks (1)").assertIsDisplayed()
+        onNodeWithTag("empty_project_row_p-done").assertIsDisplayed()
+        onNodeWithText("4/4 done").assertIsDisplayed()
+
+        onNodeWithTag("empty_project_archive_p-done").assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithTag("archive_project_confirm").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals("p-done", archivedId)
+    }
+
+    @Test
+    fun portfolioViewsTreeRoadmapAndLandingRenderAndSelectTasks() = runDesktopComposeUiTest(width = 1280, height = 800) {
+        val today = epochDayFromCivilIso("2026-11-18")!!
+        val proj = TaskProject(
+            id = "p-port",
+            name = "Portfolio Alpha",
+            color = "#8B5CF6",
+            sort = 1,
+        )
+        val datedTask = Task(
+            id = "t-dated",
+            title = "Ship portfolio milestone",
+            status = Task.STATUS_IN_PROGRESS,
+            dueDate = "2026-11-20",
+            context = TaskContext(
+                taskId = "t-dated",
+                projectId = "p-port",
+                assignedBots = listOf("ops"),
+            ),
+        )
+        val selectedIds = mutableListOf<String?>()
+        var state by mutableStateOf(
+            TasksUiState(
+                config = TasksConfigStatus(configured = true),
+                projects = listOf(proj),
+                tasks = listOf(datedTask),
+                todayEpochDay = today,
+                showPriorityStrip = false,
+                boardViewMode = TasksBoardViewMode.PROJECTS,
+            ),
+        )
+
+        setContent {
+            HermesTheme(ColorScheme.Dark) {
+                CompositionLocalProvider(LocalDesktopLayout provides true) {
+                    ProvideAppWords {
+                        TasksBoardContent(
+                            state = state,
+                            actions = TasksBoardActions(
+                                onSetBoardViewMode = { mode -> state = state.copy(boardViewMode = mode) },
+                                onSelectTask = { id -> selectedIds += id },
+                            ),
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag("board_view_tree").assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithTag("tasks_tree_view").assertIsDisplayed()
+        onNodeWithText("Ship portfolio milestone").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals(listOf<String?>("t-dated"), selectedIds)
+
+        onNodeWithTag("board_view_roadmap").assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithTag("tasks_roadmap_view").assertIsDisplayed()
+        onNodeWithText("Ship portfolio milestone").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals(listOf<String?>("t-dated", "t-dated"), selectedIds)
+
+        onNodeWithTag("board_view_landing").assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithTag("tasks_landing_view").assertIsDisplayed()
+        onNodeWithText("Ship portfolio milestone").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals(listOf<String?>("t-dated", "t-dated", "t-dated"), selectedIds)
     }
 }

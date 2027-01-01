@@ -186,6 +186,17 @@ data class TasksConfigStatus(
     val coordinator: DispatchCoordinatorConfig = DispatchCoordinatorConfig(),
 )
 
+/** Aggregated task counts attached to a [TaskProject] by the gateway board endpoint. */
+@Serializable
+data class ProjectTaskStats(
+    val total: Int = 0,
+    val done: Int = 0,
+    val open: Int = 0,
+    @SerialName("in_progress") val inProgress: Int = 0,
+    val todo: Int = 0,
+    val blocked: Int = 0,
+)
+
 /** Explicit project grouping (`mb_projects`) mapped optionally to a Hermes project and working folder. */
 @Serializable
 data class TaskProject(
@@ -197,6 +208,10 @@ data class TaskProject(
     val color: String? = null,
     val sort: Int = 0,
     val archived: Boolean = false,
+    val description: String? = null,
+    @SerialName("due_date") val dueDate: String? = null,
+    @SerialName("archived_at") val archivedAt: String? = null,
+    @SerialName("task_stats") val taskStats: ProjectTaskStats? = null,
 )
 
 @Serializable
@@ -207,6 +222,8 @@ data class CreateProjectRequest(
     @SerialName("default_bots") val defaultBots: List<String> = emptyList(),
     val color: String? = null,
     val sort: Int = 0,
+    val description: String? = null,
+    @SerialName("due_date") val dueDate: String? = null,
 )
 
 @Serializable
@@ -218,6 +235,15 @@ data class UpdateProjectRequest(
     val color: String? = null,
     val sort: Int? = null,
     val archived: Boolean? = null,
+    val description: String? = null,
+    @SerialName("due_date") val dueDate: String? = null,
+)
+
+@Serializable
+data class DeleteProjectResponse(
+    val deleted: Boolean = true,
+    val id: String = "",
+    @SerialName("unlinked_tasks") val unlinkedTasks: Int = 0,
 )
 
 @Serializable
@@ -416,6 +442,7 @@ data class TasksBoardResponse(
     val projects: List<TaskProject> = emptyList(),
     val tasks: List<Task> = emptyList(),
     val coordinator: DispatchCoordinatorConfig? = null,
+    @SerialName("archived_project_count") val archivedProjectCount: Int = 0,
 )
 
 /** Paginated response from `GET /api/plugins/motherbase-tasks/tasks/completed`. */

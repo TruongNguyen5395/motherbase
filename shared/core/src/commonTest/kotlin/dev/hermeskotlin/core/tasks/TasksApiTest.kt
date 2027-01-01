@@ -335,4 +335,163 @@ class TasksApiTest {
         assertEquals("done", single.status)
         assertEquals("2026-11-28T06:05:50", single.completedAt)
     }
+
+    @Test
+    fun fetchesBoardWithProjectStatsMetadataAndArchivedProjectCount() = runTest {
+        val api = TasksApi(
+            createHttpClient(
+                MockEngine { req ->
+                    assertEquals(HttpMethod.Get, req.method)
+                    assertEquals("/api/plugins/motherbase-tasks/board", req.url.encodedPath)
+                    respond(
+                        """{
+                            "configured": true,
+                            "archived_project_count": 3,
+                            "projects": [
+                                {
+                                    "id": "p1",
+                                    "name": "Q4 Launch",
+                                    "color": "#3B82F6",
+                                    "description": "Ship desktop & mobile dispatch views",
+                                    "due_date": "2026-12-31",
+                                    "archived": false,
+                                    "archived_at": null,
+                                    "task_stats": {
+                                        "total": 10,
+                                        "done": 4,
+                                        "open": 6,
+                                        "in_progress": 2,
+                                        "todo": 3,
+                                        "blocked": 1
+                                    }
+                                },
+                                {
+                                    "id": "p2",
+                                    "name": "Old Archive",
+                                    "archived": true,
+                                    "archived_at": "2026-11-01T08:30:00Z"
+                                }
+                            ],
+                            "tasks": []
+                        }""",
+                        HttpStatusCode.OK,
+                        jsonHeaders,
+                    )
+                },
+            ),
+        )
+
+        val board = assertIs<ApiResult.Success<TasksBoardResponse>>(api.fetchBoard(gatewayUrl)).value
+        assertEquals(3, board.archivedProjectCount)
+        assertEquals(2, board.projects.size)
+
+        val p1 = board.projects[0]
+        assertEquals("Ship desktop & mobile dispatch views", p1.description)
+        assertEquals("2026-12-31", p1.dueDate)
+        assertEquals(null, p1.archivedAt)
+        assertEquals(
+            ProjectTaskStats(total = 10, done = 4, open = 6, inProgress = 2, todo = 3, blocked = 1),
+            p1.taskStats,
+        )
+
+        val p2 = board.projects[1]
+        assertTrue(p2.archived)
+        assertEquals("2026-11-01T08:30:00Z", p2.archivedAt)
+        assertEquals(null, p2.taskStats)
+    }
+
+    @Test
+    fun createsUpdatesAndHardDeletesProjects() = runTest {
+        var createBody = ""
+        var updateBody = ""
+        var deleteHardParam: String? = null
+        val api = TasksApi(
+            createHttpClient(
+                MockEngine { req ->
+                    when {
+                        req.method == HttpMethod.Post && req.url.encodedPath == "/api/plugins/motherbase-tasks/projects" -> {
+                            createBody = req.body.toByteArray().decodeToString()
+                            respond(
+                                """{
+                                    "project": {
+                                        "id": "p-new",
+                                        "name": "Roadmap Q1",
+                                        "color": "#10B981",
+                                        "description": "Initial scope",
+                                        "due_date": "2027-03-31"
+                                    }
+                                }""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                        }
+                        req.method == HttpMethod.Patch && req.url.encodedPath == "/api/plugins/motherbase-tasks/projects/p-new" -> {
+                            updateBody = req.body.toByteArray().decodeToString()
+                            respond(
+                                """{
+                                    "project": {
+                                        "id": "p-new",
+                                        "name": "Roadmap Q1",
+                                        "color": "#10B981",
+                                        "description": "Updated scope",
+                                        "due_date": "2027-04-15"
+                                    }
+                                }""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                        }
+                        req.method == HttpMethod.Delete && req.url.encodedPath == "/api/plugins/motherbase-tasks/projects/p-new" -> {
+                            deleteHardParam = req.url.parameters["hard"]
+                            respond(
+                                """{"deleted": true, "id": "p-new", "unlinked_tasks": 5}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                        }
+                        else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+                    }
+                },
+            ),
+        )
+
+        val created = assertIs<ApiResult.Success<TaskProject>>(
+            api.createProject(
+                gatewayUrl,
+                CreateProjectRequest(
+                    name = "Roadmap Q1",
+                    color = "#10B981",
+                    description = "Initial scope",
+                    dueDate = "2027-03-31",
+                ),
+            ),
+        ).value
+        assertTrue("\"description\":\"Initial scope\"" in createBody)
+        assertTrue("\"due_date\":\"2027-03-31\"" in createBody)
+        assertEquals("Initial scope", created.description)
+        assertEquals("2027-03-31", created.dueDate)
+
+        val updated = assertIs<ApiResult.Success<TaskProject>>(
+            api.updateProject(
+                gatewayUrl,
+                "p-new",
+                UpdateProjectRequest(
+                    description = "Updated scope",
+                    dueDate = "2027-04-15",
+                ),
+            ),
+        ).value
+        assertTrue("\"description\":\"Updated scope\"" in updateBody)
+        assertTrue("\"due_date\":\"2027-04-15\"" in updateBody)
+        assertEquals("Updated scope", updated.description)
+        assertEquals("2027-04-15", updated.dueDate)
+
+        val deleted = assertIs<ApiResult.Success<DeleteProjectResponse>>(
+            api.deleteProject(gatewayUrl, "p-new"),
+        ).value
+        assertEquals("true", deleteHardParam)
+        assertTrue(deleted.deleted)
+        assertEquals("p-new", deleted.id)
+        assertEquals(5, deleted.unlinkedTasks)
+    }
 }

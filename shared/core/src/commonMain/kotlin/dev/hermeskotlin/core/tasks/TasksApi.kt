@@ -107,6 +107,12 @@ class TasksApi(private val client: HttpClient) {
         client.delete(url.resolve("api/plugins/$PLUGIN/projects/${projectId.encodeURLPathPart()}"))
     }.map { lenientJson.decodeFromString<ProjectEnvelope>(it.bodyAsText()).project }
 
+    suspend fun deleteProject(url: GatewayUrl, projectId: String): ApiResult<DeleteProjectResponse> = apiCall {
+        client.delete(url.resolve("api/plugins/$PLUGIN/projects/${projectId.encodeURLPathPart()}")) {
+            parameter("hard", true)
+        }
+    }.map { lenientJson.decodeFromString<DeleteProjectResponse>(it.bodyAsText()) }
+
     suspend fun createTask(url: GatewayUrl, request: CreateTaskRequest): ApiResult<Task> = apiCall {
         client.post(url.resolve("api/plugins/$PLUGIN/tasks")) {
             contentType(ContentType.Application.Json)
