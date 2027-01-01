@@ -1156,6 +1156,8 @@ class ChatSession(
      * `/btw`: a side question answered from a snapshot of the chat without interrupting it
      * (`prompt.btw`). Kept in [ChatState.asides] (apart from [ChatState.messages]) so history reloads
      * never push it to the bottom of the main timeline. The answer arrives as `btw.complete`.
+     * When `prompt.btw` refuses an external channel session (`permission_denied`), falls back to the
+     * optional `motherbase-interact` plugin HTTP route (`POST /api/plugins/motherbase-interact/btw`).
      */
     suspend fun askAside(question: String) {
         val trimmed = question.trim()
@@ -1188,16 +1190,48 @@ class ChatSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            finishAside(key, asideErrorMessage(e), failed = true)
+            val storedId = _state.value.storedSessionId
+            if (isExternalChannelPermissionDenied(e) && storedId != null) {
+                when (val result = sessions.askAsideFallback(gateway, storedId, trimmed, profile)) {
+                    is ApiResult.Success -> finishAside(key, result.value, failed = false)
+                    is ApiResult.Failed -> {
+                        val missingRoute = result.status == HTTP_NOT_FOUND &&
+                            (result.message == "Not Found" || result.message.startsWith("No such API endpoint"))
+                        val message = if (missingRoute) {
+                            asideErrorMessage(e)
+                        } else {
+                            result.message.ifBlank { asideErrorMessage(e) }
+                        }
+                        finishAside(key, message, failed = true)
+                    }
+                    is ApiResult.Unavailable -> finishAside(key, result.message.ifBlank { asideErrorMessage(e) }, failed = true)
+                    ApiResult.SessionExpired, ApiResult.InvalidCredentials ->
+                        finishAside(key, "Your session expired. Sign in again to ask a side question.", failed = true)
+                    ApiResult.RateLimited ->
+                        finishAside(key, "Rate limited. Try again in a moment.", failed = true)
+                }
+            } else {
+                finishAside(key, asideErrorMessage(e), failed = true)
+            }
         }
+    }
+
+    private fun asideErrorCode(e: Exception): String {
+        val raw = e.message?.trim().orEmpty()
+        val reason = (e as? RpcException)?.reason?.trim()?.takeIf { it.isNotEmpty() }
+        return reason ?: raw.substringBefore(':').substringBefore('(').trim()
+    }
+
+    private fun isExternalChannelPermissionDenied(e: Exception): Boolean {
+        val raw = e.message?.trim().orEmpty()
+        return asideErrorCode(e) == "permission_denied" && !raw.contains("resume", ignoreCase = true)
     }
 
     private fun asideErrorMessage(e: Exception): String {
         val raw = e.message?.trim().orEmpty()
-        val reason = (e as? RpcException)?.reason?.trim()?.takeIf { it.isNotEmpty() }
-        val code = reason ?: raw.substringBefore(':').substringBefore('(').trim()
+        val code = asideErrorCode(e)
         return when {
-            code == "permission_denied" && !raw.contains("resume", ignoreCase = true) ->
+            isExternalChannelPermissionDenied(e) ->
                 "/btw is only supported on chats started in MotherBase (local sessions), not external channel chats such as Telegram or Zalo."
             code == "permission_denied" ->
                 "The session isn't subscribed yet. Reopen or reconnect the chat and try again."

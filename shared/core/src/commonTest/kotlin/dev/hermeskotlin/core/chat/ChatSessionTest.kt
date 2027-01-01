@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -1680,9 +1681,13 @@ class ChatSessionTest {
         assertTrue(chat.state.value.messages.isEmpty())
     }
 
-    private suspend fun resumedChat(scope: CoroutineScope, results: Map<String, String>): Pair<ChatSession, FakeTransport> {
+    private suspend fun resumedChat(
+        scope: CoroutineScope,
+        results: Map<String, String>,
+        profile: String? = null,
+    ): Pair<ChatSession, FakeTransport> {
         val (connection, transport) = setup(scope, mapOf("session.resume" to """{"session_id":"rt1","running":false}""") + results)
-        val chat = ChatSession(url, "stored-1", "Greeting", connection, SessionsApi(client()), scope)
+        val chat = ChatSession(url, "stored-1", "Greeting", connection, SessionsApi(client()), scope, profile = profile)
         chat.start()
         chat.state.first { it.runtimeSessionId == "rt1" && it.historyLoaded }
         return chat to transport
@@ -2245,6 +2250,89 @@ class ChatSessionTest {
         assertFalse(aside.running)
         assertTrue(aside.answer.contains("local sessions", ignoreCase = true))
         assertTrue(chat.state.value.messages.isEmpty())
+    }
+
+    @Test
+    fun aSideQuestionFallsBackToPluginHttpOnExternalChannelPermissionDenied() = runTest {
+        val (chat, _) = resumedChat(
+            backgroundScope,
+            mapOf("prompt.btw" to "error:4003:permission_denied"),
+            profile = "work",
+        )
+        val messagesBefore = chat.state.value.messages
+        var seenPath: String? = null
+        var seenMethod: String? = null
+        var seenQueryProfile: String? = null
+        var seenBody: JsonObject? = null
+        val prevHttp = gateway.http
+        gateway.http = { request ->
+            if (request.url.encodedPath == "/api/plugins/motherbase-interact/btw") {
+                seenPath = request.url.encodedPath
+                seenMethod = request.method.value
+                seenQueryProfile = request.url.parameters["profile"]
+                seenBody = HermesJson.parseToJsonElement(
+                    (request.body as io.ktor.http.content.OutgoingContent).toByteArray().decodeToString(),
+                ).jsonObject
+                json("""{"answer":"Use the cache flag."}""")
+            } else {
+                prevHttp(request)
+            }
+        }
+
+        chat.askAside("  can we tweak this?  ")
+
+        assertEquals("/api/plugins/motherbase-interact/btw", seenPath)
+        assertEquals("POST", seenMethod)
+        assertEquals(null, seenQueryProfile)
+        assertEquals("stored-1", seenBody?.get("session_id")?.jsonPrimitive?.contentOrNull)
+        assertEquals("can we tweak this?", seenBody?.get("question")?.jsonPrimitive?.contentOrNull)
+        assertEquals("work", seenBody?.get("profile")?.jsonPrimitive?.contentOrNull)
+        val aside = chat.state.value.asides.single()
+        assertEquals("can we tweak this?", aside.question)
+        assertEquals("Use the cache flag.", aside.answer)
+        assertFalse(aside.running)
+        assertFalse(aside.failed)
+        assertEquals(messagesBefore, chat.state.value.messages)
+    }
+
+    @Test
+    fun aSideQuestionFallbackMissingRouteShowsExternalChannelExplanation() = runTest {
+        val (chat, _) = resumedChat(backgroundScope, mapOf("prompt.btw" to "error:4003:permission_denied"))
+        val prevHttp = gateway.http
+        gateway.http = { request ->
+            if (request.url.encodedPath == "/api/plugins/motherbase-interact/btw") {
+                json("""{"detail":"Not Found"}""", HttpStatusCode.NotFound)
+            } else {
+                prevHttp(request)
+            }
+        }
+
+        chat.askAside("can we tweak this?")
+
+        val aside = chat.state.value.asides.single()
+        assertTrue(aside.failed)
+        assertFalse(aside.running)
+        assertTrue(aside.answer.contains("local sessions", ignoreCase = true))
+    }
+
+    @Test
+    fun aSideQuestionFallbackHttpErrorSurfacesFailure() = runTest {
+        val (chat, _) = resumedChat(backgroundScope, mapOf("prompt.btw" to "error:4003:permission_denied"))
+        val prevHttp = gateway.http
+        gateway.http = { request ->
+            if (request.url.encodedPath == "/api/plugins/motherbase-interact/btw") {
+                json("""{"detail":"No LLM provider configured"}""", HttpStatusCode.BadGateway)
+            } else {
+                prevHttp(request)
+            }
+        }
+
+        chat.askAside("can we tweak this?")
+
+        val aside = chat.state.value.asides.single()
+        assertTrue(aside.failed)
+        assertFalse(aside.running)
+        assertEquals("No LLM provider configured", aside.answer)
     }
 
     @Test

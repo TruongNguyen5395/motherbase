@@ -6,10 +6,12 @@ import dev.hermeskotlin.core.network.apiCall
 import dev.hermeskotlin.core.network.map
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.request.patch
+import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
@@ -48,6 +50,16 @@ private class MutationIdentity(val requestId: String, val revision: Long, val ge
 
 @Serializable
 private data class SearchResponse(val results: List<SessionSummary> = emptyList())
+
+@Serializable
+private data class AsideFallbackRequest(
+    @SerialName("session_id") val sessionId: String,
+    val question: String,
+    val profile: String? = null,
+)
+
+@Serializable
+private data class AsideFallbackResponse(val answer: String = "")
 
 /**
  * Stored-session REST surface of the dashboard (hermes_cli/web_routers/sessions.py) — the same
@@ -124,6 +136,35 @@ class SessionsApi(private val client: HttpClient) {
             profile?.let { parameter("profile", it) }
         }
     }.map { it.body<SessionTotals>() }
+
+    /**
+     * `POST /api/plugins/motherbase-interact/btw` — HTTP fallback for `/btw` on external channel sessions
+     * (Telegram, Zalo, Discord, etc.) when `prompt.btw` over RPC returns `permission_denied`.
+     */
+    suspend fun askAsideFallback(
+        url: GatewayUrl,
+        sessionId: String,
+        question: String,
+        profile: String? = null,
+    ): ApiResult<String> {
+        val result = apiCall {
+            client.post(url.resolve("api/plugins/motherbase-interact/btw")) {
+                // Pass `profile` in the JSON body only: the dashboard's plugin gate rejects `?profile=`
+                // query routing on non-bundled plugins.
+                contentType(ContentType.Application.Json)
+                setBody(AsideFallbackRequest(sessionId = sessionId, question = question, profile = profile))
+                timeout {
+                    requestTimeoutMillis = ASIDE_FALLBACK_TIMEOUT_MS
+                    socketTimeoutMillis = ASIDE_FALLBACK_TIMEOUT_MS
+                }
+            }
+        }.map { it.body<AsideFallbackResponse>().answer.trim() }
+        return if (result is ApiResult.Success && result.value.isEmpty()) {
+            ApiResult.Failed(502, "Empty response from /btw fallback.")
+        } else {
+            result
+        }
+    }
 
     /** Sets a title; an empty [title] clears it. Titles are unique per profile, so a clash is a 400 with a message. */
     suspend fun rename(url: GatewayUrl, sessionId: String, title: String, profile: String? = null): ApiResult<Unit> =
@@ -227,6 +268,9 @@ class SessionsApi(private val client: HttpClient) {
 
         /** How many times a write that keeps losing races with other changes to its row is sent. */
         private const val MUTATION_ATTEMPTS = 2
+
+        /** Side-question LLM completion can take longer than the default 30 s HTTP request timeout. */
+        private const val ASIDE_FALLBACK_TIMEOUT_MS = 120_000L
     }
 }
 
